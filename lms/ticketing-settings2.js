@@ -50,7 +50,9 @@
      configured template into the customer's chat */
   window.TKNotify = {
     enabled: function (ev) { var a = alertOf(ev); return !!(a.user && a.user.on); },
-    tpl: function (ev) { var a = alertOf(ev); return a.user ? a.user.tpl : null; }
+    tpl: function (ev) { var a = alertOf(ev); return a.user ? a.user.tpl : null; },
+    bizEnabled: function (ev) { var a = alertOf(ev); return !!(a.biz && a.biz.on); },
+    bizTpl: function (ev) { var a = alertOf(ev); return a.biz ? a.biz.tpl : null; }
   };
   var TPL_MSG = "Your service update is completed successfully. For any queries, please contact support";
   var curEv = "assigned";

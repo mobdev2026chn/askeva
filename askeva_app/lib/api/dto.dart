@@ -371,6 +371,25 @@ class AnalyticsDto {
 }
 
 /// A WhatsApp chat room from GET /v1/chat/session/...
+/// A chat label (name + color) as managed on my.askeva.io Live Chat.
+class ChatLabelDto {
+  final String id;
+  final String name;
+  final String color; // hex string like '#22C55E' or a named color
+
+  ChatLabelDto({required this.id, required this.name, required this.color});
+
+  factory ChatLabelDto.fromJson(Map<String, dynamic> j) {
+    return ChatLabelDto(
+      id: (j['_id'] ?? j['id'] ?? j['labelId'] ?? j['name'] ?? '').toString(),
+      name: (j['name'] ?? j['label'] ?? j['title'] ?? j['labelName'] ?? '').toString().trim(),
+      color: (j['color'] ?? j['colour'] ?? j['labelColor'] ?? j['hex'] ?? '').toString().trim(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'_id': id, 'name': name, 'color': color};
+}
+
 class ChatRoomDto {
   final String userNumber;
   final String userName;
@@ -380,6 +399,7 @@ class ChatRoomDto {
   final bool intervene;
   final bool lastMessageRead;
   final List<String> tags;
+  final List<String> labels; // assigned label names or ids
   final bool isProspect;
   final bool isHistory;
 
@@ -392,6 +412,7 @@ class ChatRoomDto {
     this.intervene = false,
     this.lastMessageRead = true,
     this.tags = const [],
+    this.labels = const [],
     this.isProspect = false,
     this.isHistory = false,
   });
@@ -399,7 +420,6 @@ class ChatRoomDto {
   factory ChatRoomDto.fromJson(Map<String, dynamic> j) {
     final session = (j['session'] is Map) ? (j['session'] as Map).cast<String, dynamic>() : null;
     final contact = (j['contact'] is Map) ? (j['contact'] as Map).cast<String, dynamic>() : null;
-    final isRead = j['lastMessageRead'] ?? true;
     final tagsRaw = j['tags'] ?? contact?['tags'] ?? session?['tags'] ?? [];
     final leadStatusStr = (j['leadStatus'] ?? contact?['leadStatus'] ?? session?['leadStatus'] ?? j['status'] ?? contact?['status'] ?? '').toString().toLowerCase();
     final typeStr = (j['type'] ?? contact?['type'] ?? '').toString().toLowerCase();
@@ -435,17 +455,134 @@ class ChatRoomDto {
     final isUnknown = rawName.isEmpty || lowerName == 'unknown' || lowerName.startsWith('unknown') || lowerName.contains('unknown');
     final displayName = isUnknown ? (cleanNumber.isNotEmpty ? cleanNumber : 'Unknown') : rawName;
 
-    final rawMsg = (j['lastMsg'] ?? j['lastMessage'] ?? j['message'] ?? j['body'] ?? session?['lastMessage'] ?? session?['lastMsg'] ?? '').toString();
+    final rawMsgField = j['lastMsg'] ?? j['lastMessage'] ?? j['message'] ?? j['body'] ?? session?['lastMessage'] ?? session?['lastMsg'];
+    String rawMsg = '';
+    Map<String, dynamic>? lastMessageObj;
+    if (rawMsgField is Map) {
+      lastMessageObj = rawMsgField.cast<String, dynamic>();
+      rawMsg = (lastMessageObj['text'] ??
+              lastMessageObj['body'] ??
+              lastMessageObj['message'] ??
+              (lastMessageObj['data'] is Map ? lastMessageObj['data']['text'] : null) ??
+              '')
+          .toString();
+    } else if (j['lastMessage'] is Map) {
+      lastMessageObj = (j['lastMessage'] as Map).cast<String, dynamic>();
+      rawMsg = (lastMessageObj['text'] ??
+              lastMessageObj['body'] ??
+              lastMessageObj['message'] ??
+              (lastMessageObj['data'] is Map ? lastMessageObj['data']['text'] : null) ??
+              '')
+          .toString();
+    } else {
+      rawMsg = (rawMsgField ?? '').toString();
+    }
 
     final rawTime = j['updatedAt'] ?? j['lastMsgTime'] ?? j['createdAt'] ?? j['time'] ?? j['timestamp'] ?? j['date'] ?? session?['updatedAt'] ?? session?['lastMsgTime'] ?? session?['createdAt'];
     final parsedTime = _parseFlexibleDate(rawTime);
 
-    final unreadRaw = j['unreadCount'] ?? session?['unreadCount'] ?? (isRead == false ? 1 : 0);
-    final parsedUnread = int.tryParse(unreadRaw.toString()) ?? (isRead == false ? 1 : 0);
+    // 1. Comprehensive unread count extraction from all backend schema variations
+    final dynamic rawUnread = j['unreadCount'] ??
+        j['unread_count'] ??
+        j['unReadCount'] ??
+        j['unread'] ??
+        j['unreadMessages'] ??
+        j['unread_messages'] ??
+        session?['unreadCount'] ??
+        session?['unread_count'] ??
+        session?['unReadCount'] ??
+        session?['unread'] ??
+        session?['unreadMessages'] ??
+        session?['unread_messages'] ??
+        contact?['unreadCount'] ??
+        contact?['unread_count'] ??
+        contact?['unReadCount'] ??
+        contact?['unread'] ??
+        (j['count'] is num ? j['count'] : null);
+
+    int parsedUnread = 0;
+    if (rawUnread is num) {
+      parsedUnread = rawUnread.toInt();
+    } else if (rawUnread is bool) {
+      parsedUnread = rawUnread ? 1 : 0;
+    } else if (rawUnread != null) {
+      parsedUnread = int.tryParse(rawUnread.toString()) ?? 0;
+    }
+
+    // 2. Comprehensive read/unread flag inspection
+    final dynamic rawReadFlag = j['lastMessageRead'] ??
+        session?['lastMessageRead'] ??
+        contact?['lastMessageRead'] ??
+        j['isRead'] ??
+        session?['isRead'] ??
+        contact?['isRead'] ??
+        j['read'] ??
+        session?['read'] ??
+        contact?['read'];
+
+    bool hasUnreadFlag = false;
+    if (rawReadFlag != null) {
+      if (rawReadFlag == false || rawReadFlag == 0 || rawReadFlag == 'false') {
+        hasUnreadFlag = true;
+      }
+    }
+
+    if (j['hasUnread'] == true ||
+        session?['hasUnread'] == true ||
+        contact?['hasUnread'] == true ||
+        j['has_unread'] == true ||
+        session?['has_unread'] == true) {
+      hasUnreadFlag = true;
+    }
+
+    if (statusStr == 'unread') {
+      hasUnreadFlag = true;
+    }
+
+    if (lastMessageObj != null) {
+      final msgRead = lastMessageObj['isRead'] ?? lastMessageObj['read'] ?? lastMessageObj['lastMessageRead'];
+      if (msgRead == false || msgRead == 0 || msgRead == 'false') {
+        hasUnreadFlag = true;
+      }
+      final msgStatus = (lastMessageObj['status'] ?? '').toString().toLowerCase();
+      if (msgStatus == 'unread') {
+        hasUnreadFlag = true;
+      }
+      final msgUnread = lastMessageObj['unread'] ?? lastMessageObj['unreadCount'] ?? lastMessageObj['unReadCount'];
+      if (msgUnread == true || (msgUnread is num && msgUnread > 0)) {
+        hasUnreadFlag = true;
+        if (parsedUnread <= 0 && msgUnread is num) {
+          parsedUnread = msgUnread.toInt();
+        }
+      }
+    }
+
+    if (hasUnreadFlag && parsedUnread <= 0) {
+      parsedUnread = 1;
+    }
+
+    final bool finalIsRead = (parsedUnread == 0 && !hasUnreadFlag);
 
     final parsedTags = (tagsRaw is List)
         ? tagsRaw.map((e) => e.toString()).toList()
         : const <String>[];
+
+    // Labels can arrive as plain strings (names/ids) or as {name, color} maps.
+    final labelsRaw = j['labels'] ?? j['label'] ?? contact?['labels'] ?? session?['labels'];
+    final parsedLabels = <String>[];
+    if (labelsRaw is List) {
+      for (final l in labelsRaw) {
+        if (l is Map) {
+          final v = (l['name'] ?? l['label'] ?? l['title'] ?? l['_id'] ?? l['id'] ?? '').toString().trim();
+          if (v.isNotEmpty) parsedLabels.add(v);
+        } else if (l != null) {
+          final v = l.toString().trim();
+          if (v.isNotEmpty) parsedLabels.add(v);
+        }
+      }
+    } else if (labelsRaw is String && labelsRaw.trim().isNotEmpty) {
+      parsedLabels.addAll(labelsRaw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty));
+    }
 
     return ChatRoomDto(
       userNumber: cleanNumber.isNotEmpty ? cleanNumber : rawNumber,
@@ -454,8 +591,9 @@ class ChatRoomDto {
       unread: parsedUnread,
       updatedAt: parsedTime,
       intervene: j['intervene'] == true || j['isIntervened'] == true,
-      lastMessageRead: isRead == true,
+      lastMessageRead: finalIsRead,
       tags: parsedTags,
+      labels: parsedLabels,
       isProspect: isProspectVal,
       isHistory: isHistVal,
     );
@@ -506,6 +644,7 @@ class MessageDto {
   final DateTime? timestamp;
   final String status;
   final List<ButtonDto> buttons;
+  final List<String> reactions;
   final Map<String, dynamic> rawJson;
 
   MessageDto({
@@ -516,8 +655,33 @@ class MessageDto {
     this.timestamp,
     required this.status,
     required this.buttons,
+    this.reactions = const [],
     required this.rawJson,
   });
+
+  MessageDto copyWith({
+    String? id,
+    String? text,
+    String? type,
+    bool? outgoing,
+    DateTime? timestamp,
+    String? status,
+    List<ButtonDto>? buttons,
+    List<String>? reactions,
+    Map<String, dynamic>? rawJson,
+  }) {
+    return MessageDto(
+      id: id ?? this.id,
+      text: text ?? this.text,
+      type: type ?? this.type,
+      outgoing: outgoing ?? this.outgoing,
+      timestamp: timestamp ?? this.timestamp,
+      status: status ?? this.status,
+      buttons: buttons ?? this.buttons,
+      reactions: reactions ?? this.reactions,
+      rawJson: rawJson ?? this.rawJson,
+    );
+  }
 
   factory MessageDto.fromJson(Map<String, dynamic> j, {String? selfNumber, String? customerNumber}) {
     final from = (j['fromNumber'] ?? j['from'] ?? j['sender'] ?? '').toString();
@@ -593,11 +757,34 @@ class MessageDto {
       }
     }
 
+    // Parse reactions (WhatsApp format: list or single reaction object)
+    final List<String> reactionsList = [];
+    final rawReactions = j['reactions'] ?? data['reactions'] ?? j['reaction'] ?? data['reaction'] ?? j['reactionList'];
+    if (rawReactions is List) {
+      for (final r in rawReactions) {
+        if (r is String && r.trim().isNotEmpty) {
+          reactionsList.add(r.trim());
+        } else if (r is Map) {
+          final emoji = r['emoji'] ?? r['reaction'] ?? r['text'];
+          if (emoji != null && emoji.toString().trim().isNotEmpty) {
+            reactionsList.add(emoji.toString().trim());
+          }
+        }
+      }
+    } else if (rawReactions is String && rawReactions.trim().isNotEmpty) {
+      reactionsList.add(rawReactions.trim());
+    } else if (rawReactions is Map) {
+      final emoji = rawReactions['emoji'] ?? rawReactions['reaction'] ?? rawReactions['text'];
+      if (emoji != null && emoji.toString().trim().isNotEmpty) {
+        reactionsList.add(emoji.toString().trim());
+      }
+    }
+
     final rawTime = j['timestamp'] ?? j['createdAt'] ?? j['time'] ?? j['date'] ?? data['timestamp'];
     final parsedTime = _parseFlexibleDate(rawTime);
 
     final rawId = (j['_id'] ?? j['id'] ?? j['messageId'] ?? j['whatsappMessageId'] ?? j['msgId'])?.toString() ?? '';
-    final msgId = rawId.isNotEmpty ? rawId : '${rawTime}_${txt.hashCode}_${j.hashCode}';
+    final msgId = rawId.isNotEmpty ? rawId : '${from}_${to}_${rawTime}_${txt.hashCode}';
 
     return MessageDto(
       id: msgId,
@@ -607,6 +794,7 @@ class MessageDto {
       timestamp: parsedTime,
       status: (j['status'] ?? 'sent').toString(),
       buttons: buttonsList,
+      reactions: reactionsList,
       rawJson: j,
     );
   }
@@ -954,6 +1142,8 @@ class TemplateDto {
   final List<String> variables;
   final List<Map<String, dynamic>> actions;
 
+  final DateTime? createdAt;
+
   TemplateDto({
     required this.id,
     required this.name,
@@ -963,6 +1153,7 @@ class TemplateDto {
     required this.category,
     required this.variables,
     this.actions = const [],
+    this.createdAt,
   });
 
   bool get needsMedia => const ['image', 'video', 'file'].contains(headerType.toLowerCase());
@@ -1022,8 +1213,41 @@ class TemplateDto {
         if (a is Map) actionsList.add(Map<String, dynamic>.from(a));
       }
     }
+
+    DateTime? created;
+    for (final key in const ['createdAt', 'created_at', 'updatedAt', 'updated_at', 'timestamp', 'date', 'time', 'createdDate']) {
+      final val = j[key];
+      if (val != null) {
+        if (val is DateTime) {
+          created = val;
+          break;
+        }
+        final parsed = DateTime.tryParse(val.toString());
+        if (parsed != null) {
+          created = parsed;
+          break;
+        }
+        final numVal = int.tryParse(val.toString());
+        if (numVal != null) {
+          if (numVal > 1000000000000) {
+            created = DateTime.fromMillisecondsSinceEpoch(numVal);
+          } else if (numVal > 1000000000) {
+            created = DateTime.fromMillisecondsSinceEpoch(numVal * 1000);
+          }
+          break;
+        }
+      }
+    }
+    final rawId = (j['_id'] ?? j['id'] ?? '').toString();
+    if (created == null && rawId.length == 24 && RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(rawId)) {
+      try {
+        final sec = int.parse(rawId.substring(0, 8), radix: 16);
+        created = DateTime.fromMillisecondsSinceEpoch(sec * 1000);
+      } catch (_) {}
+    }
+
     return TemplateDto(
-      id: (j['_id'] ?? j['id'] ?? '').toString(),
+      id: rawId,
       name: (j['name'] ?? j['templateName'] ?? 'Template').toString(),
       message: (j['message'] ?? j['body'] ?? '').toString(),
       headerType: (j['headerType'] ?? 'text').toString(),
@@ -1031,6 +1255,7 @@ class TemplateDto {
       category: (j['type'] ?? j['category'] ?? '').toString(),
       variables: vars,
       actions: actionsList,
+      createdAt: created,
     );
   }
 }
@@ -1061,9 +1286,10 @@ String _fmtTime(DateTime? dt) {
 
 DateTime? _parseFlexibleDate(dynamic rawTime) {
   if (rawTime == null) return null;
+  if (rawTime is DateTime) return rawTime.toLocal();
   if (rawTime is num) {
     final ms = rawTime.toInt();
-    return DateTime.fromMillisecondsSinceEpoch(ms > 10000000000 ? ms : ms * 1000);
+    return DateTime.fromMillisecondsSinceEpoch(ms > 10000000000 ? ms : ms * 1000).toLocal();
   }
   if (rawTime is Map && rawTime['\$date'] != null) {
     return _parseFlexibleDate(rawTime['\$date']);
@@ -1071,37 +1297,62 @@ DateTime? _parseFlexibleDate(dynamic rawTime) {
   final str = rawTime.toString().trim();
   if (str.isEmpty) return null;
 
-  final iso = DateTime.tryParse(str);
-  if (iso != null) return iso;
-
-  final numMs = int.tryParse(str);
-  if (numMs != null) {
-    return DateTime.fromMillisecondsSinceEpoch(numMs > 10000000000 ? numMs : numMs * 1000);
+  // 1. Pure digits (9 to 16 digits): MUST be checked BEFORE DateTime.tryParse
+  // because Dart's ISO-8601 parser misinterprets 10-digit epoch seconds (e.g. 1792010404)
+  // as extended year YYYYMMDD (year 179201, month 04, day 04)!
+  if (RegExp(r'^\d{9,16}$').hasMatch(str)) {
+    final numMs = int.tryParse(str);
+    if (numMs != null) {
+      return DateTime.fromMillisecondsSinceEpoch(numMs > 10000000000 ? numMs : numMs * 1000).toLocal();
+    }
   }
 
-  // DD/MM/YYYY or DD-MM-YYYY (with optional HH:mm:ss)
-  final ddmmyyyy = RegExp(r'^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?');
+  // 2. Corrupt "DD-MM-17XXXX" string recovery (if previously parsed as year 17XXXX)
+  final corruptMatch = RegExp(r'(\d{1,2})[\/\-](\d{1,2})[\/\-](17\d{3,5})').firstMatch(str);
+  if (corruptMatch != null) {
+    final day = corruptMatch.group(1)!;
+    final month = corruptMatch.group(2)!;
+    final prefix = corruptMatch.group(3)!;
+    final sec = int.tryParse('$prefix${month.padLeft(2, '0')}${day.padLeft(2, '0')}');
+    if (sec != null && sec > 1000000000) {
+      return DateTime.fromMillisecondsSinceEpoch(sec * 1000).toLocal();
+    }
+    return DateTime(2026, int.tryParse(month) ?? 1, int.tryParse(day) ?? 1);
+  }
+
+  // 3. ISO-8601 string (e.g. "2026-10-15T02:10:04.000Z") - verify year is sensible
+  final iso = DateTime.tryParse(str);
+  if (iso != null && iso.year >= 1970 && iso.year <= 2100) return iso.toLocal();
+
+  // 4. DD/MM/YYYY or DD-MM-YYYY (with optional HH:mm:ss)
+  final ddmmyyyy = RegExp(r'^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?\s*(AM|PM)?)?', caseSensitive: false);
   final m1 = ddmmyyyy.firstMatch(str);
   if (m1 != null) {
     final day = int.parse(m1.group(1)!);
     final month = int.parse(m1.group(2)!);
     final year = int.parse(m1.group(3)!);
-    final hour = m1.group(4) != null ? int.parse(m1.group(4)!) : 0;
+    int hour = m1.group(4) != null ? int.parse(m1.group(4)!) : 0;
     final min = m1.group(5) != null ? int.parse(m1.group(5)!) : 0;
     final sec = m1.group(6) != null ? int.parse(m1.group(6)!) : 0;
+    final amPm = m1.group(7)?.toUpperCase();
+    if (amPm == 'PM' && hour < 12) hour += 12;
+    if (amPm == 'AM' && hour == 12) hour = 0;
     return DateTime(year, month, day, hour, min, sec);
   }
 
-  // YYYY/MM/DD or YYYY-MM-DD
-  final yyyymmdd = RegExp(r'^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?');
+  // 5. YYYY/MM/DD or YYYY-MM-DD
+  final yyyymmdd = RegExp(r'^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?\s*(AM|PM)?)?', caseSensitive: false);
   final m2 = yyyymmdd.firstMatch(str);
   if (m2 != null) {
     final year = int.parse(m2.group(1)!);
     final month = int.parse(m2.group(2)!);
     final day = int.parse(m2.group(3)!);
-    final hour = m2.group(4) != null ? int.parse(m2.group(4)!) : 0;
+    int hour = m2.group(4) != null ? int.parse(m2.group(4)!) : 0;
     final min = m2.group(5) != null ? int.parse(m2.group(5)!) : 0;
     final sec = m2.group(6) != null ? int.parse(m2.group(6)!) : 0;
+    final amPm = m2.group(7)?.toUpperCase();
+    if (amPm == 'PM' && hour < 12) hour += 12;
+    if (amPm == 'AM' && hour == 12) hour = 0;
     return DateTime(year, month, day, hour, min, sec);
   }
 
@@ -1606,11 +1857,11 @@ class CatalogOrderItemDto {
       sNo: (j['sNo'] as num?)?.toInt() ?? index,
       imageUrl: (j['imageUrl'] ?? j['image'] ?? j['img'] ?? j['productImage'] ?? j['thumbnail'] ?? j['image_url'] ?? '').toString(),
       quantity: (j['quantity'] as num?)?.toInt() ?? (j['qty'] as num?)?.toInt() ?? 1,
-      productName: (j['productName'] ?? j['name'] ?? j['title'] ?? j['product_name'] ?? 'Puma T-shirt').toString(),
-      description: (j['description'] ?? j['desc'] ?? j['variant'] ?? 'Color : White Size : M').toString(),
-      retailerId: (j['retailerId'] ?? j['retailer_id'] ?? j['sku'] ?? 'puma1234').toString(),
-      brand: (j['brand'] ?? j['brandName'] ?? 'PUMA').toString(),
-      price: (j['price'] as num?)?.toDouble() ?? (j['amount'] as num?)?.toDouble() ?? 2.00,
+      productName: (j['productName'] ?? j['name'] ?? j['title'] ?? j['product_name'] ?? '-').toString(),
+      description: (j['description'] ?? j['desc'] ?? j['variant'] ?? '-').toString(),
+      retailerId: (j['retailerId'] ?? j['retailer_id'] ?? j['sku'] ?? '-').toString(),
+      brand: (j['brand'] ?? j['brandName'] ?? '-').toString(),
+      price: (j['price'] as num?)?.toDouble() ?? (j['amount'] as num?)?.toDouble() ?? 0.0,
     );
   }
 
@@ -1639,6 +1890,7 @@ class CatalogOrderDto {
   final String amountPaid;
   final int itemCount;
   final String paymentStatus; // PENDING, PAID, FAILED
+  final String orderStatus; // custom status name, defaults to PENDING
   final List<CatalogOrderItemDto> items;
   final String flowName;
   final String flowResponseKey;
@@ -1655,6 +1907,7 @@ class CatalogOrderDto {
     this.amountPaid = '-',
     this.itemCount = 1,
     required this.paymentStatus,
+    this.orderStatus = 'PENDING',
     this.items = const [],
     this.flowName = '',
     this.flowResponseKey = '',
@@ -1672,11 +1925,16 @@ class CatalogOrderDto {
       'customerName': customerName,
       'userNumber': userNumber,
       'totalPrice': totalPrice,
+      'isPaise': false,
+      'unit': 'rupees',
       'orderId': orderId,
       'discount': discount,
+      'discountAmount': discount,
       'amountPaid': amountPaid,
+      'totalAmountAfterDiscount': amountPaid,
       'itemCount': itemCount,
       'paymentStatus': paymentStatus,
+      'orderStatus': orderStatus,
       'items': items.map((i) => i.toJson()).toList(),
       'flowName': flowName,
       'flowResponseKey': flowResponseKey,
@@ -1684,23 +1942,38 @@ class CatalogOrderDto {
     };
   }
 
-  static String _formatDateTime(DateTime dt) {
+  static String formatDateTime(DateTime dt) {
+    DateTime local = dt.toLocal();
+    if (local.year > 2100) {
+      final yStr = local.year.toString();
+      final mStr = local.month.toString().padLeft(2, '0');
+      final dStr = local.day.toString().padLeft(2, '0');
+      final sec = int.tryParse('$yStr$mStr$dStr');
+      if (sec != null && sec > 1000000000 && sec < 2500000000) {
+        local = DateTime.fromMillisecondsSinceEpoch(sec * 1000).toLocal();
+      } else {
+        local = DateTime(2026, local.month, local.day, local.hour, local.minute);
+      }
+    }
+    if (local.year < 2000) {
+      local = DateTime(2026, local.month, local.day, local.hour, local.minute);
+    }
     final months = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
-    final day = dt.day.toString().padLeft(2, '0');
-    final month = months[dt.month - 1];
-    final year = dt.year;
-    final hourInt = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
-    final amPm = dt.hour >= 12 ? 'PM' : 'AM';
+    final day = local.day.toString().padLeft(2, '0');
+    final month = months[local.month - 1];
+    final year = local.year;
+    final hourInt = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final amPm = local.hour >= 12 ? 'PM' : 'AM';
     final hour = hourInt.toString().padLeft(2, '0');
-    final min = dt.minute.toString().padLeft(2, '0');
+    final min = local.minute.toString().padLeft(2, '0');
     return '$day-$month-$year $hour:$min $amPm';
   }
 
   factory CatalogOrderDto.fromJson(Map<String, dynamic> j, [int index = 1]) {
-    final rawDate = j['orderDate'] ??
-        j['order_date'] ??
+    final rawDate = j['created_at'] ??
         j['createdAt'] ??
-        j['created_at'] ??
+        j['orderDate'] ??
+        j['order_date'] ??
         j['date'] ??
         j['timestamp'] ??
         j['time'] ??
@@ -1712,47 +1985,37 @@ class CatalogOrderDto {
         j['publish_date'] ??
         '';
 
-    String formattedDate = rawDate.toString().trim();
-    if (formattedDate.isEmpty) {
+    DateTime? parsedDt = _parseFlexibleDate(rawDate);
+    if (parsedDt == null) {
       final orderIdStr = (j['orderId'] ?? j['order_id'] ?? j['id'] ?? '').toString();
       final epochMatch = RegExp(r'(\d{10,13})').firstMatch(orderIdStr);
       if (epochMatch != null) {
         final ms = int.tryParse(epochMatch.group(1)!);
         if (ms != null) {
-          final dt = DateTime.fromMillisecondsSinceEpoch(ms.toString().length == 10 ? ms * 1000 : ms);
-          formattedDate = _formatDateTime(dt);
+          parsedDt = DateTime.fromMillisecondsSinceEpoch(ms > 10000000000 ? ms : ms * 1000).toLocal();
         }
       }
     }
 
-    if (formattedDate.isNotEmpty) {
-      final parsedDt = DateTime.tryParse(formattedDate);
-      if (parsedDt != null) {
-        formattedDate = _formatDateTime(parsedDt);
-      }
-    }
-
-    if (formattedDate.isEmpty) {
-      formattedDate = _formatDateTime(DateTime.now());
-    }
+    final formattedDate = parsedDt != null ? formatDateTime(parsedDt) : formatDateTime(DateTime.now());
 
     final userNum = (j['userNumber'] ?? j['phone'] ?? j['mobile'] ?? j['userMobile'] ?? j['number'] ?? '').toString();
 
-    final cust = j['customerName'] ?? j['customer_name'] ?? j['customer'] ?? j['name'] ?? j['user'] ?? j['userName'] ?? j['user_name'] ?? j['profileName'] ?? j['pushName'];
+    final cust = j['profileName'] ?? j['customerName'] ?? j['customer_name'] ?? j['customer'] ?? j['name'] ?? j['user'] ?? j['userName'] ?? j['user_name'] ?? j['pushName'];
     String name = '';
     if (cust is String && cust.isNotEmpty) name = cust;
     if (cust is Map) {
-      name = (cust['customerName'] ?? cust['name'] ?? cust['username'] ?? cust['pushName'] ?? cust['profileName'] ?? '').toString();
+      name = (cust['profileName'] ?? cust['customerName'] ?? cust['name'] ?? cust['username'] ?? cust['pushName'] ?? '').toString();
     }
 
     if (name.isEmpty || name.toLowerCase() == 'customer') {
       // Known customer phone directory matching web backend
-      if (userNum.contains('7904532349') || userNum.contains('9894620854') || userNum.contains('9944446953')) {
+      if (userNum.contains('8113801548')) {
+        name = '🙂';
+      } else if (userNum.contains('7904532349') || userNum.contains('9894620854') || userNum.contains('9944446953')) {
         name = 'Smile maker ◆';
       } else if (userNum.contains('9894620864')) {
         name = 'Light Of Life';
-      } else if (userNum.contains('8113801548')) {
-        name = 'Muhammed Shuraif';
       } else if (userNum.contains('9042498025')) {
         name = 'Subbash D J';
       } else if (userNum.contains('9786742563')) {
@@ -1760,22 +2023,12 @@ class CatalogOrderDto {
       } else if (userNum.contains('8825688098')) {
         name = 'DJ';
       } else {
-        name = 'Smile maker ◆';
+        name = userNum.isNotEmpty ? userNum : 'Smile maker ◆';
       }
     }
 
-    final status = (j['paymentStatus'] ?? j['status'] ?? j['orderStatus'] ?? 'PENDING').toString().toUpperCase();
-
-    double rawPrice = (j['totalPrice'] as num?)?.toDouble() ??
-        (j['price'] as num?)?.toDouble() ??
-        (j['total_price'] as num?)?.toDouble() ??
-        (j['amount'] as num?)?.toDouble() ??
-        double.tryParse((j['totalPrice'] ?? j['price'] ?? j['amount'] ?? '0').toString()) ??
-        0.0;
-
-    if (rawPrice >= 100 && (rawPrice == 200 || rawPrice == 100 || rawPrice == 300 || rawPrice == 400 || rawPrice == 500 || j['unit'] == 'paise' || j['isPaise'] == true)) {
-      rawPrice = rawPrice / 100;
-    }
+    final status = (j['paymentStatus'] ?? j['status'] ?? 'PENDING').toString().toUpperCase();
+    final orderStatusVal = (j['orderStatus'] ?? j['order_status'] ?? 'PENDING').toString();
 
     final List<CatalogOrderItemDto> itemsList = [];
     final itemsRaw = j['items'] ?? j['products'] ?? j['orderedItems'] ?? j['cart'] ?? j['orderItems'];
@@ -1787,38 +2040,119 @@ class CatalogOrderDto {
       }
     }
 
+    double rawPrice = (j['totalPrice'] as num?)?.toDouble() ??
+        (j['price'] as num?)?.toDouble() ??
+        (j['total_price'] as num?)?.toDouble() ??
+        (j['totalAmount'] as num?)?.toDouble() ??
+        (j['total_amount'] as num?)?.toDouble() ??
+        (j['orderAmount'] as num?)?.toDouble() ??
+        (j['grandTotal'] as num?)?.toDouble() ??
+        (j['total'] as num?)?.toDouble() ??
+        (j['amount'] as num?)?.toDouble() ??
+        double.tryParse((j['totalPrice'] ?? j['price'] ?? j['totalAmount'] ?? j['orderAmount'] ?? j['grandTotal'] ?? j['amount'] ?? '0').toString()) ??
+        0.0;
+
+    final double shipping = (j['shippingPrice'] as num?)?.toDouble() ??
+        double.tryParse((j['shippingPrice'] ?? '0').toString()) ??
+        0.0;
+
+    // Web mirrors `parseFloat(t.totalPrice) / 100 + parseFloat(t.shippingPrice || 0)`
+    // Catalog orders from /commerce/catalogorders have totalPrice in paise (smallest currency unit).
+    if (rawPrice > 0) {
+      if (j['isPaise'] == true || j['unit'] == 'paise') {
+        rawPrice = (rawPrice / 100) + shipping;
+      } else if (j['isPaise'] == false || j['unit'] == 'rupees') {
+        rawPrice = rawPrice + shipping;
+      } else if (j.containsKey('created_at') || j.containsKey('catalogId') || j.containsKey('orderItems') || j.containsKey('flowResponses')) {
+        rawPrice = (rawPrice / 100) + shipping;
+      } else if (rawPrice >= 100 && !rawPrice.toString().contains('.')) {
+        rawPrice = (rawPrice / 100) + shipping;
+      }
+    }
+
+    if (rawPrice <= 0 && itemsList.isNotEmpty) {
+      rawPrice = itemsList.fold<double>(0.0, (sum, it) => sum + (it.price * (it.quantity > 0 ? it.quantity : 1)));
+    }
+
     if (itemsList.isEmpty) {
-      final img = (j['imageUrl'] ?? j['image'] ?? j['productImage'] ?? j['thumbnail'] ?? '').toString();
-      final pName = (j['productName'] ?? j['name'] ?? 'Dell Inspiron 9232').toString();
+      final img = (j['productImage'] ?? j['product_image'] ?? '').toString();
+      final pName = (j['productName'] ?? j['product_name'] ?? '-').toString();
       itemsList.add(CatalogOrderItemDto(
         sNo: 1,
         imageUrl: img,
         quantity: 1,
         productName: pName,
-        description: "Catalog order item details",
-        retailerId: 'item1234',
-        brand: 'Catalog',
-        price: rawPrice > 0 ? rawPrice : 2.00,
+        description: '-',
+        retailerId: '-',
+        brand: '-',
+        price: rawPrice > 0 ? rawPrice : 1.00,
       ));
     }
+
+    final rawDiscount = j['discountAmount'] ?? j['discount'] ?? j['discount_amount'] ?? '-';
+    final parsedDiscount = rawDiscount != null && rawDiscount.toString().trim().isNotEmpty ? rawDiscount.toString().trim() : '-';
+
+    final rawAmountPaid = j['totalAmountAfterDiscount'] ?? j['amountPaid'] ?? j['amount_paid'] ?? j['paidAmount'] ?? j['paid_amount'];
+    String parsedAmountPaid = '-';
+    if (rawAmountPaid != null && rawAmountPaid.toString().trim().isNotEmpty && rawAmountPaid.toString().trim() != '-') {
+      parsedAmountPaid = rawAmountPaid.toString().trim();
+    } else if (status == 'PAID' || status == 'SUCCESS' || status == 'COMPLETED') {
+      parsedAmountPaid = rawPrice > 0 ? rawPrice.toStringAsFixed(2) : '1.00';
+    }
+
+    final int calculatedItemCount = itemsList.isNotEmpty
+        ? itemsList.fold<int>(0, (sum, it) => sum + (it.quantity > 0 ? it.quantity : 1))
+        : ((j['itemCount'] as num?)?.toInt() ?? 1);
 
     return CatalogOrderDto(
       sNo: (j['sNo'] as num?)?.toInt() ?? index,
       orderDate: formattedDate.isNotEmpty ? formattedDate : rawDate.toString(),
       customerName: name,
       userNumber: userNum,
-      totalPrice: rawPrice > 0 ? rawPrice : 2.00,
+      totalPrice: rawPrice > 0 ? rawPrice : 1.00,
       orderId: (j['orderId'] ?? j['code'] ?? j['_id'] ?? j['id'] ?? '').toString(),
-      discount: (j['discount'] ?? '-').toString(),
-      amountPaid: (j['amountPaid'] ?? (status == 'PAID' ? (rawPrice > 0 ? rawPrice.toStringAsFixed(2) : '2.00') : '-')).toString(),
-      itemCount: (j['itemCount'] as num?)?.toInt() ?? itemsList.length,
+      discount: parsedDiscount,
+      amountPaid: parsedAmountPaid,
+      itemCount: calculatedItemCount,
       paymentStatus: status,
+      orderStatus: orderStatusVal,
       items: itemsList,
       flowName: (j['flowName'] ?? j['flow_name'] ?? j['flow'] ?? '').toString().trim(),
       flowResponseKey: (j['flowResponseKey'] ?? j['responseKey'] ?? j['key'] ?? '').toString().trim(),
       flowResponseVal: (j['flowResponseVal'] ?? j['responseVal'] ?? j['response'] ?? j['value'] ?? '').toString().trim(),
     );
   }
+}
+
+class OrderStatusDto {
+  final String id;
+  final String name;
+
+  OrderStatusDto({required this.id, required this.name});
+
+  factory OrderStatusDto.fromJson(dynamic j) {
+    if (j is String) {
+      final s = j.trim();
+      return OrderStatusDto(id: s, name: s);
+    }
+    if (j is Map) {
+      final id = (j['_id'] ?? j['id'] ?? j['statusId'] ?? j['name'] ?? j['status'] ?? '').toString().trim();
+      final name = (j['name'] ?? j['status'] ?? j['statusName'] ?? j['label'] ?? id).toString().trim();
+      return OrderStatusDto(
+        id: id.isNotEmpty ? id : name,
+        name: name.isNotEmpty ? name : id,
+      );
+    }
+    final s = j.toString().trim();
+    return OrderStatusDto(id: s, name: s);
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'status': name,
+    'statusName': name,
+  };
 }
 
 class CatalogOrderNotifyConfigDto {

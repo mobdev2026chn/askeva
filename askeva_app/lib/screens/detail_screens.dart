@@ -392,18 +392,30 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
   String _fmtDateDisplay(dynamic raw) {
     if (raw == null) return 'N/A';
     final s = raw.toString().trim();
-    if (s.isEmpty || s == 'N/A' || s == '—') return 'N/A';
-    final parsed = DateTime.tryParse(s);
-    if (parsed != null) {
-      final local = parsed.toLocal();
+    if (s.isEmpty || s == 'N/A' || s == '—' || s == '-') return 'N/A';
+
+    DateTime? dt = DateTime.tryParse(s);
+    if (dt != null && dt.year >= 2000 && dt.year <= 2100) {
+      final local = dt.toLocal();
       return "${local.day.toString().padLeft(2, '0')}/${local.month.toString().padLeft(2, '0')}/${local.year}";
     }
-    if (s.contains('-') && s.length >= 10) {
-      final parts = s.substring(0, 10).split('-');
-      if (parts.length == 3) {
-        return "${parts[2].padLeft(2, '0')}/${parts[1].padLeft(2, '0')}/${parts[0]}";
-      }
+
+    final ymdMatch = RegExp(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})').firstMatch(s);
+    if (ymdMatch != null) {
+      final y = ymdMatch.group(1)!;
+      final m = ymdMatch.group(2)!.padLeft(2, '0');
+      final d = ymdMatch.group(3)!.padLeft(2, '0');
+      return "$d/$m/$y";
     }
+
+    final dmyMatch = RegExp(r'^(\d{1,2})[-/](\d{1,2})[-/](\d{4})').firstMatch(s);
+    if (dmyMatch != null) {
+      final d = dmyMatch.group(1)!.padLeft(2, '0');
+      final m = dmyMatch.group(2)!.padLeft(2, '0');
+      final y = dmyMatch.group(3)!;
+      return "$d/$m/$y";
+    }
+
     return s;
   }
 
@@ -460,30 +472,55 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
       if (_notes.isNotEmpty && localNotes < _notes.length) localNotes = _notes.length;
       int totalNotes = localNotes;
 
-      List<String> dates = same
-          .map((a) => a.appointmentDate)
-          .where((d) => d.isNotEmpty)
-          .toList();
+      DateTime? parseToDt(String str) {
+        final s = str.trim();
+        if (s.isEmpty) return null;
+        final dmy = RegExp(r'^(\d{1,2})[-/](\d{1,2})[-/](\d{4})').firstMatch(s);
+        if (dmy != null) {
+          return DateTime(int.parse(dmy.group(3)!), int.parse(dmy.group(2)!), int.parse(dmy.group(1)!));
+        }
+        final ymd = RegExp(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})').firstMatch(s);
+        if (ymd != null) {
+          return DateTime(int.parse(ymd.group(1)!), int.parse(ymd.group(2)!), int.parse(ymd.group(3)!));
+        }
+        return DateTime.tryParse(s);
+      }
+
       final currentApptDate = _rawDetails?['appointmentDate']?.toString() ?? '';
-      if (currentApptDate.isNotEmpty && !dates.contains(currentApptDate)) {
-        dates.add(currentApptDate);
-      }
-      dates.sort();
+      final currentDt = parseToDt(currentApptDate);
 
-      List<String> compDates = same
-          .where((a) => a.status.toLowerCase() == 'completed' || a.status.toLowerCase() == 'finished')
-          .map((a) => a.appointmentDate)
-          .where((d) => d.isNotEmpty)
-          .toList();
-      if (_rawDetails?['status']?.toString().toLowerCase() == 'completed' && currentApptDate.isNotEmpty && !compDates.contains(currentApptDate)) {
-        compDates.add(currentApptDate);
+      final List<DateTime> sortedDates = [];
+      for (final a in same) {
+        final dt = parseToDt(a.appointmentDate);
+        if (dt != null) sortedDates.add(dt);
       }
-      compDates.sort();
+      if (currentDt != null && !sortedDates.any((d) => d.year == currentDt.year && d.month == currentDt.month && d.day == currentDt.day)) {
+        sortedDates.add(currentDt);
+      }
+      sortedDates.sort();
 
-      // Customer-specific Visit Timeline dates formatted clearly
-      String firstVisit = dates.isNotEmpty ? _fmtDateDisplay(dates.first) : _fmtDateDisplay(currentApptDate);
-      String lastVisit = compDates.isNotEmpty ? _fmtDateDisplay(compDates.last) : (dates.isNotEmpty ? _fmtDateDisplay(dates.last) : _fmtDateDisplay(currentApptDate));
-      String currentVisit = currentApptDate.isNotEmpty ? _fmtDateDisplay(currentApptDate) : (dates.isNotEmpty ? _fmtDateDisplay(dates.last) : 'N/A');
+      final List<DateTime> sortedCompDates = [];
+      for (final a in same) {
+        if (a.status.toLowerCase() == 'completed' || a.status.toLowerCase() == 'finished') {
+          final dt = parseToDt(a.appointmentDate);
+          if (dt != null) sortedCompDates.add(dt);
+        }
+      }
+      if (_rawDetails?['status']?.toString().toLowerCase() == 'completed' && currentDt != null && !sortedCompDates.any((d) => d.year == currentDt.year && d.month == currentDt.month && d.day == currentDt.day)) {
+        sortedCompDates.add(currentDt);
+      }
+      sortedCompDates.sort();
+
+      // Customer-specific Visit Timeline dates formatted clearly (DD/MM/YYYY)
+      String firstVisit = sortedDates.isNotEmpty
+          ? "${sortedDates.first.day.toString().padLeft(2, '0')}/${sortedDates.first.month.toString().padLeft(2, '0')}/${sortedDates.first.year}"
+          : _fmtDateDisplay(currentApptDate);
+      String lastVisit = sortedCompDates.isNotEmpty
+          ? "${sortedCompDates.last.day.toString().padLeft(2, '0')}/${sortedCompDates.last.month.toString().padLeft(2, '0')}/${sortedCompDates.last.year}"
+          : "N/A";
+      String currentVisit = currentDt != null
+          ? "${currentDt.day.toString().padLeft(2, '0')}/${currentDt.month.toString().padLeft(2, '0')}/${currentDt.year}"
+          : (currentApptDate.isNotEmpty ? _fmtDateDisplay(currentApptDate) : 'N/A');
 
       List<String> parseListKey(List<String> keys, List<String> fallback) {
         for (final k in keys) {

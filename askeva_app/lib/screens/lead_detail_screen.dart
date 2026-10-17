@@ -79,6 +79,7 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
   List<Map<String, dynamic>> _auditLogs = [];
   bool _loadingLogs = true;
   bool _isLoading = false;
+  bool _openingChat = false;
 
   @override
   void initState() {
@@ -226,6 +227,47 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
     }
   }
 
+  bool _mobileMatches(String a, String b) {
+    final da = a.replaceAll(RegExp(r'\D'), '');
+    final db = b.replaceAll(RegExp(r'\D'), '');
+    if (da.isEmpty || db.isEmpty) return false;
+    final tailA = da.length > 10 ? da.substring(da.length - 10) : da;
+    final tailB = db.length > 10 ? db.substring(db.length - 10) : db;
+    return tailA == tailB;
+  }
+
+  /// Opens the shared WhatsApp conversation UI for this lead's number,
+  /// matching the web "Access Chat" tab: looks the number up in the Live and
+  /// History chat buckets first so the conversation screen shows the correct
+  /// Intervene (live/ongoing) or Send Template (history/24h-expired) action.
+  Future<void> _openAccessChat() async {
+    final number = _currentLead.mobile.trim();
+    if (number.isEmpty) {
+      appToast(context, 'No mobile number available for this lead', isError: true);
+      return;
+    }
+    final display = _currentLead.name.isEmpty ? number : _currentLead.name;
+
+    setState(() => _openingChat = true);
+    bool isHistory = false;
+    try {
+      final chat = AppScope.of(context).chat;
+      final liveRooms = await chat.fetchRooms(filter: 'live', search: number);
+      final inLive = liveRooms.any((r) => _mobileMatches(r.userNumber, number));
+      if (!inLive) {
+        final historyRooms = await chat.fetchHistoryRooms(search: number);
+        isHistory = historyRooms.any((r) => _mobileMatches(r.userNumber, number));
+      }
+    } catch (_) {
+      // If the lookup fails, fall back to live — ConversationScreen's own
+      // 24h-window check still decides correctly off message history.
+    }
+
+    if (!mounted) return;
+    setState(() => _openingChat = false);
+    await openConversationByNumber(context, name: display, number: number, isHistory: isHistory);
+  }
+
   Widget _sectionHeader(IconData icon, String title) {
     return Padding(
       padding: const EdgeInsets.only(top: 20, bottom: 8),
@@ -265,6 +307,15 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
     final display = _currentLead.name.isEmpty ? (_currentLead.mobile.isEmpty ? 'Unknown' : _currentLead.mobile) : _currentLead.name;
     return _DetailScaffold(
       title: 'Profile Details',
+      actions: [
+        IconButton(
+          tooltip: 'Access Chat',
+          onPressed: _openingChat ? null : _openAccessChat,
+          icon: _openingChat
+              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen))
+              : const Icon(Icons.chat_bubble_outline_rounded, color: AppColors.evaGreen),
+        ),
+      ],
       bottom: Container(
         color: AppColors.surface,
         padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(context).padding.bottom + 14),
@@ -358,7 +409,33 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          
+
+          // Access Chat (same conversation UI as Chats: Intervene for live
+          // chats, Send Template for history/expired ones)
+          AppCard(
+            padding: EdgeInsets.zero,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: _openingChat ? null : _openAccessChat,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                child: Row(
+                  children: [
+                    const Icon(Icons.chat_bubble_outline_rounded, size: 18, color: AppColors.evaGreen),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text('Access Chat', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                    ),
+                    if (_openingChat)
+                      const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen))
+                    else
+                      const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.ink3),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
           // 1. Basic Information
           _sectionHeader(Icons.person_outline_rounded, 'Basic Information'),
           AppCard(

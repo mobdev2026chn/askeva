@@ -68,6 +68,7 @@ class GlobalNotificationPoller {
           final body = n.body.trim().isNotEmpty ? n.body.trim() : 'New notification received';
 
           await LocalNotificationService.showNotification(
+            id: n.id.hashCode.abs() % 2147483647,
             title: title,
             body: body,
             email: email,

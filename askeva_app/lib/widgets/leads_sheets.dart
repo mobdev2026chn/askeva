@@ -634,20 +634,78 @@ class _SendTemplateSheetState extends State<_SendTemplateSheet> {
       if (res['success'] == true) {
         final successCount = res['data']?['success'] ?? (1 + validAdditional.length);
         final totalCount = res['data']?['total'] ?? (1 + validAdditional.length);
-        appToast(context, 'Template sent to $successCount of $totalCount recipient(s) successfully!', isSuccess: true);
-        Navigator.of(context).pop();
+        final successNum = int.tryParse(successCount.toString()) ?? 0;
+        if (successNum <= 0) {
+          // The backend accepted the request but delivered to nobody —
+          // typically a blocked or unsubscribed contact. Never report this
+          // as a success.
+          _showSendBlockedDialog(res.toString());
+        } else {
+          appToast(context, 'Template sent to $successCount of $totalCount recipient(s) successfully!', isSuccess: true);
+          Navigator.of(context).pop();
+        }
       } else {
-        appToast(context, res['message'] ?? 'Failed to send template', isError: true);
+        final msg = (res['message'] ?? 'Failed to send template').toString();
+        if (_mentionsBlockedOrUnsubscribed(msg)) {
+          _showSendBlockedDialog(msg);
+        } else {
+          appToast(context, msg, isError: true);
+        }
       }
     } catch (e) {
       if (mounted) {
-        appToast(context, e.toString().replaceFirst('Exception: ', ''), isError: true);
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        if (_mentionsBlockedOrUnsubscribed(msg)) {
+          _showSendBlockedDialog(msg);
+        } else {
+          appToast(context, msg, isError: true);
+        }
       }
     } finally {
       if (mounted) {
         setState(() => _sending = false);
       }
     }
+  }
+
+  bool _mentionsBlockedOrUnsubscribed(String text) {
+    final t = text.toLowerCase();
+    return t.contains('block') || t.contains('unsubscrib') || t.contains('opt-out') || t.contains('optout') || t.contains('opted out');
+  }
+
+  void _showSendBlockedDialog(String rawResponse) {
+    final knownReason = _mentionsBlockedOrUnsubscribed(rawResponse);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.block_rounded, color: AppColors.danger, size: 22),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Template not sent', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink))),
+          ],
+        ),
+        content: Text(
+          knownReason
+              ? 'Contact is blocked or unsubscribed.'
+              : 'The message could not be delivered. The contact may be blocked or unsubscribed.',
+          style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2),
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.evaGreen,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text('OK', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -1137,6 +1195,9 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
   Map<String, String> _businessMappings = {};
   bool _businessExpanded = false;
   bool _businessSaving = false;
+  final TextEditingController _businessRecipientCtrl = TextEditingController();
+  List<Map<String, dynamic>> _agents = [];
+  String _businessAgent = 'dynamic';
 
   // New Lead Creation Alert State
   bool _newLeadAlert = true;
@@ -1179,6 +1240,7 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
   @override
   void dispose() {
     _cfgNameCtrl.dispose();
+    _businessRecipientCtrl.dispose();
     for (final c in _optionCtrl.values) {
       c.dispose();
     }
@@ -1248,16 +1310,20 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
 
     // Templates & Alerts
     try {
+      final agentsRepo = AppScope.of(context).agents;
       final results = await Future.wait([
         composeRepo.fetchApprovedTemplates().catchError((_) => <TemplateDto>[]),
         repo.fetchAlerts().catchError((_) => <String, dynamic>{}),
+        agentsRepo.fetchLeadAgents().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       final tpls = results[0] as List<TemplateDto>;
       final al = results[1] as Map<String, dynamic>;
+      final agList = results[2] as List<Map<String, dynamic>>;
 
       TemplateDto? foundBiz;
       Map<String, String> bizMap = {};
       bool bizActive = true;
+      String bizAgent = 'dynamic';
 
       final bizConfig = al['reminderConfiguration'] ?? al['businessAlert'];
       if (bizConfig is Map && bizConfig.isNotEmpty) {
@@ -1272,6 +1338,11 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
         if (rawMap is Map) {
           bizMap = Map<String, String>.from(rawMap.map((k, v) => MapEntry(k.toString(), v.toString())));
         }
+        final savedRecipient = (bizConfig['recipientNumber'] ?? bizConfig['formData']?['recipientNumber'] ?? '').toString();
+        if (savedRecipient.isNotEmpty) {
+          _businessRecipientCtrl.text = savedRecipient;
+        }
+        bizAgent = (bizConfig['agent'] ?? bizConfig['formData']?['agent'] ?? (savedRecipient.isNotEmpty ? 'custom' : 'dynamic')).toString();
       }
 
       TemplateDto? foundLead;
@@ -1296,6 +1367,8 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
       if (mounted) {
         setState(() {
           _approvedTemplates = tpls;
+          _agents = agList;
+          _businessAgent = bizAgent.isNotEmpty ? bizAgent : 'dynamic';
 
           _businessAlert = bizActive;
           _businessTemplate = foundBiz;
@@ -1411,6 +1484,14 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
       }
     }
 
+    final recipientNumber = isBiz ? _businessRecipientCtrl.text.trim() : '';
+    if (isBiz) {
+      if ((_businessAgent.isEmpty || _businessAgent == 'custom') && recipientNumber.isEmpty) {
+        appToast(context, 'Please select an agent or enter agent phone number', isError: true);
+        return;
+      }
+    }
+
     setState(() {
       if (isBiz) _businessSaving = true; else _newLeadSaving = true;
     });
@@ -1421,6 +1502,8 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
         'enabled': active,
         'status': active ? 'active' : 'inactive',
         'recipientType': isBiz ? 'agent' : 'primary_contact',
+        if (isBiz) 'agent': _businessAgent,
+        if (recipientNumber.isNotEmpty) 'recipientNumber': recipientNumber,
         'templateName': tpl.name,
         'templateId': tpl.id,
         'template': {
@@ -1436,6 +1519,8 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
           'variableMappings': map,
           'templateName': tpl.name,
           'templateId': tpl.id,
+          if (isBiz) 'agent': _businessAgent,
+          if (recipientNumber.isNotEmpty) 'recipientNumber': recipientNumber,
         },
         'variableMappings': map,
       });
@@ -1570,6 +1655,33 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
             title: 'Business Alert',
             desc: 'Track and manage all new leads in your system with real-time updates.',
             recipientLabel: 'Agent Contact Number',
+            recipientCtrl: _businessRecipientCtrl,
+            agentOptions: [
+              ('dynamic', 'Assigned Agent (Dynamic)'),
+              for (final a in _agents) ...[
+                (
+                  (a['name'] ?? a['username'] ?? a['email'] ?? '').toString(),
+                  '${(a['name'] ?? a['username'] ?? a['email'] ?? '')} (${(a['mobileNumber'] ?? a['mobile'] ?? a['phone'] ?? a['email'] ?? '')})'
+                ),
+              ],
+              ('custom', 'Custom Phone Number...'),
+            ],
+            selectedAgent: _businessAgent,
+            onAgentChanged: (val) {
+              setState(() {
+                _businessAgent = val ?? 'dynamic';
+                if (_businessAgent != 'dynamic' && _businessAgent != 'custom') {
+                  final match = _agents.firstWhere(
+                    (a) => (a['name'] ?? a['username'] ?? a['email'] ?? '').toString() == _businessAgent,
+                    orElse: () => {},
+                  );
+                  final ph = (match['mobileNumber'] ?? match['mobile'] ?? match['phone'] ?? '').toString();
+                  if (ph.isNotEmpty) {
+                    _businessRecipientCtrl.text = ph;
+                  }
+                }
+              });
+            },
             value: _businessAlert,
             onChanged: (v) => _toggleAlert('businessAlert', v),
             template: _businessTemplate,
@@ -2526,6 +2638,10 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
     required String title,
     required String desc,
     required String recipientLabel,
+    TextEditingController? recipientCtrl,
+    List<(String, String)>? agentOptions,
+    String? selectedAgent,
+    ValueChanged<String?>? onAgentChanged,
     required bool value,
     required ValueChanged<bool> onChanged,
     required TemplateDto? template,
@@ -2570,6 +2686,24 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (agentOptions != null) ...[
+                    Row(
+                      children: [
+                        Text('Select Agent', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
+                        const Text(' *', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    formSelect<String>(
+                      value: selectedAgent,
+                      placeholder: 'Select an agent',
+                      options: agentOptions,
+                      onChanged: (val) {
+                        if (onAgentChanged != null) onAgentChanged(val);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   RichText(
                     text: TextSpan(
                       style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2),
@@ -2582,6 +2716,28 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
                       ],
                     ),
                   ),
+                  if (recipientCtrl != null) ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: recipientCtrl,
+                      keyboardType: TextInputType.phone,
+                      style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                      decoration: InputDecoration(
+                        hintText: 'e.g. +91 9876543210',
+                        helperText: selectedAgent == 'dynamic'
+                            ? 'WhatsApp alert automatically sends to whichever agent is assigned to the lead'
+                            : 'Destination WhatsApp number for this alert',
+                        helperMaxLines: 2,
+                        prefixIcon: const Icon(Icons.phone_outlined, size: 18, color: AppColors.evaGreenDeep),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
+                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
+                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.evaGreenDeep, width: 1.5)),
+                        filled: true,
+                        fillColor: Colors.white,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,

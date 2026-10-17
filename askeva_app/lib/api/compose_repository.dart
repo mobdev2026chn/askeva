@@ -47,10 +47,29 @@ class ComposeRepository {
     return _list(res).map((m) => (m['name'] ?? '').toString()).where((s) => s.isNotEmpty).toList();
   }
 
-  /// GET /v1/templates/approved -> [ template ]
+  /// GET /v1/templates/approved -> [ template ] (recently added first)
   Future<List<TemplateDto>> fetchApprovedTemplates() async {
     final res = await client.get('/templates/approved');
-    return _list(res).map(TemplateDto.fromJson).toList();
+    final rawList = _list(res);
+    final indexed = rawList.asMap().entries.toList();
+    indexed.sort((a, b) {
+      final tplA = TemplateDto.fromJson(a.value);
+      final tplB = TemplateDto.fromJson(b.value);
+      if (tplA.createdAt != null && tplB.createdAt != null && !tplA.createdAt!.isAtSameMomentAs(tplB.createdAt!)) {
+        return tplB.createdAt!.compareTo(tplA.createdAt!);
+      }
+      if (tplA.createdAt != null && tplB.createdAt == null) return -1;
+      if (tplA.createdAt == null && tplB.createdAt != null) return 1;
+
+      if (tplA.id.length == 24 && tplB.id.length == 24 &&
+          RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(tplA.id) &&
+          RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(tplB.id)) {
+        final cmp = tplB.id.compareTo(tplA.id);
+        if (cmp != 0) return cmp;
+      }
+      return b.key.compareTo(a.key);
+    });
+    return indexed.map((e) => TemplateDto.fromJson(e.value)).toList();
   }
 
   /// GET /v1/users/userattr -> { data: { userAttr: { key: val } } }.

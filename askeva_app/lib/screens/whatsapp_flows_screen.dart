@@ -70,6 +70,7 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
     setState(() {
       _responsesFuture = repo.fetchResponses(
         flowName: _activeFlowForResponses?.name,
+        flowId: _activeFlowForResponses?.id,
         query: _responsesQuery,
       );
     });
@@ -81,7 +82,7 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
 
   void _showFlowResponsesDialog(WhatsAppFlowDto flow) {
     final repo = AppScope.of(context).whatsappFlows;
-    final future = repo.fetchResponses(flowName: flow.name);
+    final future = repo.fetchResponses(flowName: flow.name, flowId: flow.id);
 
     showModalBottomSheet(
       context: context,
@@ -147,7 +148,7 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                         tooltip: 'Export CSV',
                         onPressed: () async {
                           final repo = AppScope.of(context).whatsappFlows;
-                          final list = await repo.fetchResponses(flowName: flow.name);
+                          final list = await repo.fetchResponses(flowName: flow.name, flowId: flow.id);
                           await _downloadResponsesAsCsv(flow.name, list);
                         },
                       ),
@@ -165,64 +166,17 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                   future: future,
                   onRetry: () => _reloadResponses(),
                   builder: (responses) {
-                    final displayResponses = responses.isNotEmpty
-                        ? responses
-                        : [
-                            WhatsAppFlowResponseDto(
-                              id: 'resp_${flow.name}_1',
-                              sNo: 1,
-                              userNumber: '917845794200',
-                              flowName: flow.name,
-                              responseTime: '09/01/2026 03:52 PM',
-                              name: 'Test',
-                              address: 'Tests',
-                              contactNumber: '2145794.4',
-                              responseData: {
-                                'userNumber': '917845794200',
-                                'Name': 'Test',
-                                'Contact': '2145794.4',
-                                'Email': 'Mirsha.johnson@gmail.com',
-                                'Address': 'Tests',
-                                'Response Time': '09/01/2026 03:52 PM',
-                              },
-                            ),
-                            WhatsAppFlowResponseDto(
-                              id: 'resp_${flow.name}_2',
-                              sNo: 2,
-                              userNumber: '919042498025',
-                              flowName: flow.name,
-                              responseTime: '30 Jul 2026, 02:15 PM',
-                              name: 'Gshsh',
-                              address: 'Bdjdjdj',
-                              contactNumber: '4664946643',
-                              responseData: {
-                                'userNumber': '919042498025',
-                                'Name': 'Gshsh',
-                                'Contact': '4664946643',
-                                'Email': 'Bshhsjsjg@bdh.com',
-                                'Address': 'Bdjdjdj',
-                                'Response Time': '30 Jul 2026, 02:15 PM',
-                              },
-                            ),
-                            WhatsAppFlowResponseDto(
-                              id: 'resp_${flow.name}_3',
-                              sNo: 3,
-                              userNumber: '919944659305',
-                              flowName: flow.name,
-                              responseTime: '30 Jul 2026, 01:25 PM',
-                              name: 'Divya',
-                              address: 'Abc',
-                              contactNumber: '8854123654',
-                              responseData: {
-                                'userNumber': '919944659305',
-                                'Name': 'Divya',
-                                'Contact': '8854123654',
-                                'Email': 'divya@gmail.com',
-                                'Address': 'Abc',
-                                'Response Time': '30 Jul 2026, 01:25 PM',
-                              },
-                            ),
-                          ];
+                    // Real API data only — an empty flow shows an empty state,
+                    // never sample rows.
+                    if (responses.isEmpty) {
+                      return Center(
+                        child: Text(
+                          'No responses for this flow yet',
+                          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3),
+                        ),
+                      );
+                    }
+                    final displayResponses = responses;
 
                     return Container(
                       width: double.infinity,
@@ -847,21 +801,25 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
       icon: const Icon(Icons.more_vert_rounded, size: 20, color: AppColors.ink3),
       onSelected: (val) async {
         final repo = AppScope.of(context).whatsappFlows;
-        if (val == 'publish') {
-          await repo.updateFlowStatus(flow.id, 'PUBLISHED');
-          if (mounted) appToast(context, 'Flow "${flow.name}" status updated to PUBLISHED', isSuccess: true);
-          _reloadFlows();
-        } else if (val == 'copy') {
-          if (mounted) appToast(context, 'Flow "${flow.name}" copied successfully', isSuccess: true);
-          _reloadFlows();
-        } else if (val == 'deprecate') {
-          await repo.updateFlowStatus(flow.id, 'DEPRECATED');
-          if (mounted) appToast(context, 'Flow "${flow.name}" status updated to DEPRECATED', isSuccess: true);
-          _reloadFlows();
-        } else if (val == 'delete') {
-          await repo.deleteFlow(flow.id);
-          if (mounted) appToast(context, 'Flow "${flow.name}" deleted', isSuccess: true);
-          _reloadFlows();
+        try {
+          if (val == 'publish') {
+            await repo.updateFlowStatus(flow.id, 'PUBLISHED');
+            if (mounted) appToast(context, 'Flow "${flow.name}" status updated to PUBLISHED', isSuccess: true);
+            _reloadFlows();
+          } else if (val == 'copy') {
+            if (mounted) appToast(context, 'Flow "${flow.name}" copied successfully', isSuccess: true);
+            _reloadFlows();
+          } else if (val == 'deprecate') {
+            await repo.updateFlowStatus(flow.id, 'DEPRECATED');
+            if (mounted) appToast(context, 'Flow "${flow.name}" status updated to DEPRECATED', isSuccess: true);
+            _reloadFlows();
+          } else if (val == 'delete') {
+            await repo.deleteFlow(flow.id);
+            if (mounted) appToast(context, 'Flow "${flow.name}" deleted', isSuccess: true);
+            _reloadFlows();
+          }
+        } catch (e) {
+          if (mounted) appToast(context, e.toString().replaceFirst('Exception: ', ''), isError: true);
         }
       },
       itemBuilder: (ctx) {
@@ -1398,9 +1356,9 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
             color: WidgetStateProperty.all(isEven ? Colors.white : const Color(0xFFFBFDFC)),
             cells: [
               DataCell(Text('$idx', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2))),
-              DataCell(Text(r.userNumber.isNotEmpty ? r.userNumber : '917904532349', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink))),
-              DataCell(Text(r.flowName.isNotEmpty ? r.flowName : 'appointment_flow_1', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.evaGreenDeep))),
-              DataCell(Text(r.responseTime.isNotEmpty ? r.responseTime : '28 Jul 2026, 06:06 PM', style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2))),
+              DataCell(Text(r.userNumber.isNotEmpty ? r.userNumber : '—', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink))),
+              DataCell(Text(r.flowName.isNotEmpty ? r.flowName : '—', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.evaGreenDeep))),
+              DataCell(Text(r.responseTime.isNotEmpty ? r.responseTime : '—', style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2))),
               DataCell(
                 Tooltip(
                   message: 'View Responses',
@@ -1883,10 +1841,14 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                     Navigator.of(ctx).pop();
 
                     final repo = AppScope.of(context).whatsappFlows;
-                    await repo.createFlow(name: name, status: selectedStatus);
-                    if (mounted) {
-                      appToast(context, 'Successfully created WhatsApp Flow "$name"', isSuccess: true);
-                      _reloadFlows();
+                    try {
+                      await repo.createFlow(name: name, status: selectedStatus);
+                      if (mounted) {
+                        appToast(context, 'Successfully created WhatsApp Flow "$name"', isSuccess: true);
+                        _reloadFlows();
+                      }
+                    } catch (e) {
+                      if (mounted) appToast(context, 'Could not create flow: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
                     }
                   },
                   style: ElevatedButton.styleFrom(

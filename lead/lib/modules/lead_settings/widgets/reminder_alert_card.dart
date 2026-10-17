@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../utils/snackbar_above.dart';
 import '../../../theme/app_colors.dart';
 import '../../../services/chat_service.dart';
+import '../../../services/leads_service.dart';
 import 'template_selection_modal.dart';
 
 /// One reminder card (Business Alert or New Lead Creation Alert).
@@ -44,6 +45,7 @@ class _ReminderAlertCardState extends State<ReminderAlertCard> {
   bool _saving = false;
   bool _resetting = false;
   Map<String, String> _draftVariableMappings = {};
+  late TextEditingController _recipientNumberController;
 
   Map<String, dynamic>? get _effectiveTemplate =>
       _draftTemplate ?? (widget.savedAlert?['template'] as Map<String, dynamic>?);
@@ -81,10 +83,42 @@ class _ReminderAlertCardState extends State<ReminderAlertCard> {
     return {...savedStr, ..._draftVariableMappings};
   }
 
+  List<dynamic> _agents = [];
+  String? _selectedAgent;
+
   @override
   void initState() {
     super.initState();
-    if (widget.active) _loadTemplates();
+    final initialRecipient = (widget.savedAlert?['recipientNumber'] ??
+            widget.savedAlert?['formData']?['recipientNumber'] ??
+            '')
+        .toString();
+    _recipientNumberController = TextEditingController(text: initialRecipient);
+    _selectedAgent = (widget.savedAlert?['agent'] ??
+            widget.savedAlert?['formData']?['agent'] ??
+            (initialRecipient.isNotEmpty ? 'custom' : 'dynamic'))
+        .toString();
+    if (_selectedAgent!.isEmpty) _selectedAgent = 'dynamic';
+
+    if (widget.active) {
+      _loadTemplates();
+      _loadAgents();
+    }
+  }
+
+  @override
+  void dispose() {
+    _recipientNumberController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadAgents() async {
+    try {
+      final list = await LeadsService.getAgents();
+      if (mounted) {
+        setState(() => _agents = list);
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadTemplates() async {
@@ -130,17 +164,33 @@ class _ReminderAlertCardState extends State<ReminderAlertCard> {
   Future<void> _save() async {
     final template = _effectiveTemplate;
     if (template == null) {
-      showSnackBarAbove(context, 'Please select a template first');
+      showSnackBarAbove(context, 'Please select a template first', isError: true);
       return;
+    }
+    if (widget.alertType == 'businessAlert') {
+      final recipient = _recipientNumberController.text.trim();
+      final agent = _selectedAgent;
+      if (agent == null || agent.isEmpty) {
+        showSnackBarAbove(context, 'Please select an agent for Business Alert', isError: true);
+        return;
+      }
+      if (agent == 'custom' && recipient.isEmpty) {
+        showSnackBarAbove(context, 'Please enter a valid agent contact number', isError: true);
+        return;
+      }
     }
     setState(() => _saving = true);
     try {
       final formData = Map<String, dynamic>.from(widget.savedAlert?['formData'] ?? {});
       formData['variableMappings'] = _effectiveVariableMappings;
+      formData['recipientNumber'] = _recipientNumberController.text.trim();
+      formData['agent'] = _selectedAgent;
       await widget.onSave({
         'active': widget.active,
         'template': template,
         'formData': formData,
+        'recipientNumber': _recipientNumberController.text.trim(),
+        'agent': _selectedAgent,
       });
       if (mounted) {
         setState(() {
@@ -304,21 +354,121 @@ class _ReminderAlertCardState extends State<ReminderAlertCard> {
               ),
               if (widget.active) ...[
                 const Divider(height: 24),
-                Text(
-                  'Recipient Number',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w500,
-                    color: cs.onSurfaceVariant,
+                if (widget.alertType == 'businessAlert') ...[
+                  Row(
+                    children: [
+                      Text(
+                        'Select Agent',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const Text(' *', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  recipientLabel,
-                  style: const TextStyle(
-                    color: AppColors.primary,
-                    fontWeight: FontWeight.w600,
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<String>(
+                    value: _selectedAgent ?? 'dynamic',
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.person_outline, size: 20, color: AppColors.primary),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: cs.outline.withOpacity(0.5)),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppColors.primary, width: 1.5),
+                      ),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String>(
+                        value: 'dynamic',
+                        child: Text('Assigned Agent (Dynamic)'),
+                      ),
+                      for (final a in _agents) ...[
+                        DropdownMenuItem<String>(
+                          value: (a['name'] ?? a['username'] ?? a['email'] ?? '').toString(),
+                          child: Text(
+                            '${(a['name'] ?? a['username'] ?? a['email'] ?? '')} (${(a['mobileNumber'] ?? a['mobile'] ?? a['phone'] ?? a['email'] ?? '')})',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                      const DropdownMenuItem<String>(
+                        value: 'custom',
+                        child: Text('Custom Phone Number...'),
+                      ),
+                    ],
+                    onChanged: (val) {
+                      setState(() {
+                        _selectedAgent = val;
+                        if (val != null && val != 'dynamic' && val != 'custom') {
+                          final match = _agents.firstWhere(
+                            (a) => (a['name'] ?? a['username'] ?? a['email'] ?? '').toString() == val,
+                            orElse: () => null,
+                          );
+                          final ph = (match?['mobileNumber'] ?? match?['mobile'] ?? match?['phone'] ?? '').toString();
+                          if (ph.isNotEmpty) {
+                            _recipientNumberController.text = ph;
+                          }
+                        }
+                      });
+                    },
                   ),
-                ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Agent Contact Number',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _recipientNumberController,
+                    keyboardType: TextInputType.phone,
+                    decoration: InputDecoration(
+                      hintText: 'e.g. +91 9876543210',
+                      helperText: _selectedAgent == 'dynamic'
+                          ? 'WhatsApp alert automatically sends to whichever agent is assigned to the lead'
+                          : 'Destination WhatsApp number for this alert',
+                      helperMaxLines: 2,
+                      prefixIcon: const Icon(Icons.phone_outlined, size: 20, color: AppColors.primary),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: cs.outline.withOpacity(0.5)),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppColors.primary, width: 1.5),
+                      ),
+                    ),
+                  ),
+                ] else ...[
+                  Text(
+                    'Recipient Number',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    recipientLabel,
+                    style: const TextStyle(
+                      color: AppColors.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 const Text(
                   'Select Template *',

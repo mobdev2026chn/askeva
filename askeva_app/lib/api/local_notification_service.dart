@@ -68,6 +68,7 @@ class LocalNotificationService {
   }
 
   static Future<void> showNotification({
+    int? id,
     required String title,
     required String body,
     String? email,
@@ -133,9 +134,21 @@ class LocalNotificationService {
       );
 
       final details = NotificationDetails(android: androidDetails, iOS: iosDetails);
-      final id = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final notifId = id ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
 
-      await _plugin.show(id, title, body, details);
+      await _plugin.show(notifId, title, body, details);
+    } catch (_) {}
+  }
+
+  static Future<void> cancel(int id) async {
+    try {
+      await _plugin.cancel(id);
+    } catch (_) {}
+  }
+
+  static Future<void> cancelAll() async {
+    try {
+      await _plugin.cancelAll();
     } catch (_) {}
   }
 }

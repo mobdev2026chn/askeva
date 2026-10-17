@@ -12,6 +12,7 @@ import '../widgets/conversation_launch.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../shell/app_sidebar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../api/socket_service.dart';
 
 class ChatsScreen extends StatefulWidget {
   const ChatsScreen({super.key});
@@ -22,6 +23,7 @@ class ChatsScreen extends StatefulWidget {
 
 class _ChatsScreenState extends State<ChatsScreen> {
   final Set<String> _reopenedNumbers = {};
+  Set<String> _mutedNumbers = {};
   int _tab = 0; // 0 Live Chat, 1 History
   String _liveFilter = 'all';
   String _historyFilter = 'all';
@@ -35,10 +37,89 @@ class _ChatsScreenState extends State<ChatsScreen> {
   List<String> _allAvailableTags = const [];
   Map<String, int> _tagCounts = const {};
 
+  // Chat labels (mirrors web Live Chat): account list + active filter selection.
+  List<ChatLabelDto> _labels = const [];
+  bool _labelsLoaded = false;
+  Set<String> _selectedLabels = {}; // selected label names for filtering
+
+  static const int kMaxLabelsPerAccount = 20;
+  static const int kMaxLabelsPerContact = 5;
+
+  Future<void> _ensureLabelsLoaded({bool force = false}) async {
+    if (_labelsLoaded && !force) return;
+    try {
+      final fetched = await AppScope.of(context).chat.fetchChatLabels();
+      if (mounted) {
+        setState(() {
+          _labels = fetched;
+          _labelsLoaded = true;
+        });
+      }
+    } catch (_) {
+      _labelsLoaded = true; // don't hammer the endpoint; picker offers retry via reopen
+    }
+  }
+
+  /// Resolves a label's display color. Accepts hex ('#22C55E'), named CSS-ish
+  /// colors, or falls back to a stable palette color per name.
+  static Color labelColorOf(String raw, String name) {
+    final v = raw.trim().toLowerCase();
+    if (v.startsWith('#')) {
+      final hex = v.substring(1);
+      final full = hex.length == 3 ? hex.split('').map((c) => '$c$c').join() : hex;
+      final parsed = int.tryParse(full, radix: 16);
+      if (parsed != null && full.length == 6) return Color(0xFF000000 | parsed);
+      if (parsed != null && full.length == 8) return Color(parsed);
+    }
+    const named = {
+      'green': Color(0xFF22C55E),
+      'red': Color(0xFFEF4444),
+      'yellow': Color(0xFFEAB308),
+      'orange': Color(0xFFF97316),
+      'blue': Color(0xFF3B82F6),
+      'purple': Color(0xFF8B5CF6),
+      'pink': Color(0xFFEC4899),
+      'grey': Color(0xFF9CA3AF),
+      'gray': Color(0xFF9CA3AF),
+      'black': Color(0xFF1F2937),
+      'teal': Color(0xFF14B8A6),
+    };
+    if (named.containsKey(v)) return named[v]!;
+    const palette = [
+      Color(0xFF22C55E),
+      Color(0xFFEAB308),
+      Color(0xFFEF4444),
+      Color(0xFF3B82F6),
+      Color(0xFF8B5CF6),
+      Color(0xFFF97316),
+      Color(0xFF14B8A6),
+      Color(0xFFEC4899),
+    ];
+    return palette[name.hashCode.abs() % palette.length];
+  }
+
+  /// Labels assigned to a room, resolved against the account label list
+  /// (room entries may be label names or ids).
+  List<ChatLabelDto> _roomLabels(ChatRoomDto room) {
+    final out = <ChatLabelDto>[];
+    for (final raw in room.labels) {
+      final v = raw.trim();
+      if (v.isEmpty) continue;
+      final match = _labels.where((l) => l.name.toLowerCase() == v.toLowerCase() || l.id == v);
+      if (match.isNotEmpty) {
+        if (!out.any((l) => l.id == match.first.id)) out.add(match.first);
+      } else {
+        out.add(ChatLabelDto(id: v, name: v, color: ''));
+      }
+    }
+    return out;
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _future ??= _load();
+    _ensureLabelsLoaded();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (kSendQrCodeTarget.value != null) {
         final deepLink = kSendQrCodeTarget.value!;
@@ -242,10 +323,24 @@ class _ChatsScreenState extends State<ChatsScreen> {
   int _cachedRoomsTab = -1;
   List<ChatRoomDto>? _cachedRooms;
   Timer? _chatsPollTimer;
+  void Function(dynamic)? _socketHandler;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final roomId = AppScope.of(context).session.roomId;
+      if (roomId != null && roomId.isNotEmpty) {
+        SocketService().init(roomId);
+      }
+    });
+
+    _socketHandler = (_) {
+      if (mounted) _silentPoll();
+    };
+    SocketService().onMessage(_socketHandler!);
+
     _chatsPollTimer = Timer.periodic(const Duration(milliseconds: 3000), (_) {
       if (mounted) {
         _silentPoll();
@@ -289,6 +384,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
 
   @override
   void dispose() {
+    if (_socketHandler != null) {
+      SocketService().offMessage(_socketHandler!);
+    }
     _chatsPollTimer?.cancel();
     _searchCtrl.dispose();
     super.dispose();
@@ -327,6 +425,11 @@ class _ChatsScreenState extends State<ChatsScreen> {
     return true; // Contact DOES NOT exist in Leads data -> Prospect!
   }
 
+  bool _isRoomMuted(ChatRoomDto r) {
+    final c = r.userNumber.replaceAll(RegExp(r'\D'), '');
+    return _mutedNumbers.any((m) => m == c || (m.length >= 10 && c.endsWith(m.substring(m.length - 10))) || (c.length >= 10 && m.endsWith(c.substring(c.length - 10))));
+  }
+
   Future<List<ChatRoomDto>> _load() async {
     await _ensureLeadsLoaded();
     final searchVal = _query.isEmpty ? null : _query;
@@ -334,6 +437,8 @@ class _ChatsScreenState extends State<ChatsScreen> {
     final filter = isLive ? _liveFilter : _historyFilter;
 
     final prefs = await SharedPreferences.getInstance();
+    final mutedList = prefs.getStringList('muted_numbers') ?? [];
+    _mutedNumbers = mutedList.map((n) => n.replaceAll(RegExp(r'\D'), '')).where((s) => s.isNotEmpty).toSet();
     final markedUnreadList = prefs.getStringList('marked_unread_numbers') ?? [];
     final markedUnreadSet = markedUnreadList.toSet();
     final markedReadList = prefs.getStringList('marked_read_numbers') ?? [];
@@ -370,6 +475,15 @@ class _ChatsScreenState extends State<ChatsScreen> {
         tag: tagVal,
       );
 
+      if (fetched.isEmpty) {
+        fetched = await AppScope.of(context).chat.fetchRooms(
+          filter: 'live',
+          limit: 1000,
+          search: searchVal,
+          agent: agentId,
+          tag: tagVal,
+        );
+      }
       if (fetched.isEmpty) {
         fetched = await AppScope.of(context).chat.fetchRooms(
           filter: 'all',
@@ -432,9 +546,17 @@ class _ChatsScreenState extends State<ChatsScreen> {
       final msgTime = r.updatedAt?.millisecondsSinceEpoch ?? 0;
       final isNewerMessage = msgTime > (readTime + 1000);
 
-      // Determine unread state
-      bool isUnread = (r.unread > 0 || r.lastMessageRead == false || markedUnreadSet.contains(r.userNumber));
-      if (!isNewerMessage && markedReadSet.contains(r.userNumber) && !markedUnreadSet.contains(r.userNumber) && r.unread == 0) {
+      // Determine unread state: Server truth comes first!
+      bool isUnread = false;
+      if (markedUnreadSet.contains(r.userNumber)) {
+        isUnread = true;
+      } else if (r.unread > 0 || r.lastMessageRead == false) {
+        isUnread = true;
+        if (markedReadSet.contains(r.userNumber)) {
+          markedReadSet.remove(r.userNumber);
+          prefs.setStringList('marked_read_numbers', markedReadSet.toList());
+        }
+      } else if (markedReadSet.contains(r.userNumber) && !isNewerMessage) {
         isUnread = false;
       }
 
@@ -447,6 +569,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
         intervene: r.intervene,
         lastMessageRead: !isUnread,
         tags: r.tags,
+        labels: r.labels,
         isProspect: isProspect,
       );
     }).toList();
@@ -472,6 +595,16 @@ class _ChatsScreenState extends State<ChatsScreen> {
         filteredRooms = mappedRooms.where((r) => r.tags.any((t) => t.toLowerCase() == _selectedTag.toLowerCase())).toList();
       } else {
         filteredRooms = mappedRooms.where((r) => r.tags.isNotEmpty).toList();
+      }
+    } else if (filter2 == 'label') {
+      if (_selectedLabels.isNotEmpty) {
+        final wanted = _selectedLabels.map((s) => s.toLowerCase()).toSet();
+        filteredRooms = mappedRooms.where((r) {
+          final names = _roomLabels(r).map((l) => l.name.toLowerCase());
+          return names.any(wanted.contains);
+        }).toList();
+      } else {
+        filteredRooms = mappedRooms.where((r) => r.labels.isNotEmpty).toList();
       }
     }
     // search filter already applied at API level; if search is non-empty, also filter locally for accuracy
@@ -501,6 +634,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
     _selectedTag = '';
     _selectedAgentId = '';
     _selectedAgentName = '';
+    _selectedLabels = {};
     _liveFilter = 'all';
     _historyFilter = 'all';
     _reload();
@@ -574,6 +708,11 @@ class _ChatsScreenState extends State<ChatsScreen> {
                             return _ChatRow(
                               room: room,
                               thread: t,
+                              isMuted: _isRoomMuted(room),
+                              labelChips: _roomLabels(room)
+                                  .map((l) => (l.name, labelColorOf(l.color, l.name)))
+                                  .toList(),
+                              onLongPress: () => _showAssignLabelsSheet(room),
                               onTap: () async {
                                 final templateSent = await openConversationByNumber(
                                   context,
@@ -672,6 +811,12 @@ class _ChatsScreenState extends State<ChatsScreen> {
       ('replied', 'Intervened'),
       ('prospects', 'Prospects'),
       ('tags', _selectedTag.isEmpty ? 'Tags' : _selectedTag),
+      (
+        'label',
+        _selectedLabels.isEmpty
+            ? 'Label'
+            : (_selectedLabels.length == 1 ? _selectedLabels.first : '${_selectedLabels.length} Labels')
+      ),
       ('agent', _selectedAgentName.isEmpty ? 'Agents' : _selectedAgentName),
     ];
 
@@ -687,11 +832,13 @@ class _ChatsScreenState extends State<ChatsScreen> {
         itemBuilder: (_, i) {
           final opt = options[i];
           final isSel = active == opt.$1;
-          final isDropdown = opt.$1 == 'tags' || opt.$1 == 'agent';
+          final isDropdown = opt.$1 == 'tags' || opt.$1 == 'agent' || opt.$1 == 'label';
 
           return GestureDetector(
             onTap: () {
-              if (opt.$1 == 'tags') {
+              if (opt.$1 == 'label') {
+                _showLabelFilterPicker();
+              } else if (opt.$1 == 'tags') {
                 // If tags haven't been loaded yet, fetch all rooms first then open picker
                 if (_allAvailableTags.isEmpty) {
                   setState(() {
@@ -755,6 +902,440 @@ class _ChatsScreenState extends State<ChatsScreen> {
             ),
           );
         },
+      ),
+    );
+  }
+
+  static const List<(String, Color)> kLabelPalette = [
+    ('#22C55E', Color(0xFF22C55E)),
+    ('#EAB308', Color(0xFFEAB308)),
+    ('#EF4444', Color(0xFFEF4444)),
+    ('#3B82F6', Color(0xFF3B82F6)),
+    ('#8B5CF6', Color(0xFF8B5CF6)),
+    ('#F97316', Color(0xFFF97316)),
+    ('#14B8A6', Color(0xFF14B8A6)),
+    ('#EC4899', Color(0xFFEC4899)),
+    ('#9CA3AF', Color(0xFF9CA3AF)),
+    ('#1F2937', Color(0xFF1F2937)),
+  ];
+
+  Widget _labelDot(ChatLabelDto l, {double size = 10}) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(color: labelColorOf(l.color, l.name), shape: BoxShape.circle),
+    );
+  }
+
+  /// Multi-select label filter (web parity: colored checkboxes + OK),
+  /// with inline create (max 20 per account) and delete.
+  void _showLabelFilterPicker() async {
+    await _ensureLabelsLoaded();
+    if (!mounted) return;
+    final temp = Set<String>.from(_selectedLabels);
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Container(
+          decoration: const BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+          ),
+          padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(ctx).padding.bottom + 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.sell_outlined, size: 22, color: AppColors.ink),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Filter by label', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
+                        const SizedBox(height: 2),
+                        Text('Show contacts with the selected labels', style: AppText.poppins(size: 12.5, color: AppColors.ink3)),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink4),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (_labels.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 24),
+                  child: Center(
+                    child: Text('No labels yet — create one below', style: AppText.poppins(size: 13, color: AppColors.ink3)),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 300),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _labels.length,
+                    itemBuilder: (_, i) {
+                      final l = _labels[i];
+                      final checked = temp.contains(l.name);
+                      return CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        activeColor: AppColors.evaGreen,
+                        value: checked,
+                        onChanged: (v) {
+                          setSheet(() {
+                            if (v == true) {
+                              temp.add(l.name);
+                            } else {
+                              temp.remove(l.name);
+                            }
+                          });
+                        },
+                        title: Row(
+                          children: [
+                            _labelDot(l),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(l.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
+                            ),
+                          ],
+                        ),
+                        secondary: IconButton(
+                          icon: const Icon(Icons.delete_outline_rounded, size: 19, color: AppColors.ink4),
+                          tooltip: 'Delete label',
+                          onPressed: () async {
+                            final ok = await showDialog<bool>(
+                              context: ctx,
+                              builder: (dctx) => AlertDialog(
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                title: Text('Delete label?', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
+                                content: Text('"${l.name}" will be removed from all contacts.', style: AppText.poppins(size: 13.5, color: AppColors.ink2)),
+                                actions: [
+                                  TextButton(onPressed: () => Navigator.of(dctx).pop(false), child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3))),
+                                  TextButton(onPressed: () => Navigator.of(dctx).pop(true), child: Text('Delete', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger))),
+                                ],
+                              ),
+                            );
+                            if (ok != true) return;
+                            try {
+                              await AppScope.of(context).chat.deleteChatLabel(l.id);
+                              await _ensureLabelsLoaded(force: true);
+                              setSheet(() => temp.remove(l.name));
+                            } catch (e) {
+                              if (mounted) appToast(context, 'Could not delete label: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
+                            }
+                          },
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  TextButton.icon(
+                    onPressed: () async {
+                      await _showCreateLabelDialog();
+                      setSheet(() {});
+                    },
+                    icon: const Icon(Icons.add_rounded, size: 18, color: AppColors.evaGreenDeep),
+                    label: Text('New Label', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      setState(() {
+                        _selectedLabels = {};
+                        if (_tab == 0) {
+                          _liveFilter = 'all';
+                        } else {
+                          _historyFilter = 'all';
+                        }
+                      });
+                      _reload();
+                    },
+                    child: Text('Clear', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
+                  ),
+                  const SizedBox(width: 6),
+                  ElevatedButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      setState(() {
+                        _selectedLabels = temp;
+                        if (temp.isEmpty) {
+                          if (_tab == 0) {
+                            _liveFilter = 'all';
+                          } else {
+                            _historyFilter = 'all';
+                          }
+                        } else {
+                          if (_tab == 0) {
+                            _liveFilter = 'label';
+                          } else {
+                            _historyFilter = 'label';
+                          }
+                        }
+                      });
+                      _reload();
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.evaGreen,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: Text('OK', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showCreateLabelDialog() async {
+    if (_labels.length >= kMaxLabelsPerAccount) {
+      appToast(context, 'Maximum $kMaxLabelsPerAccount labels allowed', isError: true);
+      return;
+    }
+    final nameCtrl = TextEditingController();
+    String selectedColor = kLabelPalette.first.$1;
+    await showDialog<void>(
+      context: context,
+      builder: (dctx) => StatefulBuilder(
+        builder: (dctx, setDlg) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('New Label', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                maxLength: 30,
+                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                decoration: InputDecoration(
+                  hintText: 'Label name',
+                  hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
+                  counterText: '',
+                  filled: true,
+                  fillColor: AppColors.surface2,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text('Color', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: kLabelPalette.map((c) {
+                  final isSel = selectedColor == c.$1;
+                  return GestureDetector(
+                    onTap: () => setDlg(() => selectedColor = c.$1),
+                    child: Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: c.$2,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: isSel ? AppColors.ink : Colors.transparent, width: 2.5),
+                      ),
+                      child: isSel ? const Icon(Icons.check_rounded, size: 16, color: Colors.white) : null,
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dctx).pop(),
+              child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final name = nameCtrl.text.trim();
+                if (name.isEmpty) {
+                  appToast(dctx, 'Please enter a label name');
+                  return;
+                }
+                if (_labels.any((l) => l.name.toLowerCase() == name.toLowerCase())) {
+                  appToast(dctx, 'A label with this name already exists', isError: true);
+                  return;
+                }
+                try {
+                  await AppScope.of(context).chat.createChatLabel(name: name, color: selectedColor);
+                  await _ensureLabelsLoaded(force: true);
+                  if (dctx.mounted) Navigator.of(dctx).pop();
+                } catch (e) {
+                  if (dctx.mounted) appToast(dctx, 'Could not create label: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
+                }
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.evaGreen,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: Text('Create', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Long-press on a chat: assign up to [kMaxLabelsPerContact] labels.
+  void _showAssignLabelsSheet(ChatRoomDto room) async {
+    await _ensureLabelsLoaded();
+    if (!mounted) return;
+    final assigned = _roomLabels(room).map((l) => l.name).toSet();
+    final temp = Set<String>.from(assigned);
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Container(
+          decoration: const BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+          ),
+          padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(ctx).padding.bottom + 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.sell_outlined, size: 22, color: AppColors.ink),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Labels', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${room.userName.isNotEmpty ? room.userName : room.userNumber} · up to $kMaxLabelsPerContact labels',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.poppins(size: 12.5, color: AppColors.ink3),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink4),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (_labels.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 24),
+                  child: Center(
+                    child: Text('No labels yet — create one below', style: AppText.poppins(size: 13, color: AppColors.ink3)),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 300),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _labels.length,
+                    itemBuilder: (_, i) {
+                      final l = _labels[i];
+                      final checked = temp.contains(l.name);
+                      return CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        activeColor: AppColors.evaGreen,
+                        value: checked,
+                        onChanged: (v) {
+                          if (v == true && temp.length >= kMaxLabelsPerContact) {
+                            appToast(ctx, 'Only $kMaxLabelsPerContact labels can be assigned per contact', isError: true);
+                            return;
+                          }
+                          setSheet(() {
+                            if (v == true) {
+                              temp.add(l.name);
+                            } else {
+                              temp.remove(l.name);
+                            }
+                          });
+                        },
+                        title: Row(
+                          children: [
+                            _labelDot(l),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(l.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  TextButton.icon(
+                    onPressed: () async {
+                      await _showCreateLabelDialog();
+                      setSheet(() {});
+                    },
+                    icon: const Icon(Icons.add_rounded, size: 18, color: AppColors.evaGreenDeep),
+                    label: Text('New Label', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                  ),
+                  const Spacer(),
+                  ElevatedButton(
+                    onPressed: () async {
+                      final chosen = _labels.where((l) => temp.contains(l.name)).toList();
+                      try {
+                        await AppScope.of(context).chat.assignChatLabels(userNumber: room.userNumber, labels: chosen);
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (mounted) {
+                          appToast(context, 'Labels updated', isSuccess: true);
+                          _reload();
+                        }
+                      } catch (e) {
+                        if (ctx.mounted) appToast(ctx, 'Could not update labels: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
+                      }
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.evaGreen,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: Text('Save', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -975,6 +1556,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
       'replied' => 'intervened',
       'prospects' => 'prospects',
       'tags' => 'tag',
+      'label' => 'labelled',
       'agent' => 'agent',
       _ => _tab == 0 ? 'active' : 'history',
     };
@@ -1022,6 +1604,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
       (key: 'replied',  label: 'Intervened', icon: Icons.support_agent_rounded),
       (key: 'prospects', label: 'Prospects',  icon: Icons.person_search_rounded),
       (key: 'tags',     label: 'Tags',       icon: Icons.label_outline_rounded),
+      (key: 'label',    label: 'Label',      icon: Icons.sell_outlined),
       (key: 'agent',    label: 'Agents',     icon: Icons.people_outline_rounded),
     ];
 
@@ -1068,6 +1651,8 @@ class _ChatsScreenState extends State<ChatsScreen> {
       if (selected == null) return;
       if (selected == 'tags') {
         _showTagFilterPicker();
+      } else if (selected == 'label') {
+        _showLabelFilterPicker();
       } else if (selected == 'agent') {
         _showAgentFilterPicker();
       } else {
@@ -1176,11 +1761,17 @@ class _ChatRow extends StatelessWidget {
   final ChatRoomDto room;
   final ChatThread thread;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final List<(String, Color)> labelChips;
+  final bool isMuted;
 
   const _ChatRow({
     required this.room,
     required this.thread,
     required this.onTap,
+    this.onLongPress,
+    this.labelChips = const [],
+    this.isMuted = false,
   });
 
   @override
@@ -1194,6 +1785,7 @@ class _ChatRow extends StatelessWidget {
 
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         color: Colors.white,
@@ -1233,6 +1825,10 @@ class _ChatRow extends StatelessWidget {
                                 : const Color(0xFF9CA3AF),
                           ),
                         ),
+                      if (isMuted) ...[
+                        const SizedBox(width: 4),
+                        const Icon(Icons.volume_off_rounded, size: 14, color: Color(0xFF9CA3AF)),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 3),
@@ -1283,12 +1879,15 @@ class _ChatRow extends StatelessWidget {
                       ],
                     ],
                   ),
-                  if (allTags.isNotEmpty) ...[
+                  if (allTags.isNotEmpty || labelChips.isNotEmpty) ...[
                     const SizedBox(height: 7),
                     Wrap(
                       spacing: 5,
                       runSpacing: 5,
-                      children: allTags.map(_tagChip).toList(),
+                      children: [
+                        ...allTags.map(_tagChip),
+                        ...labelChips.map(_labelChip),
+                      ],
                     ),
                   ],
                 ],
@@ -1296,6 +1895,28 @@ class _ChatRow extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _labelChip((String, Color) chip) {
+    final (name, color) = chip;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(width: 7, height: 7, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+          const SizedBox(width: 5),
+          Text(
+            name,
+            style: AppText.poppins(size: 11, weight: FontWeight.w700, color: color),
+          ),
+        ],
       ),
     );
   }

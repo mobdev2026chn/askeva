@@ -33,8 +33,13 @@ num getYMax(num maxVal) {
   if (maxVal <= 3) return 6;
   if (maxVal <= 6) return 6;
   if (maxVal <= 10) return 10;
+  if (maxVal <= 15) return 15;
   if (maxVal <= 20) return 20;
-  if (maxVal <= 60) return 65;
+  if (maxVal <= 25) return 25;
+  if (maxVal <= 30) return 30;
+  if (maxVal <= 40) return 40;
+  if (maxVal <= 50) return 50;
+  if (maxVal <= 65) return 65;
   if (maxVal <= 100) return 110;
   if (maxVal <= 200) return 200;
   if (maxVal <= 300) return 300;
@@ -57,7 +62,12 @@ List<num> getYTicks(num yMax) {
   if (yMax <= 3) return const [3, 2, 1, 0];
   if (yMax == 6) return const [6, 4, 2, 0];
   if (yMax == 10) return const [10, 8, 6, 4, 2, 0];
+  if (yMax == 15) return const [15, 10, 5, 0];
   if (yMax == 20) return const [20, 15, 10, 5, 0];
+  if (yMax == 25) return const [25, 20, 15, 10, 5, 0];
+  if (yMax == 30) return const [30, 25, 20, 15, 10, 5, 0];
+  if (yMax == 40) return const [40, 30, 20, 10, 0];
+  if (yMax == 50) return const [50, 45, 40, 35, 30, 25, 20, 15, 10, 5, 0];
   if (yMax == 65) return const [65, 60, 55, 50, 45, 40, 35, 30, 25, 20, 15, 10, 0];
   if (yMax == 110) return const [110, 100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0];
   if (yMax == 200) return const [200, 150, 100, 50, 0];
@@ -145,13 +155,29 @@ class _TrendChartState extends State<TrendChart> {
   }
 
   String _fmtDate(String raw) {
-    var s = raw.trim().split('T')[0].split(' ')[0];
-    final del = s.contains('-') ? '-' : (s.contains('/') ? '/' : null);
-    if (del != null) {
-      final p = s.split(del);
-      if (p.length >= 3) {
-        if (p[0].length == 4) return '${p[2].padLeft(2, '0')}/${p[1].padLeft(2, '0')}';
-        return '${p[0].padLeft(2, '0')}/${p[1].padLeft(2, '0')}';
+    final clean = raw.trim();
+    if (clean.isEmpty) return clean;
+
+    final dt = DateTime.tryParse(clean);
+    if (dt != null) {
+      final local = clean.contains('T') || clean.contains('Z') ? dt.toLocal() : dt;
+      return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')}';
+    }
+
+    var s = clean.split('T')[0].split(' ')[0];
+    final delim = s.contains('/') ? '/' : (s.contains('-') ? '-' : null);
+    if (delim != null) {
+      final p = s.split(delim);
+      if (p.length == 3) {
+        if (p[0].length == 4) {
+          return '${p[0]}-${p[1].padLeft(2, '0')}-${p[2].padLeft(2, '0')}';
+        } else {
+          final year = p[2].length == 2 ? '20${p[2]}' : p[2];
+          return '$year-${p[1].padLeft(2, '0')}-${p[0].padLeft(2, '0')}';
+        }
+      } else if (p.length == 2) {
+        final curYear = DateTime.now().year;
+        return '$curYear-${p[1].padLeft(2, '0')}-${p[0].padLeft(2, '0')}';
       }
     }
     return s;
@@ -170,14 +196,13 @@ class _TrendChartState extends State<TrendChart> {
     final xLabels = widget.dates.map(_fmtDate).toList();
 
     return LayoutBuilder(builder: (ctx, box) {
-      const lm = 40.0;
-      const bm = 24.0;
+      const lm = 32.0;
+      const bm = 38.0;
       const tp = 8.0;
-      const h = 200.0;
+      const h = 215.0;
       final w = box.maxWidth;
       final pL = lm;
       final pR = w;
-      final pB = h - bm;
 
       String hovDate = '';
       num hovS = 0, hovD = 0, hovR = 0;
@@ -251,11 +276,11 @@ class _TrendChartState extends State<TrendChart> {
                               style: AppText.poppins(
                                   size: 10, weight: FontWeight.w700, color: Colors.white)),
                           const SizedBox(height: 5),
-                          _row(const Color(0xFF177A36), 'Sent', hovS),
+                          _row(const Color(0xFF0E8779), 'Sent', hovS),
                           const SizedBox(height: 3),
-                          _row(const Color(0xFF3CC23F), 'Delivered', hovD),
+                          _row(const Color(0xFFA4F8CD), 'Delivered', hovD),
                           const SizedBox(height: 3),
-                          _row(const Color(0xFF85D653), 'Read', hovR),
+                          _row(const Color(0xFF60F2CA), 'Read', hovR),
                         ],
                       ),
                     ),
@@ -269,6 +294,7 @@ class _TrendChartState extends State<TrendChart> {
   }
 
   Widget _row(Color c, String label, num val) {
+    final valStr = (val == val.toInt()) ? '${val.toInt()}' : '$val';
     return Row(children: [
       Container(
           width: 6,
@@ -279,7 +305,7 @@ class _TrendChartState extends State<TrendChart> {
           style: AppText.poppins(
               size: 9, weight: FontWeight.w500, color: Colors.white70)),
       Expanded(
-          child: Text('$val',
+          child: Text(valStr,
               textAlign: TextAlign.end,
               style: AppText.poppins(
                   size: 9, weight: FontWeight.w700, color: Colors.white))),
@@ -358,9 +384,9 @@ class _ChartPainter extends CustomPainter {
 
     // 2. Series
     final series = [
-      (sent, const Color(0xFF177A36)),
-      (delivered, const Color(0xFF3CC23F)),
-      (read, const Color(0xFF85D653)),
+      (sent, const Color(0xFF0E8779)),
+      (delivered, const Color(0xFFA4F8CD)),
+      (read, const Color(0xFF60F2CA)),
     ];
 
     for (final (vals, color) in series) {
@@ -383,8 +409,8 @@ class _ChartPainter extends CustomPainter {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [
-              color.withValues(alpha: 0.30),
-              color.withValues(alpha: 0.02)
+              color.withValues(alpha: 0.45),
+              color.withValues(alpha: 0.05),
             ],
           ).createShader(Rect.fromLTRB(pL, pT, pR, pB)),
       );
@@ -398,30 +424,16 @@ class _ChartPainter extends CustomPainter {
         Paint()
           ..color = color
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0
+          ..strokeWidth = 1.8
           ..strokeJoin = StrokeJoin.round
           ..strokeCap = StrokeCap.round,
       );
-
-      for (var i = 0; i < cnt; i++) {
-        final cx = xAt(i);
-        final cy = yAt(pts[i]);
-        canvas.drawCircle(Offset(cx, cy), 3.0, Paint()..color = Colors.white);
-        canvas.drawCircle(
-          Offset(cx, cy),
-          3.0,
-          Paint()
-            ..color = color
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.5,
-        );
-      }
     }
 
-    // 3. X-axis labels
+    // 3. X-axis labels (rotated -45° to match web)
     final ln = xLabels.length;
     if (ln > 0) {
-      final step = ln <= 7 ? 1 : (ln / 6).ceil();
+      final step = ln <= 8 ? 1 : (ln / 7).ceil();
       for (var i = 0; i < ln; i += step) {
         final xPos = xAt(i);
         final tp2 = TextPainter(
@@ -429,12 +441,17 @@ class _ChartPainter extends CustomPainter {
               text: xLabels[i],
               style: const TextStyle(
                   fontFamily: 'Poppins',
-                  fontSize: 8.5,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 8.0,
+                  fontWeight: FontWeight.w500,
                   color: Color(0xFF64748B))),
           textDirection: TextDirection.ltr,
         )..layout();
-        tp2.paint(canvas, Offset(xPos - tp2.width / 2, pB + 4));
+
+        canvas.save();
+        canvas.translate(xPos, pB + 6);
+        canvas.rotate(-45 * pi / 180);
+        tp2.paint(canvas, Offset(-tp2.width, 0));
+        canvas.restore();
       }
     }
 
@@ -442,7 +459,7 @@ class _ChartPainter extends CustomPainter {
     if (hoveredIndex != null && hoveredIndex! < n) {
       final hx = xAt(hoveredIndex!);
       final dash = Paint()
-        ..color = const Color(0xFF177A36).withValues(alpha: 0.45)
+        ..color = const Color(0xFF0E8779).withValues(alpha: 0.45)
         ..strokeWidth = 1.2;
       double cy = pT;
       while (cy < pB) {

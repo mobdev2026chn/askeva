@@ -195,13 +195,22 @@ class AuthRepository {
     return map;
   }
 
-  /// GET /v1/users/userattr  (Bearer)
+  /// GET /v1/userattr (Bearer) — mirrors web GetUserDetails query
   Future<Map<String, dynamic>> fetchUserAttr() async {
-    final data = await client.get('/users/userattr');
-    if (data is Map && data['data'] is Map) {
-      return (data['data'] as Map).cast<String, dynamic>();
+    const paths = ['/userattr', '/users/userattr'];
+    for (final p in paths) {
+      try {
+        final data = await client.get(p);
+        if (data is Map && data['data'] is Map) {
+          final inner = (data['data'] as Map).cast<String, dynamic>();
+          return {...data.cast<String, dynamic>(), ...inner};
+        }
+        if (data is Map) return data.cast<String, dynamic>();
+      } catch (_) {
+        continue;
+      }
     }
-    return (data is Map) ? data.cast<String, dynamic>() : <String, dynamic>{};
+    return <String, dynamic>{};
   }
 
   /// PATCH /v1/users/profile  (Bearer)
@@ -403,6 +412,28 @@ class AuthRepository {
     return (data is Map) ? data.cast<String, dynamic>() : <String, dynamic>{};
   }
 
+  /// GET /v1/tierLimitConsumption -> { consumed: int } — mirrors web GetTierLimitConsumption
+  Future<int> fetchTierLimitConsumption() async {
+    const paths = ['/tierLimitConsumption', '/users/tierLimitConsumption'];
+    for (final p in paths) {
+      try {
+        final res = await client.get(p);
+        if (res is Map) {
+          final c = res['consumed'] ??
+              (res['data'] is Map ? res['data']['consumed'] : null) ??
+              res['total'] ??
+              (res['data'] is Map ? res['data']['total'] : null);
+          if (c is num) return c.toInt();
+          final parsed = int.tryParse('$c');
+          if (parsed != null) return parsed;
+        }
+      } catch (_) {
+        continue;
+      }
+    }
+    return 0;
+  }
+
   /// GET /v1/chatbots/user/plan -> current plan, optional next plan, full plan
   /// history (with real invoice amounts) and chatbot usage.
   Future<UserPlan> fetchUserPlan() async {
@@ -437,16 +468,57 @@ class AuthRepository {
     );
   }
 
-  /// GET /v1/users/broadcastChart?startDate=&endDate= -> daily broadcast buckets.
-  Future<MessageChart> fetchBroadcastChart({required String startDate, required String endDate}) =>
-      _fetchChart('/users/broadcastChart', startDate, endDate);
+  /// GET /v1/combinedBroadcastScheduleChart?startDate=&endDate= -> daily broadcast buckets (combined broadcast + scheduled).
+  /// Mirrors web GetCombineBroadCastScheduleChat RTK query, falling back to /users paths if needed.
+  Future<MessageChart> fetchBroadcastChart({required String startDate, required String endDate}) async {
+    // Verified live: these charts are served under /users/* on apiv2.askeva.io
+    // (the bare paths 404), matching the web app's RTK queries.
+    const paths = [
+      '/users/combinedBroadcastScheduleChart',
+      '/users/broadcastChart',
+      '/combinedBroadcastScheduleChart',
+      '/broadcastChart',
+    ];
+    ApiException? lastErr;
+    for (final p in paths) {
+      try {
+        return await _fetchChart(p, startDate, endDate);
+      } on ApiException catch (e) {
+        lastErr = e;
+        if (e.statusCode == 404) continue;
+        rethrow;
+      } catch (_) {
+        continue;
+      }
+    }
+    throw lastErr ?? ApiException('Failed to fetch broadcast chart');
+  }
 
-  /// GET /v1/users/apiBroadcastChart?startDate=&endDate= -> daily API-message buckets.
-  Future<MessageChart> fetchApiBroadcastChart({required String startDate, required String endDate}) =>
-      _fetchChart('/users/apiBroadcastChart', startDate, endDate);
+  /// GET /v1/apiBroadcastChart?startDate=&endDate= -> daily API-message buckets.
+  /// Mirrors web GetApiBroadCastChart RTK query, falling back to /users/apiBroadcastChart.
+  Future<MessageChart> fetchApiBroadcastChart({required String startDate, required String endDate}) async {
+    // Verified live: served under /users/apiBroadcastChart (bare path 404s).
+    const paths = [
+      '/users/apiBroadcastChart',
+      '/apiBroadcastChart',
+    ];
+    ApiException? lastErr;
+    for (final p in paths) {
+      try {
+        return await _fetchChart(p, startDate, endDate);
+      } on ApiException catch (e) {
+        lastErr = e;
+        if (e.statusCode == 404) continue;
+        rethrow;
+      } catch (_) {
+        continue;
+      }
+    }
+    throw lastErr ?? ApiException('Failed to fetch API broadcast chart');
+  }
 
   /// Both chart endpoints return an array of daily buckets
-  /// `{ _id: "DD/MM/YYYY", sent_count, delivered_count, read_count, ... }`.
+  /// `{ _id: "DD/MM/YYYY" or "YYYY-MM-DD", sent_count, delivered_count, read_count, ... }`.
   /// We sum each column for the summary pills and keep per-day series + labels
   /// for the trend chart (same aggregation as the web transformResponse).
   Future<MessageChart> _fetchChart(String path, String startDate, String endDate) async {
@@ -457,19 +529,33 @@ class AuthRepository {
     int ts = 0, td = 0, tr = 0;
     for (final item in list) {
       if (item is! Map) continue;
-      final s = _toInt(item['sent_count']);
-      final d = _toInt(item['delivered_count']);
-      final r = _toInt(item['read_count']);
+      final s = _toInt(item['sent_count'] ?? item['sent'] ?? item['sentCount']);
+      final d = _toInt(item['delivered_count'] ?? item['delivered'] ?? item['deliveredCount']);
+      final r = _toInt(item['read_count'] ?? item['read'] ?? item['readCount']);
       sent.add(s);
       delivered.add(d);
       read.add(r);
       ts += s;
       td += d;
       tr += r;
-      final id = item['_id']?.toString() ?? '';
-      labels.add(_shortDate(id));
-      dates.add(_parseDmy(id) ?? DateTime.fromMillisecondsSinceEpoch(0));
+      final id = item['_id']?.toString() ?? item['date']?.toString() ?? '';
+      final parsed = _parseDate(id);
+      final formattedLabel = parsed != null
+          ? '${parsed.year}-${parsed.month.toString().padLeft(2, '0')}-${parsed.day.toString().padLeft(2, '0')}'
+          : id;
+      labels.add(formattedLabel);
+      dates.add(parsed ?? DateTime.fromMillisecondsSinceEpoch(0));
     }
+
+    if (data is Map) {
+      final topSent = _toInt(data['sent_count'] ?? data['sent']);
+      final topDel = _toInt(data['delivered_count'] ?? data['delivered']);
+      final topRead = _toInt(data['read_count'] ?? data['read']);
+      if (topSent > ts) ts = topSent;
+      if (topDel > td) td = topDel;
+      if (topRead > tr) tr = topRead;
+    }
+
     return MessageChart(
       sent: ts,
       delivered: td,
@@ -487,20 +573,29 @@ class AuthRepository {
     return int.tryParse('$v') ?? 0;
   }
 
-  /// "DD/MM/YYYY" -> "MM-DD" for the compact axis labels.
-  static String _shortDate(String ddmmyyyy) {
-    final parts = ddmmyyyy.split('/');
-    if (parts.length == 3) return '${parts[1]}-${parts[0]}';
-    return ddmmyyyy;
-  }
-
-  /// "DD/MM/YYYY" -> a local-midnight DateTime, or null if unparseable.
-  static DateTime? _parseDmy(String ddmmyyyy) {
-    final p = ddmmyyyy.split('/');
-    if (p.length != 3) return null;
-    final d = int.tryParse(p[0]), m = int.tryParse(p[1]), y = int.tryParse(p[2]);
-    if (d == null || m == null || y == null) return null;
-    return DateTime(y, m, d);
+  /// Parses "YYYY-MM-DD", "DD/MM/YYYY", "DD-MM-YYYY", or ISO 8601 strings into local DateTime.
+  static DateTime? _parseDate(String raw) {
+    final s = raw.trim().split('T')[0].split(' ')[0];
+    if (s.isEmpty) return null;
+    final iso = DateTime.tryParse(s);
+    if (iso != null) return DateTime(iso.year, iso.month, iso.day);
+    final delim = s.contains('/') ? '/' : (s.contains('-') ? '-' : null);
+    if (delim != null) {
+      final p = s.split(delim);
+      if (p.length == 3) {
+        if (p[0].length == 4) {
+          final y = int.tryParse(p[0]), m = int.tryParse(p[1]), d = int.tryParse(p[2]);
+          if (y != null && m != null && d != null) return DateTime(y, m, d);
+        } else {
+          final d = int.tryParse(p[0]), m = int.tryParse(p[1]), y = int.tryParse(p[2]);
+          if (y != null && m != null && d != null) return DateTime(y, m, d);
+        }
+      } else if (p.length == 2) {
+        final d = int.tryParse(p[0]), m = int.tryParse(p[1]);
+        if (d != null && m != null) return DateTime(DateTime.now().year, m, d);
+      }
+    }
+    return null;
   }
 
   Future<void> _persist(Map<String, dynamic> data) async {

@@ -2615,7 +2615,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   void _downloadInvoice(String? invoiceId) {
-    if (invoiceId == null || invoiceId.isEmpty) {
+    if (invoiceId == null ||
+        invoiceId.trim().isEmpty ||
+        invoiceId.trim().toLowerCase() == 'no data' ||
+        invoiceId.trim().toLowerCase() == 'null') {
       _snack('No invoice available for this transaction');
       return;
     }
@@ -2752,9 +2755,59 @@ class _ProfileScreenState extends State<ProfileScreen> {
     ];
   }
 
+  String _resolveTxnReason(Map<String, dynamic> t, bool isDeducted) {
+    bool isGeneric(dynamic raw) {
+      if (raw == null) return true;
+      final s = raw.toString().trim().toLowerCase();
+      if (s.isEmpty) return true;
+      return s == 'no data' ||
+          s == 'no-data' ||
+          s == 'no_data' ||
+          s == 'nodata' ||
+          s == 'n/a' ||
+          s == 'na' ||
+          s == 'none' ||
+          s == 'null' ||
+          s == 'undefined' ||
+          s == '-' ||
+          s == '—' ||
+          s == 'success' ||
+          s == 'approved' ||
+          s == 'paid' ||
+          s == 'pending' ||
+          s == 'deducted' ||
+          s == 'completed' ||
+          s == 'failed' ||
+          s == 'rejected';
+    }
+
+    // Check candidate fields for a meaningful description
+    final candidates = [
+      t['reason'],
+      t['description'],
+      t['remarks'],
+      t['title'],
+      t['note'],
+      t['notes'],
+      t['comment'],
+      t['planName'],
+      t['packageName'],
+      t['paymentType'],
+      t['type'],
+    ];
+
+    for (final c in candidates) {
+      if (!isGeneric(c)) {
+        final str = c.toString().trim();
+        if (str.isNotEmpty) return str;
+      }
+    }
+
+    return isDeducted ? 'Wallet Deduction' : 'Wallet Recharge';
+  }
+
   Widget _invoiceCard(Map<String, dynamic> t) {
     final String id = (t['_id'] ?? '').toString();
-    final String reason = (t['reason'] ?? 'Success').toString();
     final String rawDate = (t['createdAt'] ?? '').toString();
     final String dateStr = _fmtTxnDate(rawDate);
 
@@ -2764,16 +2817,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     String label = statusVal;
     Color statusColor = AppColors.ink3;
-    bool isDeducted = false;
+    final bool isDeducted = deductedAmount > 0 || statusVal.toLowerCase() == 'deducted';
 
-    if (statusVal.toLowerCase() == 'success' && deductedAmount > 0) {
+    if (isDeducted) {
       label = 'Deducted';
       statusColor = const Color(0xFFFF6A13);
-      isDeducted = true;
     } else {
       switch (statusVal.toLowerCase()) {
         case 'approved':
         case 'success':
+        case 'paid':
           label = 'Paid';
           statusColor = AppColors.evaGreenDeep;
           break;
@@ -2782,21 +2835,39 @@ class _ProfileScreenState extends State<ProfileScreen> {
           statusColor = const Color(0xFFFAAD14);
           break;
         case 'rejected':
+        case 'failed':
           label = 'Rejected';
           statusColor = AppColors.danger;
+          break;
+        default:
+          label = statusVal.isNotEmpty ? statusVal : 'Paid';
+          statusColor = AppColors.evaGreenDeep;
           break;
       }
     }
 
+    final String reason = _resolveTxnReason(t, isDeducted);
     final double displayAmount = isDeducted ? deductedAmount : totalAmount;
-    final String invoiceId = (t['invoice_id'] ?? '').toString();
+    final String rawInvoiceId = (t['invoice_id'] ?? '').toString().trim();
+    final String invoiceId = (rawInvoiceId.toLowerCase() == 'no data' || rawInvoiceId.toLowerCase() == 'null') ? '' : rawInvoiceId;
     final bool isExpanded = _expandedTxns.contains(id);
 
     final double prevBal = double.tryParse((t['balance'] ?? '').toString()) ?? 0.0;
     final double currBal = double.tryParse((t['currentBalance'] ?? '').toString()) ?? 0.0;
-    final String accountNo = (t['accountNumber'] ?? 'N/A').toString();
-    final String payerName = (t['payerName'] ?? 'N/A').toString();
-    final String payMethod = (t['paymentMethod'] ?? 'N/A').toString();
+
+    String sanitizeVal(dynamic val, [String fallback = 'N/A']) {
+      if (val == null) return fallback;
+      final str = val.toString().trim();
+      final low = str.toLowerCase();
+      if (low.isEmpty || low == 'no data' || low == 'no-data' || low == 'no_data' || low == 'nodata' || low == 'null' || low == 'undefined' || low == 'none') {
+        return fallback;
+      }
+      return str;
+    }
+
+    final String accountNo = sanitizeVal(t['accountNumber'], 'N/A');
+    final String payerName = sanitizeVal(t['payerName'], 'Askeva API');
+    final String payMethod = sanitizeVal(t['paymentMethod'], isDeducted ? 'Wallet' : 'Online');
     final double gstAmount = double.tryParse((t['gstAmount'] ?? '').toString()) ?? 0.0;
     final double gateCharges = double.tryParse((t['paymentGateway'] ?? '').toString()) ?? 0.0;
 
@@ -2952,6 +3023,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     child: Column(
                       children: [
+                        detailRow('Description', reason),
                         detailRow('Date', dateStr),
                         detailRow('Transaction ID', (t['transactionId'] ?? t['txnId'] ?? t['razorpay_payment_id'] ?? id).toString()),
                         detailRow('Status', label),

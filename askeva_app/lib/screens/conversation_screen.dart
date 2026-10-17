@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
@@ -24,6 +25,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../shell/app_sidebar.dart' show kUnreadChatsCount, refreshUnreadChatsCount;
 import '../api/payment_launcher.dart';
+import '../api/socket_service.dart';
 
 /// WhatsApp-style conversation surface backed by the live chat API.
 class ConversationScreen extends StatefulWidget {
@@ -36,24 +38,48 @@ class ConversationScreen extends StatefulWidget {
   State<ConversationScreen> createState() => _ConversationScreenState();
 }
 
-class _ConversationScreenState extends State<ConversationScreen> {
+class _SearchOccurrence {
+  final MessageDto message;
+  final int occurrenceInMsg;
+  final int globalIndex;
+
+  const _SearchOccurrence({
+    required this.message,
+    required this.occurrenceInMsg,
+    required this.globalIndex,
+  });
+}
+
+class _ConversationScreenState extends State<ConversationScreen> with WidgetsBindingObserver {
+  AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
+  final Set<String> _seenMessageIds = {};
+  int get _notificationId => (widget.number.hashCode.abs()) % 2147483647;
+
   Future<List<MessageDto>>? _future;
   final _input = TextEditingController();
   final _searchCtrl = TextEditingController();
   final _scrollController = ScrollController();
   bool _sending = false;
+  bool _isPolling = false;
+  void Function(dynamic)? _socketHandler;
   bool _aiHandling = true; // AI is auto-handling until the agent intervenes
   bool _manuallyIntervened = false;
   bool _templateSent = false;
   bool _searching = false;
   String _searchQ = '';
   int _searchMatchIndex = 0;
+  List<_SearchOccurrence> _searchOccurrences = const [];
   bool _muted = false;
   bool _showEmoji = false;
   bool _needsScrollToBottom = true;
+  bool _showScrollToBottomBtn = false;
+  int _unreadSinceScrollUp = 0;
   bool _isLead = false;
   bool _isBlocked = false;
+  bool _isUnsubscribed = false;
   final List<MessageDto> _extra = []; // locally-appended (sent attachments etc.)
+  String? _reactingMessageId;
+  static const List<String> _quickReactions = ['👍', '😄', '❤️', '😂', '😮', '🙏'];
   String _selectedTemplateCategory = 'Marketing';
   String _searchTemplateQuery = '';
   bool _showCatalogue = false;
@@ -105,22 +131,44 @@ class _ConversationScreenState extends State<ConversationScreen> {
       }
     }).catchError((_) {});
 
-    // Check if user is blocked
+    // Check if user is blocked or unsubscribed
     AppScope.of(context).contacts.fetchUnsubscribedContacts().then((list) {
       final numClean = widget.number.replaceAll(RegExp(r'\D'), '');
-      final isBlk = list.any((c) {
+      UnsubscribedContactDto? matched;
+      for (final c in list) {
         final cNum = c.contactNumber.replaceAll(RegExp(r'\D'), '');
-        return cNum.isNotEmpty && (cNum == numClean || (cNum.length >= 10 && numClean.endsWith(cNum.substring(cNum.length - 10))));
-      });
+        if (cNum.isNotEmpty && (cNum == numClean || (cNum.length >= 10 && numClean.endsWith(cNum.substring(cNum.length - 10))) || (numClean.length >= 10 && cNum.endsWith(numClean.substring(numClean.length - 10))))) {
+          matched = c;
+          break;
+        }
+      }
       if (mounted) {
-        setState(() => _isBlocked = isBlk);
+        setState(() {
+          if (matched != null) {
+            _isBlocked = matched.isBlocked;
+            _isUnsubscribed = matched.unsubscribed && !matched.isBlocked;
+          } else {
+            _isBlocked = false;
+            _isUnsubscribed = false;
+          }
+        });
       }
     }).catchError((_) {});
 
     final chat = AppScope.of(context).chat;
-    final f = chat.fetchMessages(widget.number);
+    final f = chat.fetchMessages(widget.number, limit: 200);
     f.then((m) {
-      if (mounted) setState(() => _messages = m);
+      if (mounted) {
+        final sorted = List<MessageDto>.from(m)..sort((a, b) {
+          final ta = a.timestamp ?? DateTime(0);
+          final tb = b.timestamp ?? DateTime(0);
+          return ta.compareTo(tb);
+        });
+        for (final msg in sorted) {
+          _seenMessageIds.add(msg.id);
+        }
+        setState(() => _messages = sorted);
+      }
     }).catchError((_) {});
     // Live agent-intervene status: intervened == agent has taken over from Eva.
     chat.fetchInterveneStatus(widget.number).then((intervened) {
@@ -143,40 +191,165 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void _reload() {
     _needsScrollToBottom = true;
     setState(() { _future = _load(); });
-    _scrollToBottom();
+    _scrollToBottom(force: true);
   }
 
-  void _scrollToBottom({bool animate = false}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        final max = _scrollController.position.maxScrollExtent;
-        if (animate) {
-          _scrollController.animateTo(max, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
-        } else {
-          _scrollController.jumpTo(max);
-        }
-      }
-      Future.delayed(const Duration(milliseconds: 120), () {
-        if (mounted && _scrollController.hasClients) {
-          final max = _scrollController.position.maxScrollExtent;
-          if (animate) {
-            _scrollController.animateTo(max, duration: const Duration(milliseconds: 150), curve: Curves.easeOut);
-          } else {
-            _scrollController.jumpTo(max);
-          }
-        }
+  bool get _isNearBottom {
+    if (!_scrollController.hasClients) return true;
+    final pos = _scrollController.position;
+    return pos.pixels >= (pos.maxScrollExtent - 120);
+  }
+
+  void _onScroll() {
+    if (_failedMessageOverlay != null) {
+      _failedMessageOverlay?.remove();
+      _failedMessageOverlay = null;
+    }
+    if (!_scrollController.hasClients) return;
+    final nearBottom = _isNearBottom;
+    if (nearBottom && _showScrollToBottomBtn) {
+      setState(() {
+        _showScrollToBottomBtn = false;
+        _unreadSinceScrollUp = 0;
       });
+    } else if (!nearBottom && !_showScrollToBottomBtn) {
+      setState(() {
+        _showScrollToBottomBtn = true;
+      });
+    }
+  }
+
+  void _scrollToBottom({bool animate = false, bool force = false}) {
+    if (!force && !_isNearBottom) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final max = _scrollController.position.maxScrollExtent;
+      if (animate) {
+        _scrollController.animateTo(max, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+      } else {
+        _scrollController.jumpTo(max);
+      }
     });
   }
 
-  void _scrollToSearchMatch(List<MessageDto> msgs, List<MessageDto> matches) {
-    if (matches.isEmpty || _searchMatchIndex < 0 || _searchMatchIndex >= matches.length) return;
-    final targetMsg = matches[_searchMatchIndex];
-    final targetIndex = msgs.indexOf(targetMsg);
+  void _updateSearchOccurrences(String query) {
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _searchOccurrences = const [];
+        _searchMatchIndex = 0;
+      });
+      return;
+    }
+
+    final activeMsgs = _messages.isNotEmpty ? _messages : const <MessageDto>[];
+    final currentMsgs = [...activeMsgs, ..._extra].where((m) => m.type != 'dayBreakFlag').toList();
+
+    final list = <_SearchOccurrence>[];
+    int global = 0;
+    for (final m in currentMsgs) {
+      String searchBody = m.text;
+      if (searchBody.isEmpty) {
+        final data = m.rawJson['data'];
+        if (data is Map) {
+          final interactive = data['interactive'];
+          if (interactive is Map && interactive['body'] is Map) {
+            searchBody = (interactive['body']['text'] ?? '').toString();
+          }
+        }
+      }
+
+      // 1. In body text
+      final countInText = _countOccurrences(searchBody, trimmed);
+      for (int i = 0; i < countInText; i++) {
+        list.add(_SearchOccurrence(message: m, occurrenceInMsg: i, globalIndex: global++));
+      }
+
+      // 2. In buttons
+      int btnOcc = countInText;
+      for (final btn in m.buttons) {
+        final countInBtn = _countOccurrences(btn.text, trimmed);
+        for (int i = 0; i < countInBtn; i++) {
+          list.add(_SearchOccurrence(message: m, occurrenceInMsg: btnOcc++, globalIndex: global++));
+        }
+      }
+
+      // 3. In filename
+      final fName = _getFileName(m);
+      if (fName.isNotEmpty && fName != searchBody) {
+        final countInFile = _countOccurrences(fName, trimmed);
+        for (int i = 0; i < countInFile; i++) {
+          list.add(_SearchOccurrence(message: m, occurrenceInMsg: btnOcc++, globalIndex: global++));
+        }
+      }
+    }
+
+    setState(() {
+      _searchOccurrences = list;
+      if (_searchMatchIndex >= list.length) {
+        _searchMatchIndex = 0;
+      }
+    });
+
+    if (list.isNotEmpty && _searchMatchIndex < list.length) {
+      _needsScrollToBottom = false;
+      _scrollToSearchOccurrence(currentMsgs, list[_searchMatchIndex]);
+    }
+  }
+
+  int _countOccurrences(String text, String q) {
+    if (text.isEmpty || q.isEmpty) return 0;
+    final lower = text.toLowerCase();
+    int count = 0;
+    int idx = lower.indexOf(q);
+    while (idx != -1) {
+      count++;
+      idx = lower.indexOf(q, idx + q.length);
+    }
+    return count;
+  }
+
+  void _nextSearchMatch() {
+    if (_searchOccurrences.isEmpty) return;
+    setState(() {
+      _searchMatchIndex = (_searchMatchIndex + 1) % _searchOccurrences.length;
+    });
+    final activeMsgs = _messages.isNotEmpty ? _messages : const <MessageDto>[];
+    final currentMsgs = [...activeMsgs, ..._extra].where((m) => m.type != 'dayBreakFlag').toList();
+    _needsScrollToBottom = false;
+    _scrollToSearchOccurrence(currentMsgs, _searchOccurrences[_searchMatchIndex]);
+  }
+
+  void _prevSearchMatch() {
+    if (_searchOccurrences.isEmpty) return;
+    setState(() {
+      _searchMatchIndex = (_searchMatchIndex - 1 + _searchOccurrences.length) % _searchOccurrences.length;
+    });
+    final activeMsgs = _messages.isNotEmpty ? _messages : const <MessageDto>[];
+    final currentMsgs = [...activeMsgs, ..._extra].where((m) => m.type != 'dayBreakFlag').toList();
+    _needsScrollToBottom = false;
+    _scrollToSearchOccurrence(currentMsgs, _searchOccurrences[_searchMatchIndex]);
+  }
+
+  void _exitSearch() {
+    setState(() {
+      _searching = false;
+      _searchQ = '';
+      _searchMatchIndex = 0;
+      _searchOccurrences = const [];
+      _searchCtrl.clear();
+    });
+  }
+
+  void _scrollToSearchOccurrence(List<MessageDto> msgs, _SearchOccurrence occ) {
+    int targetIndex = msgs.indexOf(occ.message);
+    if (targetIndex == -1) {
+      targetIndex = msgs.indexWhere((m) => m.id == occ.message.id);
+    }
     if (targetIndex != -1 && _scrollController.hasClients) {
       final total = msgs.length;
       final max = _scrollController.position.maxScrollExtent;
-      final targetOffset = total > 1 ? (targetIndex / (total - 1)) * max : 0.0;
+      final targetOffset = (total > 1 ? (targetIndex / (total - 1)) * max : 0.0).clamp(0.0, max);
       _scrollController.animateTo(
         targetOffset,
         duration: const Duration(milliseconds: 280),
@@ -185,32 +358,60 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
   }
 
-  Widget _highlightText(String text, String query, TextStyle defaultStyle) {
+  Widget _highlightText(
+    String text,
+    String query,
+    TextStyle defaultStyle, {
+    MessageDto? message,
+    int? maxLines,
+    TextOverflow? overflow,
+  }) {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
-      return Text(text, style: defaultStyle);
+      return Text(text, style: defaultStyle, maxLines: maxLines, overflow: overflow);
     }
     final q = trimmed.toLowerCase();
     final lower = text.toLowerCase();
     if (!lower.contains(q)) {
-      return Text(text, style: defaultStyle);
+      return Text(text, style: defaultStyle, maxLines: maxLines, overflow: overflow);
     }
 
     final spans = <TextSpan>[];
     int start = 0;
     int index = lower.indexOf(q, start);
+    int matchCountInText = 0;
 
-    final highlightStyle = defaultStyle.copyWith(
+    // Check if this message is the currently active match
+    final activeOcc = (_searchOccurrences.isNotEmpty &&
+            _searchMatchIndex >= 0 &&
+            _searchMatchIndex < _searchOccurrences.length)
+        ? _searchOccurrences[_searchMatchIndex]
+        : null;
+    final isActiveMessage = (activeOcc != null && message != null && activeOcc.message.id == message.id);
+    final activeIndexInMsg = isActiveMessage ? activeOcc.occurrenceInMsg : -1;
+
+    final normalHighlightStyle = defaultStyle.copyWith(
       backgroundColor: const Color(0xFFFEF08A),
-      color: const Color(0xFF1E293B),
+      color: const Color(0xFF0F172A),
       fontWeight: FontWeight.w800,
+    );
+
+    final activeHighlightStyle = defaultStyle.copyWith(
+      backgroundColor: const Color(0xFFF59E0B),
+      color: Colors.white,
+      fontWeight: FontWeight.w900,
     );
 
     while (index != -1) {
       if (index > start) {
         spans.add(TextSpan(text: text.substring(start, index), style: defaultStyle));
       }
-      spans.add(TextSpan(text: text.substring(index, index + q.length), style: highlightStyle));
+      final isCurrentActive = (matchCountInText == activeIndexInMsg);
+      spans.add(TextSpan(
+        text: text.substring(index, index + q.length),
+        style: isCurrentActive ? activeHighlightStyle : normalHighlightStyle,
+      ));
+      matchCountInText++;
       start = index + q.length;
       index = lower.indexOf(q, start);
     }
@@ -219,7 +420,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
       spans.add(TextSpan(text: text.substring(start), style: defaultStyle));
     }
 
-    return RichText(text: TextSpan(children: spans));
+    return RichText(
+      maxLines: maxLines,
+      overflow: overflow ?? TextOverflow.clip,
+      text: TextSpan(children: spans),
+    );
   }
 
   /// The 24-hour WhatsApp service window: if the last customer message is
@@ -262,50 +467,180 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    LocalNotificationService.cancel(_notificationId);
+    _checkMuted();
+    _scrollController.addListener(_onScroll);
+    _initSocket();
     _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (mounted) _silentPollMessages();
     });
   }
 
-  Future<void> _silentPollMessages() async {
+  Future<void> _checkMuted() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = prefs.getStringList('muted_numbers') ?? [];
+      final clean = widget.number.replaceAll(RegExp(r'\D'), '');
+      final isM = list.any((n) {
+        final c = n.replaceAll(RegExp(r'\D'), '');
+        return c.isNotEmpty && (c == clean || (c.length >= 10 && clean.endsWith(c.substring(c.length - 10))) || (clean.length >= 10 && c.endsWith(clean.substring(clean.length - 10))));
+      });
+      if (mounted) setState(() => _muted = isM);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleMute() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = prefs.getStringList('muted_numbers') ?? [];
+      final clean = widget.number.replaceAll(RegExp(r'\D'), '');
+
+      list.removeWhere((n) {
+        final c = n.replaceAll(RegExp(r'\D'), '');
+        return c.isNotEmpty && (c == clean || (c.length >= 10 && clean.endsWith(c.substring(c.length - 10))) || (clean.length >= 10 && c.endsWith(clean.substring(clean.length - 10))));
+      });
+
+      final newMuted = !_muted;
+      if (newMuted) {
+        list.add(widget.number);
+        if (clean.isNotEmpty && clean != widget.number) {
+          list.add(clean);
+        }
+      }
+      await prefs.setStringList('muted_numbers', list);
+      if (mounted) {
+        setState(() => _muted = newMuted);
+        _snack(newMuted ? 'Notifications muted for ${widget.name}' : 'Notifications unmuted for ${widget.name}');
+      }
+    } catch (_) {
+      _snack('Failed to update mute status');
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycleState = state;
+    if (state == AppLifecycleState.resumed) {
+      // Clear any notification for this active conversation when returning to foreground
+      LocalNotificationService.cancel(_notificationId);
+    }
+  }
+
+  void _initSocket() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final roomId = AppScope.of(context).session.roomId;
+      if (roomId != null && roomId.isNotEmpty) {
+        SocketService().init(roomId);
+      }
+    });
+
+    _socketHandler = (payload) {
+      if (!mounted) return;
+      try {
+        final messageData = (payload is Map && payload['messageData'] is Map)
+            ? payload['messageData'] as Map
+            : (payload is Map ? payload : null);
+        if (messageData == null) return;
+
+        final fromNum = (payload is Map ? payload['fromNumber'] : null)?.toString() ?? '';
+        final sentTo = messageData['sentTo']?.toString() ?? '';
+        final dataTo = (messageData['data'] is Map ? messageData['data']['to'] : null)?.toString() ?? '';
+        final sender = (messageData['sender'] ?? messageData['fromNumber'] ?? messageData['from'])?.toString() ?? '';
+
+        final candidates = [fromNum, sentTo, dataTo, sender];
+        final cleanTarget = widget.number.replaceAll(RegExp(r'\D'), '');
+
+        final matches = candidates.any((c) {
+          final cleanC = c.replaceAll(RegExp(r'\D'), '');
+          return cleanC.isNotEmpty &&
+              cleanTarget.isNotEmpty &&
+              (cleanC == cleanTarget || cleanTarget.endsWith(cleanC) || cleanC.endsWith(cleanTarget));
+        });
+
+        if (matches) {
+          if (kDebugMode) debugPrint('[ConversationScreen] Live socket message matched ${widget.number}, updating instantly');
+          _silentPollMessages(force: true);
+        }
+      } catch (e) {
+        if (kDebugMode) debugPrint('[ConversationScreen] Socket handler error: $e');
+      }
+    };
+    SocketService().onMessage(_socketHandler!);
+  }
+
+  Future<void> _silentPollMessages({bool force = false}) async {
     if (widget.number.isEmpty || _sending) return;
+    if (_isPolling && !force) return;
+    _isPolling = true;
     try {
       final chat = AppScope.of(context).chat;
-      final m = await chat.fetchMessages(widget.number, limit: 100);
+      final m = await chat.fetchMessages(widget.number, limit: 200);
       if (mounted && m.isNotEmpty) {
-        final oldLen = _messages.length;
-        final oldLast = _messages.isNotEmpty ? _messages.last : null;
-        final newLast = m.last;
-        final hasNew = oldLen != m.length ||
-            oldLast?.id != newLast.id ||
-            oldLast?.text != newLast.text ||
-            oldLast?.timestamp != newLast.timestamp;
+        final sorted = List<MessageDto>.from(m)..sort((a, b) {
+          final ta = a.timestamp ?? DateTime(0);
+          final tb = b.timestamp ?? DateTime(0);
+          return ta.compareTo(tb);
+        });
 
-        if (hasNew && oldLast != null && !newLast.outgoing) {
-          // Play in-app chat sound if enabled
-          final email = AppScope.of(context).session.email ?? 'global';
-          final prefs = await SharedPreferences.getInstance();
-          final soundsEnabled = prefs.getBool('in_app_sounds_enabled_$email') ?? true;
-          if (soundsEnabled) {
-            try {
-              SystemSound.play(SystemSoundType.click);
-              HapticFeedback.lightImpact();
-            } catch (_) {}
-          }
-          // Show mobile system bar notification
-          LocalNotificationService.showNotification(
-            title: widget.name,
-            body: newLast.text.isNotEmpty ? newLast.text : 'New message received',
-            email: email,
-          );
+        final oldLen = _messages.length;
+        final oldIds = _messages.map((e) => e.id).toSet();
+        final newIds = sorted.map((e) => e.id).toSet();
+        final hasNew = oldLen != sorted.length ||
+            !oldIds.containsAll(newIds) ||
+            (_messages.isNotEmpty && _messages.last.id != sorted.last.id);
+
+        final newIncoming = sorted.where((m) => !m.outgoing && !_seenMessageIds.contains(m.id)).toList();
+        for (final msg in sorted) {
+          _seenMessageIds.add(msg.id);
         }
+
+        if (newIncoming.isNotEmpty && _messages.isNotEmpty) {
+          // If this chat is muted by the user, suppress all sounds and notifications
+          if (!_muted) {
+            final email = AppScope.of(context).session.email ?? 'global';
+            final prefs = await SharedPreferences.getInstance();
+            final soundsEnabled = prefs.getBool('in_app_sounds_enabled_$email') ?? true;
+            if (soundsEnabled) {
+              try {
+                SystemSound.play(SystemSoundType.click);
+                HapticFeedback.lightImpact();
+              } catch (_) {}
+            }
+            // When the user is actively inside the Live Chat screen in foreground (resumed),
+            // DO NOT fire a system status bar notification.
+            // Only show system bar notification if the app is currently minimized / in background.
+            if (_lifecycleState != AppLifecycleState.resumed) {
+              final latest = newIncoming.last;
+              LocalNotificationService.showNotification(
+                id: _notificationId,
+                title: widget.name,
+                body: latest.text.isNotEmpty ? latest.text : 'New message received',
+                email: email,
+              );
+            }
+          }
+        }
+
+        final shouldScroll = _isNearBottom || _messages.isEmpty || force;
 
         if (hasNew || _messages.isEmpty) {
           setState(() {
-            _messages = List.from(m);
-            _needsScrollToBottom = true;
+            _messages = sorted;
+            if (shouldScroll) {
+              _needsScrollToBottom = true;
+              _unreadSinceScrollUp = 0;
+            } else {
+              _unreadSinceScrollUp += 1;
+            }
           });
-          _scrollToBottom(animate: true);
+          if (shouldScroll) {
+            _scrollToBottom(animate: true, force: true);
+          }
+          if (_searching && _searchQ.isNotEmpty) {
+            _updateSearchOccurrences(_searchQ);
+          }
         }
       }
 
@@ -323,11 +658,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
           }
         });
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _isPolling = false;
+    }
   }
 
   @override
   void dispose() {
+    _failedMessageOverlay?.remove();
+    _failedMessageOverlay = null;
+    WidgetsBinding.instance.removeObserver(this);
+    LocalNotificationService.cancel(_notificationId);
+    _scrollController.removeListener(_onScroll);
+    if (_socketHandler != null) {
+      SocketService().offMessage(_socketHandler!);
+    }
     _pollTimer?.cancel();
     _input.dispose();
     _searchCtrl.dispose();
@@ -338,47 +684,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
 
-  String get _statusText {
-    DateTime? lastMsgTime;
-    for (final m in _messages) {
-      if (m.timestamp != null) {
-        if (lastMsgTime == null || m.timestamp!.isAfter(lastMsgTime)) {
-          lastMsgTime = m.timestamp;
-        }
-      }
-    }
-
-    if (lastMsgTime == null) {
-      return widget.isHistory ? 'last seen recently' : 'online';
-    }
-
-    if (!widget.isHistory && !_sessionClosed) {
-      final diffMin = DateTime.now().difference(lastMsgTime).inMinutes;
-      if (diffMin < 5) {
-        return 'online';
-      }
-    }
-
-    final local = lastMsgTime.toLocal();
-    final now = DateTime.now();
-    final sameDay = now.year == local.year && now.month == local.month && now.day == local.day;
-    final h = local.hour % 12 == 0 ? 12 : local.hour % 12;
-    final m = local.minute.toString().padLeft(2, '0');
-    final timeStr = '$h:$m ${local.hour < 12 ? 'AM' : 'PM'}';
-
-    if (sameDay) {
-      return 'last seen today at $timeStr';
-    }
-
-    final yesterday = now.subtract(const Duration(days: 1));
-    final sameYesterday = yesterday.year == local.year && yesterday.month == local.month && yesterday.day == local.day;
-    if (sameYesterday) {
-      return 'last seen yesterday at $timeStr';
-    }
-
-    return 'last seen ${local.day.toString().padLeft(2, '0')}/${local.month.toString().padLeft(2, '0')}/${local.year} at $timeStr';
-  }
-
   @override
   Widget build(BuildContext context) {
     final topPad = MediaQuery.of(context).padding.top;
@@ -387,6 +692,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
+        if (_searching) {
+          _exitSearch();
+          return;
+        }
         Navigator.of(context).pop(_templateSent || _manuallyIntervened);
       },
       child: Scaffold(
@@ -400,92 +709,126 @@ class _ConversationScreenState extends State<ConversationScreen> {
             return Column(
               children: [
                 Container(
-                  padding: EdgeInsets.fromLTRB(6, topPad + 8, 8, 12),
+                  padding: EdgeInsets.fromLTRB(4, topPad + 6, 8, 10),
                   decoration: const BoxDecoration(gradient: AppColors.evaGradient),
                   child: _searching
-                      ? Row(children: [
-                          IconButton(
-                            onPressed: () => setState(() {
-                              _searching = false;
-                              _searchQ = '';
-                              _searchMatchIndex = 0;
-                              _searchCtrl.clear();
-                            }),
-                            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 24),
-                          ),
-                          Expanded(
-                            child: TextField(
-                              controller: _searchCtrl,
-                              autofocus: true,
-                              onChanged: (v) {
-                                setState(() {
-                                  _searchQ = v;
-                                  _searchMatchIndex = 0;
-                                });
-                                final activeMsgs = _messages.isNotEmpty ? _messages : const <MessageDto>[];
-                                final currentMsgs = [...activeMsgs, ..._extra].where((m) => m.type != 'dayBreakFlag').toList();
-                                final matches = v.trim().isEmpty ? <MessageDto>[] : currentMsgs.where((m) => m.text.toLowerCase().contains(v.trim().toLowerCase())).toList();
-                                _scrollToSearchMatch(currentMsgs, matches);
-                              },
-                              style: AppText.poppins(size: 15, weight: FontWeight.w600, color: Colors.white),
-                              decoration: InputDecoration(
-                                border: InputBorder.none,
-                                hintText: 'Search in chat…',
-                                hintStyle: AppText.poppins(size: 15, weight: FontWeight.w500, color: Colors.white70),
+                      ? Row(
+                          children: [
+                            IconButton(
+                              onPressed: _exitSearch,
+                              icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 24),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Container(
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(color: const Color(0xFFE2E8F0), width: 1),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x14000000),
+                                      blurRadius: 4,
+                                      offset: Offset(0, 1.5),
+                                    ),
+                                  ],
+                                ),
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.search_rounded, size: 18, color: Color(0xFF64748B)),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: TextField(
+                                        controller: _searchCtrl,
+                                        autofocus: true,
+                                        onSubmitted: (_) => _nextSearchMatch(),
+                                        style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: const Color(0xFF0F172A)),
+                                        decoration: InputDecoration(
+                                          isDense: true,
+                                          contentPadding: EdgeInsets.zero,
+                                          border: InputBorder.none,
+                                          hintText: 'Search chat',
+                                          hintStyle: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: const Color(0xFF94A3B8)),
+                                        ),
+                                        onChanged: (v) {
+                                          _searchQ = v;
+                                          _updateSearchOccurrences(v);
+                                        },
+                                      ),
+                                    ),
+                                    if (_searchQ.isNotEmpty) ...[
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          _searchCtrl.clear();
+                                          _searchQ = '';
+                                          _updateSearchOccurrences('');
+                                        },
+                                        child: const Padding(
+                                          padding: EdgeInsets.symmetric(horizontal: 4),
+                                          child: Icon(Icons.close_rounded, size: 16, color: Color(0xFF94A3B8)),
+                                        ),
+                                      ),
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: _searchOccurrences.isEmpty ? null : _prevSearchMatch,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                                          child: Icon(
+                                            Icons.keyboard_arrow_up_rounded,
+                                            size: 20,
+                                            color: _searchOccurrences.isEmpty ? const Color(0xFFCBD5E1) : const Color(0xFF475569),
+                                          ),
+                                        ),
+                                      ),
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: _searchOccurrences.isEmpty ? null : _nextSearchMatch,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                                          child: Icon(
+                                            Icons.keyboard_arrow_down_rounded,
+                                            size: 20,
+                                            color: _searchOccurrences.isEmpty ? const Color(0xFFCBD5E1) : const Color(0xFF475569),
+                                          ),
+                                        ),
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                                        child: Text(
+                                          _searchOccurrences.isNotEmpty ? '${_searchMatchIndex + 1}/${_searchOccurrences.length}' : '0/0',
+                                          style: AppText.poppins(
+                                            size: 11,
+                                            weight: FontWeight.w700,
+                                            color: _searchOccurrences.isNotEmpty ? const Color(0xFF475569) : const Color(0xFF94A3B8),
+                                          ),
+                                        ),
+                                      ),
+                                      Container(
+                                        width: 1,
+                                        height: 16,
+                                        color: const Color(0xFFE2E8F0),
+                                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                                      ),
+                                    ],
+                                    GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: _exitSearch,
+                                      child: const Padding(
+                                        padding: EdgeInsets.only(left: 4, right: 2),
+                                        child: Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                          if (_searchQ.isNotEmpty) ...[
-                            Builder(builder: (_) {
-                              final activeMsgs = _messages.isNotEmpty ? _messages : const <MessageDto>[];
-                              final currentMsgs = [...activeMsgs, ..._extra].where((m) => m.type != 'dayBreakFlag').toList();
-                              final matches = currentMsgs.where((m) => m.text.toLowerCase().contains(_searchQ.trim().toLowerCase())).toList();
-                              return Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    matches.isNotEmpty ? '${_searchMatchIndex + 1}/${matches.length}' : '0 matches',
-                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: Colors.white.withValues(alpha: 0.9)),
-                                  ),
-                                  IconButton(
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                    icon: const Icon(Icons.keyboard_arrow_up_rounded, color: Colors.white, size: 20),
-                                    onPressed: matches.isEmpty
-                                        ? null
-                                        : () {
-                                            setState(() {
-                                              _searchMatchIndex = (_searchMatchIndex - 1 + matches.length) % matches.length;
-                                            });
-                                            _scrollToSearchMatch(currentMsgs, matches);
-                                          },
-                                  ),
-                                  IconButton(
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                    icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white, size: 20),
-                                    onPressed: matches.isEmpty
-                                        ? null
-                                        : () {
-                                            setState(() {
-                                              _searchMatchIndex = (_searchMatchIndex + 1) % matches.length;
-                                            });
-                                            _scrollToSearchMatch(currentMsgs, matches);
-                                          },
-                                  ),
-                                ],
-                              );
-                            }),
-                            IconButton(
-                              onPressed: () => setState(() {
-                                _searchQ = '';
-                                _searchMatchIndex = 0;
-                                _searchCtrl.clear();
-                              }),
-                              icon: const Icon(Icons.close_rounded, color: Colors.white, size: 20),
-                            ),
                           ],
-                        ])
+                        )
                       : Row(
                           children: [
                             IconButton(onPressed: () => Navigator.of(context).pop(_templateSent || _manuallyIntervened), icon: const Icon(Icons.chevron_left_rounded, color: Colors.white, size: 28)),
@@ -495,13 +838,27 @@ class _ConversationScreenState extends State<ConversationScreen> {
                               child: GestureDetector(
                                 onTap: () async {
                                   await showConversationProfile(context, name: widget.name, number: widget.number, sessionClosed: _sessionClosed);
-                                  if (mounted) _reload();
+                                  if (mounted) {
+                                    await _checkMuted();
+                                    _reload();
+                                  }
                                 },
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 16, weight: FontWeight.w700, color: Colors.white)),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 16, weight: FontWeight.w700, color: Colors.white)),
+                                        ),
+                                        if (_muted) ...[
+                                          const SizedBox(width: 6),
+                                          const Icon(Icons.volume_off_rounded, size: 16, color: Colors.white70),
+                                        ],
+                                      ],
+                                    ),
                                     if (widget.number.isNotEmpty && widget.number != widget.name)
                                       Text(
                                         widget.number.startsWith('+') ? widget.number : '+${widget.number}',
@@ -511,7 +868,18 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                 ),
                               ),
                             ),
-                            IconButton(onPressed: () => setState(() => _searching = true), icon: const Icon(Icons.search_rounded, color: Colors.white, size: 22)),
+                            IconButton(
+                              onPressed: () {
+                                setState(() {
+                                  _searching = true;
+                                  _searchMatchIndex = 0;
+                                });
+                                if (_searchQ.isNotEmpty) {
+                                  _updateSearchOccurrences(_searchQ);
+                                }
+                              },
+                              icon: const Icon(Icons.search_rounded, color: Colors.white, size: 22),
+                            ),
                             _headerMenu(),
                           ],
                         ),
@@ -554,10 +922,26 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                 _needsScrollToBottom = false;
                                 _scrollToBottom();
                               }
-                              return ListView(
-                                controller: _scrollController,
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-                                children: _withSeparators(msgs),
+                              return RefreshIndicator(
+                                onRefresh: () async {
+                                  _reload();
+                                  await _future;
+                                },
+                                color: AppColors.evaGreen,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onTap: () {
+                                    if (_reactingMessageId != null) {
+                                      setState(() => _reactingMessageId = null);
+                                    }
+                                  },
+                                  child: ListView(
+                                    controller: _scrollController,
+                                    physics: const AlwaysScrollableScrollPhysics(),
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                                    children: _withSeparators(msgs),
+                                  ),
+                                ),
                               );
                             },
                           ),
@@ -569,12 +953,66 @@ class _ConversationScreenState extends State<ConversationScreen> {
                             right: 0,
                             child: _topErrorCard(),
                           ),
+                        if (_showScrollToBottomBtn)
+                          Positioned(
+                            bottom: 16,
+                            right: 16,
+                            child: GestureDetector(
+                              onTap: () {
+                                _scrollToBottom(force: true, animate: true);
+                                setState(() {
+                                  _showScrollToBottomBtn = false;
+                                  _unreadSinceScrollUp = 0;
+                                });
+                              },
+                              child: Container(
+                                width: 42,
+                                height: 42,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(alpha: 0.18),
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ],
+                                ),
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    const Icon(Icons.keyboard_double_arrow_down_rounded, color: AppColors.evaGreenDeep, size: 24),
+                                    if (_unreadSinceScrollUp > 0)
+                                      Positioned(
+                                        top: -4,
+                                        right: -4,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                          decoration: const BoxDecoration(
+                                            color: AppColors.evaGreen,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: Text(
+                                            _unreadSinceScrollUp > 9 ? '9+' : '$_unreadSinceScrollUp',
+                                            style: AppText.poppins(size: 9.5, weight: FontWeight.w700, color: Colors.white),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),
                 ),
                 if (_isBlocked)
                   _blockedBanner()
+                else if (_isUnsubscribed)
+                  _unsubscribedBanner()
                 else if (_sessionClosed)
                   _sendTemplateBar()
                 else if (_aiHandling)
@@ -1206,7 +1644,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
       _snack(block ? 'Blocking contact...' : 'Unblocking contact...');
       await AppScope.of(context).chat.blockUser(widget.number, block: block);
       if (mounted) {
-        setState(() => _isBlocked = block);
+        setState(() {
+          _isBlocked = block;
+          if (block) _isUnsubscribed = false;
+        });
         _snack(block ? 'Contact blocked' : 'Contact unblocked');
       }
     } catch (e) {
@@ -1278,6 +1719,34 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
+  Widget _unsubscribedBanner() {
+    final bottomPad = MediaQuery.of(context).padding.bottom;
+    return Container(
+      width: double.infinity,
+      color: Colors.white,
+      padding: EdgeInsets.fromLTRB(16, 14, 16, bottomPad + 14),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: Color(0xFFF0F0F0))),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(Icons.person_off_outlined, size: 19, color: Color(0xFFE53935)),
+          const SizedBox(width: 8),
+          Text(
+            'This User Unsubscribed your Business',
+            style: AppText.poppins(
+              size: 13.5,
+              weight: FontWeight.w600,
+              color: const Color(0xFFE53935),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _headerMenu() {
     return PopupMenuButton<String>(
       icon: const Icon(Icons.more_vert_rounded, color: Colors.white, size: 22),
@@ -1285,6 +1754,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       onSelected: (v) {
         switch (v) {
+          case 'mute':
+          case 'unmute':
+            _toggleMute();
           case 'lead':
             AppScope.of(context).leads.createLead({
               'name': widget.name,
@@ -1297,6 +1769,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
             }).catchError((e) {
               _snack('$e'.replaceFirst('Exception: ', ''));
             });
+          case 'labels':
+            () async {
+              await showConversationProfile(
+                context,
+                name: widget.name,
+                number: widget.number,
+                sessionClosed: _sessionClosed,
+              );
+              if (mounted) _reload();
+            }();
           case 'unread':
             () async {
               try {
@@ -1322,8 +1804,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
         }
       },
       itemBuilder: (_) => [
+        _mi(_muted ? 'unmute' : 'mute', _muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined, _muted ? 'Unmute' : 'Mute'),
         if (!_isLead)
           _mi('lead', Icons.person_add_alt_1_outlined, 'Add to Leads'),
+        _mi('labels', Icons.label_outline_rounded, 'Labels'),
         _mi('unread', Icons.mail_outline_rounded, 'Mark as unread'),
         _mi('export', Icons.download_rounded, 'Download chat'),
         const PopupMenuDivider(height: 1),
@@ -1975,6 +2459,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     Map<String, dynamic>? _activeTemplate;
     Map<String, String> _variableValues = {};
     String _selectedVariable = '';
+    final templatesFuture = chat.fetchApprovedTemplates();
 
     showModalBottomSheet(
       context: context,
@@ -2278,20 +2763,51 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   const SizedBox(height: 16),
                   Flexible(
                     child: FutureBuilder<List<Map<String, dynamic>>>(
-                      future: chat.fetchApprovedTemplates(),
+                      future: templatesFuture,
                       builder: (sheetContext, snap) {
                         if (snap.connectionState == ConnectionState.waiting) {
                           return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
                         }
                         final allTemplates = snap.data ?? const [];
-                        final filtered = allTemplates.where((t) {
-                          final cat = (t['category'] ?? 'marketing').toString().toLowerCase();
+
+                        // Sort templates: recently added templates appear on top
+                        final indexed = allTemplates.asMap().entries.toList();
+                        indexed.sort((entryA, entryB) {
+                          final a = entryA.value;
+                          final b = entryB.value;
+                          final dateA = _parseTemplateDate(a);
+                          final dateB = _parseTemplateDate(b);
+                          if (dateA != null && dateB != null && !dateA.isAtSameMomentAs(dateB)) {
+                            return dateB.compareTo(dateA);
+                          }
+                          if (dateA != null && dateB == null) return -1;
+                          if (dateA == null && dateB != null) return 1;
+
+                          final idA = (a['_id'] ?? a['id'] ?? '').toString();
+                          final idB = (b['_id'] ?? b['id'] ?? '').toString();
+                          if (idA.length == 24 && idB.length == 24 &&
+                              RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(idA) &&
+                              RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(idB)) {
+                            final cmp = idB.compareTo(idA);
+                            if (cmp != 0) return cmp;
+                          }
+
+                          return entryB.key.compareTo(entryA.key);
+                        });
+
+                        final sortedTemplates = indexed.map((e) => e.value).toList();
+
+                        final filtered = sortedTemplates.where((t) {
+                          // The backend carries the WhatsApp template category
+                          // ('MARKETING' / 'UTILITY' / 'AUTHENTICATION') in the
+                          // 'type' field; 'category' is only a legacy fallback.
+                          final cat = (t['type'] ?? t['category'] ?? 'marketing').toString().toLowerCase();
                           final name = (t['name'] ?? t['templateName'] ?? '').toString().toLowerCase();
                           final activeCat = _selectedTemplateCategory.toLowerCase();
-                          
-                          final matchesCat = cat.startsWith(activeCat) || (activeCat == 'marketing' && cat == 'marketing') || (activeCat == 'utility' && cat == 'utility') || (activeCat == 'authentication' && cat == 'authentication');
+
+                          final matchesCat = cat.startsWith(activeCat);
                           final matchesQuery = _searchTemplateQuery.isEmpty || name.contains(_searchTemplateQuery.toLowerCase());
-                          
+
                           return matchesCat && matchesQuery;
                         }).toList();
 
@@ -2453,6 +2969,33 @@ class _ConversationScreenState extends State<ConversationScreen> {
         },
       ),
     );
+  }
+
+  DateTime? _parseTemplateDate(Map<String, dynamic> t) {
+    for (final key in const ['createdAt', 'created_at', 'updatedAt', 'updated_at', 'timestamp', 'date', 'time', 'createdDate']) {
+      final val = t[key];
+      if (val != null) {
+        if (val is DateTime) return val;
+        final parsed = DateTime.tryParse(val.toString());
+        if (parsed != null) return parsed;
+        final numVal = int.tryParse(val.toString());
+        if (numVal != null) {
+          if (numVal > 1000000000000) {
+            return DateTime.fromMillisecondsSinceEpoch(numVal);
+          } else if (numVal > 1000000000) {
+            return DateTime.fromMillisecondsSinceEpoch(numVal * 1000);
+          }
+        }
+      }
+    }
+    final id = (t['_id'] ?? t['id'] ?? '').toString();
+    if (id.length == 24 && RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(id)) {
+      try {
+        final seconds = int.parse(id.substring(0, 8), radix: 16);
+        return DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+      } catch (_) {}
+    }
+    return null;
   }
 
   Widget _categoryTab(String label, StateSetter setSheetState) {
@@ -3111,16 +3654,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (t.contains('payment')) return _paymentBubble(m);
     if (t.contains('feedback') || t.contains('rating')) return _feedbackBubble(m);
     if (t.contains('reminder') || t.contains('system')) return _systemBubble(m);
-    return _wrap(m, _highlightText(m.text.isEmpty ? '[${m.type}]' : m.text, _searchQ, AppText.poppins(size: 14.5, weight: FontWeight.w500, color: AppColors.ink, height: 1.35)));
+    return _wrap(m, _highlightText(m.text.isEmpty ? '[${m.type}]' : m.text, _searchQ, AppText.poppins(size: 14.5, weight: FontWeight.w500, color: AppColors.ink, height: 1.35), message: m));
   }
 
-  /// Common bubble shell with timestamp + ticks.
+  /// Common bubble shell with timestamp + ticks, reactions trigger and picker.
   Widget _wrap(MessageDto m, Widget child, {EdgeInsets pad = const EdgeInsets.fromLTRB(11, 8, 11, 7), double maxW = 280}) {
-    return Align(
-      alignment: m.outgoing ? Alignment.centerRight : Alignment.centerLeft,
+    final bubbleContainer = GestureDetector(
+      onLongPress: () {
+        setState(() {
+          _reactingMessageId = _reactingMessageId == m.id ? null : m.id;
+        });
+      },
       child: Container(
         constraints: BoxConstraints(maxWidth: maxW),
-        margin: const EdgeInsets.only(bottom: 8),
         padding: pad,
         decoration: BoxDecoration(
           color: m.outgoing ? AppColors.waBubbleOut : AppColors.waBubbleIn,
@@ -3132,28 +3678,542 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ),
           boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 1, offset: Offset(0, 1))],
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: IntrinsicWidth(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              child,
+              const SizedBox(height: 3),
+              Align(
+                alignment: Alignment.bottomRight,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Text(
+                      _fmt(m.timestamp, m.rawJson),
+                      style: AppText.poppins(size: 10.5, weight: FontWeight.w500, color: AppColors.ink4),
+                    ),
+                    if (m.outgoing) ...[
+                      const SizedBox(width: 3),
+                      _tick(m),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return _wrapWithReactions(m, bubbleContainer);
+  }
+
+  Widget _buildReactionTrigger(MessageDto m) {
+    final isReacting = _reactingMessageId == m.id;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () {
+          setState(() {
+            _reactingMessageId = isReacting ? null : m.id;
+          });
+        },
+        child: Container(
+          width: 28,
+          height: 28,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: isReacting ? AppColors.evaGreen50 : Colors.white.withValues(alpha: 0.95),
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: isReacting ? AppColors.evaGreen : AppColors.line.withValues(alpha: 0.8),
+              width: 0.8,
+            ),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x10000000),
+                blurRadius: 4,
+                offset: Offset(0, 1),
+              ),
+            ],
+          ),
+          child: Icon(
+            Icons.sentiment_satisfied_alt_rounded,
+            size: 16,
+            color: isReacting ? AppColors.evaGreenDeep : AppColors.ink3,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReactionPickerBar(MessageDto m) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: AppColors.line),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x24000000),
+            blurRadius: 10,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final emoji in _quickReactions) ...[
+            GestureDetector(
+              onTap: () => _toggleReaction(m, emoji),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: m.reactions.contains(emoji) ? AppColors.evaGreen50 : Colors.transparent,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  emoji,
+                  style: const TextStyle(fontSize: 20),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
+          GestureDetector(
+            onTap: () => _showAllReactionsSheet(m),
+            child: Container(
+              width: 26,
+              height: 26,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                color: AppColors.surface2,
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.add, size: 16, color: AppColors.ink2),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReactionBadge(MessageDto m) {
+    if (m.reactions.isEmpty) return const SizedBox.shrink();
+    final Map<String, int> counts = {};
+    for (final r in m.reactions) {
+      counts[r] = (counts[r] ?? 0) + 1;
+    }
+
+    return GestureDetector(
+      onTap: () {
+        setState(() {
+          _reactingMessageId = _reactingMessageId == m.id ? null : m.id;
+        });
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppColors.line),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x12000000),
+              blurRadius: 3,
+              offset: Offset(0, 1),
+            ),
+          ],
+        ),
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            child,
-            const SizedBox(height: 2),
-            Row(mainAxisSize: MainAxisSize.min, children: [Text(_fmt(m.timestamp), style: AppText.poppins(size: 10.5, weight: FontWeight.w500, color: AppColors.ink4)), if (m.outgoing) ...[const SizedBox(width: 3), _tick(m.status)]]),
+            for (final entry in counts.entries) ...[
+              Text(entry.key, style: const TextStyle(fontSize: 13)),
+              if (entry.value > 1) ...[
+                const SizedBox(width: 2),
+                Text(
+                  '${entry.value}',
+                  style: AppText.poppins(size: 10, weight: FontWeight.w700, color: AppColors.ink3),
+                ),
+              ],
+              const SizedBox(width: 2),
+            ],
           ],
         ),
       ),
     );
   }
 
+  void _toggleReaction(MessageDto m, String emoji) async {
+    setState(() {
+      _reactingMessageId = null;
+      final current = List<String>.from(m.reactions);
+      if (current.contains(emoji)) {
+        current.remove(emoji);
+      } else {
+        current.add(emoji);
+      }
+      final updated = m.copyWith(reactions: current);
+      _messages = _messages.map((msg) => msg.id == m.id ? updated : msg).toList();
+      final extraIdx = _extra.indexWhere((msg) => msg.id == m.id);
+      if (extraIdx != -1) {
+        _extra[extraIdx] = updated;
+      }
+    });
+
+    try {
+      final chatRepo = AppScope.of(context).chat;
+      await chatRepo.sendReaction(
+        toNumber: widget.number,
+        messageId: m.id,
+        emoji: emoji,
+      );
+    } catch (e) {
+      if (kDebugMode) debugPrint('[Reaction] Error sending reaction: $e');
+    }
+  }
+
+  void _showAllReactionsSheet(MessageDto m) {
+    setState(() => _reactingMessageId = null);
+    const extraEmojis = [
+      '👍', '😄', '❤️', '😂', '😮', '😢', '🙏',
+      '👏', '🔥', '🎉', '😍', '💯', '✨', '💔',
+      '🤔', '🤝', '😎', '🥳', '🚀', '💡', '✅',
+      '👀', '🙌', '🤩', '💪', '💐', '🎂', '☕',
+    ];
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.line,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'React to message',
+                  style: AppText.poppins(size: 15, weight: FontWeight.w700, color: AppColors.ink),
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 14,
+                  runSpacing: 14,
+                  children: [
+                    for (final e in extraEmojis)
+                      GestureDetector(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _toggleReaction(m, e);
+                        },
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: m.reactions.contains(e) ? AppColors.evaGreen50 : AppColors.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: m.reactions.contains(e) ? AppColors.evaGreen : AppColors.line,
+                            ),
+                          ),
+                          child: Text(e, style: const TextStyle(fontSize: 22)),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _wrapWithReactions(MessageDto m, Widget bubbleWidget) {
+    final isReacting = _reactingMessageId == m.id;
+    return Align(
+      alignment: m.outgoing ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        child: Column(
+          crossAxisAlignment: m.outgoing ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isReacting)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: _buildReactionPickerBar(m),
+              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (m.outgoing) ...[
+                  _buildReactionTrigger(m),
+                  const SizedBox(width: 6),
+                ],
+                bubbleWidget,
+                if (!m.outgoing) ...[
+                  const SizedBox(width: 6),
+                  _buildReactionTrigger(m),
+                ],
+              ],
+            ),
+            if (m.reactions.isNotEmpty)
+              Padding(
+                padding: EdgeInsets.only(
+                  top: 2,
+                  right: m.outgoing ? 4 : 0,
+                  left: m.outgoing ? 0 : 4,
+                ),
+                child: _buildReactionBadge(m),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  OverlayEntry? _failedMessageOverlay;
+
+  bool _isFailedMessage(MessageDto m) {
+    final s = m.status.toLowerCase().trim();
+    if (s == 'failed' || s == 'error' || s == 'undelivered') return true;
+    final rStatus = (m.rawJson['status'] ?? m.rawJson['deliveryStatus'] ?? m.rawJson['messageStatus'])?.toString().toLowerCase().trim();
+    if (rStatus == 'failed' || rStatus == 'error' || rStatus == 'undelivered') return true;
+    if (m.rawJson['failed'] == true) return true;
+    final err = m.rawJson['error'] ?? m.rawJson['errors'];
+    if (err != null && err != false && err != '' && err != const {}) return true;
+    return false;
+  }
+
+  /// Extracts the exact failure tag text, mirroring web logic:
+  /// `r?.status === "failed" ? r?.error?.title || "This message failed to deliver" : ""`
+  /// Handles WhatsApp / Meta error codes (131047: "Re-engagement message", 131026: "Message undeliverable").
+  String _getFailedMessageReason(MessageDto m) {
+    final j = m.rawJson;
+
+    // 1. Check nested error object (e.g. Meta Cloud API error or webhook payload)
+    final err = j['error'] ?? j['errors'];
+    if (err is Map) {
+      final title = err['title']?.toString().trim();
+      if (title != null && title.isNotEmpty) return title;
+
+      final code = err['code']?.toString().trim();
+      if (code == '131047') return 'Re-engagement message';
+      if (code == '131026') return 'Message undeliverable';
+
+      final msg = err['message']?.toString().trim() ?? '';
+      if (msg.toLowerCase().contains('re-engagement') || msg.contains('131047')) {
+        return 'Re-engagement message';
+      }
+      if (msg.toLowerCase().contains('undeliverable') || msg.contains('131026')) {
+        return 'Message undeliverable';
+      }
+
+      final details = err['details']?.toString().trim();
+      if (details != null && details.isNotEmpty) return details;
+
+      final errData = err['error_data'];
+      if (errData is Map) {
+        final d = errData['details']?.toString().trim();
+        if (d != null && d.isNotEmpty) {
+          if (d.toLowerCase().contains('24 hours') || d.toLowerCase().contains('re-engagement')) {
+            return 'Re-engagement message';
+          }
+          return d;
+        }
+      }
+
+      if (msg.isNotEmpty) {
+        return msg.replaceFirst(RegExp(r'^\(#\d+\)\s*'), '').trim();
+      }
+    } else if (err is List && err.isNotEmpty) {
+      final first = err.first;
+      if (first is Map) {
+        final title = first['title']?.toString().trim();
+        if (title != null && title.isNotEmpty) return title;
+        final code = first['code']?.toString().trim();
+        if (code == '131047') return 'Re-engagement message';
+        if (code == '131026') return 'Message undeliverable';
+        final msg = first['message']?.toString().trim() ?? '';
+        if (msg.toLowerCase().contains('re-engagement') || msg.contains('131047')) {
+          return 'Re-engagement message';
+        }
+        if (msg.toLowerCase().contains('undeliverable') || msg.contains('131026')) {
+          return 'Message undeliverable';
+        }
+        if (msg.isNotEmpty) {
+          return msg.replaceFirst(RegExp(r'^\(#\d+\)\s*'), '').trim();
+        }
+      } else if (first is String && first.trim().isNotEmpty) {
+        return first.trim();
+      }
+    } else if (err is String && err.trim().isNotEmpty) {
+      final str = err.trim();
+      if (str.toLowerCase().contains('re-engagement') || str.contains('131047')) {
+        return 'Re-engagement message';
+      }
+      if (str.toLowerCase().contains('undeliverable') || str.contains('131026')) {
+        return 'Message undeliverable';
+      }
+      return str.replaceFirst(RegExp(r'^\(#\d+\)\s*'), '').trim();
+    }
+
+    // 2. Direct top-level fields on message JSON
+    final topTitle = (j['errorTitle'] ?? j['title'] ?? j['failureReason'])?.toString().trim();
+    if (topTitle != null && topTitle.isNotEmpty) return topTitle;
+
+    final topCode = j['errorCode']?.toString().trim();
+    if (topCode == '131047') return 'Re-engagement message';
+    if (topCode == '131026') return 'Message undeliverable';
+
+    final topMsg = (j['errorMessage'] ?? j['reason'])?.toString().trim() ?? '';
+    if (topMsg.toLowerCase().contains('re-engagement') || topMsg.contains('131047')) {
+      return 'Re-engagement message';
+    }
+    if (topMsg.toLowerCase().contains('undeliverable') || topMsg.contains('131026')) {
+      return 'Message undeliverable';
+    }
+    if (topMsg.isNotEmpty) {
+      return topMsg.replaceFirst(RegExp(r'^\(#\d+\)\s*'), '').trim();
+    }
+
+    return 'Message undeliverable';
+  }
+
+  void _showFailedMessageOverlay(BuildContext iconContext, String reason) {
+    _failedMessageOverlay?.remove();
+    _failedMessageOverlay = null;
+
+    final RenderBox? box = iconContext.findRenderObject() as RenderBox?;
+    if (box == null || !mounted) return;
+    final offset = box.localToGlobal(Offset.zero);
+    final size = box.size;
+    final overlay = Overlay.of(context);
+    final mediaQuery = MediaQuery.of(context);
+    final screenWidth = mediaQuery.size.width;
+    final screenHeight = mediaQuery.size.height;
+
+    final iconCenterX = offset.dx + size.width / 2;
+    const arrowWidth = 10.0;
+    const arrowMarginFromRight = 14.0;
+    final tooltipRight = screenWidth - (iconCenterX + arrowMarginFromRight + arrowWidth / 2);
+    final clampedRight = tooltipRight.clamp(12.0, screenWidth - 100.0);
+    final actualArrowRight = (screenWidth - clampedRight) - iconCenterX - (arrowWidth / 2);
+
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (ctx) => Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: () {
+                entry.remove();
+                if (_failedMessageOverlay == entry) _failedMessageOverlay = null;
+              },
+            ),
+          ),
+          Positioned(
+            right: clampedRight,
+            bottom: (screenHeight - offset.dy + 3.0).clamp(12.0, screenHeight - 60.0),
+            child: Material(
+              color: Colors.transparent,
+              child: _WebTooltipCard(
+                text: reason,
+                arrowXFromRight: actualArrowRight.clamp(6.0, 160.0),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    _failedMessageOverlay = entry;
+    overlay.insert(entry);
+  }
+
   /// 5-state delivery ticks: sending / sent / delivered / read / failed.
-  Widget _tick(String status) {
-    switch (status.toLowerCase()) {
+  /// Shows web-identical circular exclamation badge for failed messages with Ant Design style tooltip tag.
+  Widget _tick(MessageDto m) {
+    if (_isFailedMessage(m)) {
+      final reason = _getFailedMessageReason(m);
+      return Tooltip(
+        message: reason,
+        preferBelow: false,
+        verticalOffset: 10,
+        textStyle: AppText.poppins(size: 12.5, color: Colors.white, weight: FontWeight.w500),
+        decoration: BoxDecoration(
+          color: const Color(0xFF262626),
+          borderRadius: BorderRadius.circular(4),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x33000000),
+              blurRadius: 6,
+              offset: Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Builder(
+          builder: (ctx) => GestureDetector(
+            onTap: () => _showFailedMessageOverlay(ctx, reason),
+            child: Container(
+              margin: const EdgeInsets.only(left: 3),
+              width: 15,
+              height: 15,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x24000000),
+                    blurRadius: 1.5,
+                    offset: Offset(0, 0.5),
+                  ),
+                ],
+                border: Border.all(color: const Color(0xFFE0E0E0), width: 0.5),
+              ),
+              child: const Text(
+                '!',
+                style: TextStyle(
+                  color: Color(0xFFE53935),
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w900,
+                  height: 1.0,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    switch (m.status.toLowerCase().trim()) {
       case 'sending':
       case 'pending':
         return const Icon(Icons.schedule_rounded, size: 13, color: AppColors.ink4);
-      case 'failed':
-      case 'error':
-        return const Icon(Icons.error_outline_rounded, size: 13, color: AppColors.danger);
       case 'read':
         return const Icon(Icons.done_all_rounded, size: 15, color: AppColors.waTickBlue);
       case 'delivered':
@@ -3317,9 +4377,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
             if (m.text.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(7, 6, 7, 0),
-                child: Text(
+                child: _highlightText(
                   m.text,
-                  style: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                  _searchQ,
+                  AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                  message: m,
                 ),
               ),
           ],
@@ -3370,11 +4432,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
               children: [
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 170),
-                  child: Text(
+                  child: _highlightText(
                     name,
+                    _searchQ,
+                    AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+                    message: m,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
                   ),
                 ),
                 Text(
@@ -3395,7 +4459,15 @@ class _ConversationScreenState extends State<ConversationScreen> {
       pad: const EdgeInsets.all(4),
       Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
         ClipRRect(borderRadius: BorderRadius.circular(8), child: Container(width: 220, height: 120, color: const Color(0xFFDDE7DD), child: const Center(child: Icon(Icons.location_on_rounded, size: 36, color: AppColors.danger)))),
-        Padding(padding: const EdgeInsets.fromLTRB(7, 6, 7, 0), child: Text(m.text.isEmpty ? 'Shared location' : m.text, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink))),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(7, 6, 7, 0),
+          child: _highlightText(
+            m.text.isEmpty ? 'Shared location' : m.text,
+            _searchQ,
+            AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
+            message: m,
+          ),
+        ),
       ]),
     );
   }
@@ -3407,7 +4479,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
         InitialsAvatar(initials: _initials(m.text.isEmpty ? 'Contact' : m.text), color: AppColors.evaGreenDark, size: 38, radius: 19),
         const SizedBox(width: 10),
         Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-          Text(m.text.isEmpty ? 'Contact card' : m.text, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
+          _highlightText(
+            m.text.isEmpty ? 'Contact card' : m.text,
+            _searchQ,
+            AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+            message: m,
+          ),
           Text('Tap to view contact', style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink3)),
         ]),
       ]),
@@ -3420,7 +4497,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
       m,
       maxW: 250,
       Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-        Text(m.text.isEmpty ? 'Poll' : m.text, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+        _highlightText(
+          m.text.isEmpty ? 'Poll' : m.text,
+          _searchQ,
+          AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+          message: m,
+        ),
         const SizedBox(height: 8),
         for (var i = 0; i < opts.length; i++) ...[
           Text(opts[i], style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
@@ -3439,7 +4521,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
       Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
         Row(children: [const Icon(Icons.payments_rounded, size: 18, color: AppColors.evaGreenDeep), const SizedBox(width: 6), Text('Payment request', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink))]),
         const SizedBox(height: 6),
-        Text(m.text.isEmpty ? '₹ 499.00' : m.text, style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
+        _highlightText(
+          m.text.isEmpty ? '₹ 499.00' : m.text,
+          _searchQ,
+          AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
+          message: m,
+        ),
         const SizedBox(height: 8),
         Container(width: double.infinity, padding: const EdgeInsets.symmetric(vertical: 8), alignment: Alignment.center, decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(8)), child: Text('Pay now', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: Colors.white))),
       ]),
@@ -3450,7 +4537,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
     return _wrap(
       m,
       Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-        Text(m.text.isEmpty ? 'How was your experience?' : m.text, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
+        _highlightText(
+          m.text.isEmpty ? 'How was your experience?' : m.text,
+          _searchQ,
+          AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
+          message: m,
+        ),
         const SizedBox(height: 6),
         Row(mainAxisSize: MainAxisSize.min, children: [for (var i = 0; i < 5; i++) Icon(i < 4 ? Icons.star_rounded : Icons.star_border_rounded, size: 20, color: AppColors.warning)]),
       ]),
@@ -3462,7 +4554,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
           margin: const EdgeInsets.symmetric(vertical: 6),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(color: const Color(0xFFE8F0E8), borderRadius: BorderRadius.circular(8)),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.alarm_rounded, size: 13, color: AppColors.ink3), const SizedBox(width: 6), Flexible(child: Text(m.text.isEmpty ? 'Reminder' : m.text, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink2)))]),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.alarm_rounded, size: 13, color: AppColors.ink3), const SizedBox(width: 6), Flexible(child: _highlightText(m.text.isEmpty ? 'Reminder' : m.text, _searchQ, AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink2), message: m))]),
         ),
       );
 
@@ -3616,11 +4708,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final distinctCount = rawItems.length;
     final String titleText = distinctCount > 1 ? '$name +${distinctCount - 1} more' : (totalQty > 1 ? '$name (Qty $totalQty)' : name);
 
-    return Align(
-      alignment: m.outgoing ? Alignment.centerRight : Alignment.centerLeft,
+    final bubbleContainer = GestureDetector(
+      onLongPress: () {
+        setState(() {
+          _reactingMessageId = _reactingMessageId == m.id ? null : m.id;
+        });
+      },
       child: Container(
         constraints: const BoxConstraints(maxWidth: 250),
-        margin: const EdgeInsets.only(bottom: 8),
         decoration: BoxDecoration(
           color: m.outgoing ? AppColors.waBubbleOut : AppColors.waBubbleIn,
           borderRadius: BorderRadius.circular(10),
@@ -3667,7 +4762,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(titleText, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
+                            _highlightText(
+                              titleText,
+                              _searchQ,
+                              AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
+                              message: m,
+                            ),
                             const SizedBox(height: 2),
                             Text(itemsText, style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
                           ],
@@ -3692,7 +4792,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       Text(_fmt(m.timestamp, m.rawJson), style: AppText.poppins(size: 10.5, weight: FontWeight.w500, color: AppColors.ink4)),
                       if (m.outgoing) ...[
                         const SizedBox(width: 3),
-                        _tick(m.status),
+                        _tick(m),
                       ],
                     ],
                   ),
@@ -3725,14 +4825,38 @@ class _ConversationScreenState extends State<ConversationScreen> {
         ),
       ),
     );
+    return _wrapWithReactions(m, bubbleContainer);
   }
 
   Widget _templateBubble(MessageDto m) {
-    return Align(
-      alignment: m.outgoing ? Alignment.centerRight : Alignment.centerLeft,
+    final data = (m.rawJson['data'] is Map) ? m.rawJson['data'] as Map : const {};
+    final interactive = (data['interactive'] is Map) ? data['interactive'] as Map : const {};
+    final template = (data['template'] is Map) ? data['template'] as Map : const {};
+
+    // Header text (if custom title is provided)
+    String headerText = '';
+    if (interactive['header'] is Map && interactive['header']['text'] != null) {
+      headerText = interactive['header']['text'].toString().trim();
+    } else if (template['header'] is Map && template['header']['text'] != null) {
+      headerText = template['header']['text'].toString().trim();
+    }
+
+    // Footer text (if any)
+    String footerText = '';
+    if (interactive['footer'] is Map && interactive['footer']['text'] != null) {
+      footerText = interactive['footer']['text'].toString().trim();
+    } else if (template['footer'] is Map && template['footer']['text'] != null) {
+      footerText = template['footer']['text'].toString().trim();
+    }
+
+    final bubbleContainer = GestureDetector(
+      onLongPress: () {
+        setState(() {
+          _reactingMessageId = _reactingMessageId == m.id ? null : m.id;
+        });
+      },
       child: Container(
         constraints: const BoxConstraints(maxWidth: 270),
-        margin: const EdgeInsets.only(bottom: 8),
         decoration: BoxDecoration(
           color: m.outgoing ? AppColors.waBubbleOut : AppColors.waBubbleIn,
           borderRadius: BorderRadius.circular(10),
@@ -3747,21 +4871,31 @@ class _ConversationScreenState extends State<ConversationScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.description_outlined, size: 14, color: AppColors.ink3),
-                      const SizedBox(width: 6),
-                      Flexible(child: Text(m.type, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(999)),
-                        child: Text(m.type.contains('interactive') ? 'Interactive' : 'Marketing', style: AppText.poppins(size: 9.5, weight: FontWeight.w700, color: AppColors.ink3)),
-                      ),
-                    ],
+                  if (headerText.isNotEmpty &&
+                      headerText.toLowerCase() != 'interactive' &&
+                      headerText.toLowerCase() != 'template' &&
+                      headerText != m.text) ...[
+                    _highlightText(
+                      headerText,
+                      _searchQ,
+                      AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink, height: 1.3),
+                      message: m,
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  _highlightText(
+                    m.text.isEmpty ? (headerText.isNotEmpty ? headerText : 'Template message') : m.text,
+                    _searchQ,
+                    AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink, height: 1.35),
+                    message: m,
                   ),
-                  const SizedBox(height: 8),
-                  Text(m.text.isEmpty ? 'Template message' : m.text, style: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink, height: 1.35)),
+                  if (footerText.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      footerText,
+                      style: AppText.poppins(size: 11.5, weight: FontWeight.w400, color: AppColors.ink3),
+                    ),
+                  ],
                   const SizedBox(height: 6),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
@@ -3769,7 +4903,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       Text(_fmt(m.timestamp, m.rawJson), style: AppText.poppins(size: 10.5, weight: FontWeight.w500, color: AppColors.ink4)),
                       if (m.outgoing) ...[
                         const SizedBox(width: 3),
-                        _tick(m.status),
+                        _tick(m),
                       ],
                     ],
                   ),
@@ -3801,9 +4935,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         else
                           const Icon(Icons.reply, size: 14, color: Color(0xFF0077E6)),
                         const SizedBox(width: 8),
-                        Text(
+                        _highlightText(
                           btn.text,
-                          style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: const Color(0xFF0077E6)),
+                          _searchQ,
+                          AppText.poppins(size: 13.5, weight: FontWeight.w700, color: const Color(0xFF0077E6)),
+                          message: m,
                         ),
                       ],
                     ),
@@ -3815,6 +4951,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         ),
       ),
     );
+    return _wrapWithReactions(m, bubbleContainer);
   }
 
   String _fmt(DateTime? dt, [Map<String, dynamic>? rawJson]) {
@@ -4220,3 +5357,75 @@ class _BlinkingRedDotState extends State<_BlinkingRedDot> with SingleTickerProvi
     );
   }
 }
+
+/// Web-identical Ant Design style tooltip card for message delivery failure tags.
+class _WebTooltipCard extends StatelessWidget {
+  final String text;
+  final double arrowXFromRight;
+
+  const _WebTooltipCard({
+    required this.text,
+    this.arrowXFromRight = 14.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0xFF262626),
+            borderRadius: BorderRadius.circular(4),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x4D000000),
+                blurRadius: 8,
+                offset: Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Text(
+            text,
+            style: AppText.poppins(
+              color: Colors.white,
+              size: 12.5,
+              weight: FontWeight.w500,
+            ),
+          ),
+        ),
+        Padding(
+          padding: EdgeInsets.only(right: arrowXFromRight),
+          child: CustomPaint(
+            size: const Size(10, 5),
+            painter: const _TooltipArrowPainter(color: Color(0xFF262626)),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TooltipArrowPainter extends CustomPainter {
+  final Color color;
+  const _TooltipArrowPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width / 2, size.height)
+      ..lineTo(size.width, 0)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+

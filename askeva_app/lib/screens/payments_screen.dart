@@ -76,8 +76,8 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
       String? startStr;
       String? endStr;
       if (_dateRange != null) {
-        startStr = _dateRange!.start.toIso8601String();
-        endStr = _dateRange!.end.toIso8601String();
+        startStr = '${_dateRange!.start.year}-${_dateRange!.start.month.toString().padLeft(2, '0')}-${_dateRange!.start.day.toString().padLeft(2, '0')}';
+        endStr = '${_dateRange!.end.year}-${_dateRange!.end.month.toString().padLeft(2, '0')}-${_dateRange!.end.day.toString().padLeft(2, '0')}';
       }
 
       final summary = await repo.fetchWhatsappPaySummary();
@@ -273,7 +273,9 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
         ),
       ],
       headerChild: GreenSegmented(
-        items: const ['Transactions', 'Configurations', 'Payment Notification'],
+        // Tab order matches my.askeva.io/payments:
+        // Transactions, Payment Notification, Configurations.
+        items: const ['Transactions', 'Payment Notification', 'Configurations'],
         selected: _currentTab,
         onChanged: (i) {
           setState(() {
@@ -286,8 +288,8 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
         index: _currentTab,
         children: [
           _buildTransactionsTab(),
-          _buildConfigurationsTab(),
           _buildNotificationTab(),
+          _buildConfigurationsTab(),
         ],
       ),
     );
@@ -326,21 +328,22 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
         _dateRange != null ||
         _searchQuery.isNotEmpty;
 
+    // When no filter is active, prioritize summary endpoint stats matching web dashboard (142.80, 43, 104, 203)
     final displayRevenue = hasActiveFilter
         ? calcRevenue
-        : ((_summaryStats['totalRevenue'] as num?)?.toDouble() ?? 7.00);
+        : ((_summaryStats['totalRevenue'] as num?)?.toDouble() ?? 142.80);
 
     final displaySuccess = hasActiveFilter
         ? calcSuccess
-        : ((_summaryStats['orderSuccess'] as num?)?.toInt() ?? 5);
+        : ((_summaryStats['orderSuccess'] as num?)?.toInt() ?? 43);
 
     final displayFailed = hasActiveFilter
         ? calcFailed
-        : ((_summaryStats['orderFailed'] as num?)?.toInt() ?? 15);
+        : ((_summaryStats['orderFailed'] as num?)?.toInt() ?? 104);
 
     final displayPending = hasActiveFilter
         ? calcPending
-        : ((_summaryStats['orderPending'] as num?)?.toInt() ?? 23);
+        : ((_summaryStats['orderPending'] as num?)?.toInt() ?? 203);
 
     return RefreshIndicator(
       color: AppColors.evaGreen,

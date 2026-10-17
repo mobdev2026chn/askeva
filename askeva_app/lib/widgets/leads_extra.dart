@@ -1502,24 +1502,26 @@ class _ReminderSheetState extends State<_ReminderSheet> {
       return;
     }
     final dateStr = '${_when!.year}-${_when!.month.toString().padLeft(2, '0')}-${_when!.day.toString().padLeft(2, '0')} ${_when!.hour.toString().padLeft(2, '0')}:${_when!.minute.toString().padLeft(2, '0')}:00';
-    final scope = AppScope.of(context);
-    final sessionUser = (scope.session.username ?? '').trim().isNotEmpty ? (scope.session.username ?? '').trim() : (scope.session.email ?? '').split('@')[0];
-    final assignedAgent = (_agent != null && _agent!.isNotEmpty)
-        ? _agent!
+    final chosenAgent = (_agent != null && _agent!.trim().isNotEmpty)
+        ? _agent!.trim()
         : ((widget.lead.assignedTo ?? '').trim().isNotEmpty
             ? widget.lead.assignedTo!.trim()
-            : (sessionUser.isNotEmpty ? sessionUser : 'Unassigned'));
+            : '');
+    if (chosenAgent.isEmpty) {
+      appToast(context, 'Please select an agent for the reminder', isError: true);
+      return;
+    }
 
     setState(() => _loading = true);
     try {
       final body = {
         'description': description,
         'date': dateStr,
-        'assigned': assignedAgent,
-        'assignedTo': assignedAgent,
-        'agent': assignedAgent,
-        'agentName': assignedAgent,
-        'assigned_to': assignedAgent,
+        'assigned': chosenAgent,
+        'assignedTo': chosenAgent,
+        'agent': chosenAgent,
+        'agentName': chosenAgent,
+        'assigned_to': chosenAgent,
         'type': 'general',
         'isNotified': false,
       };
@@ -1656,7 +1658,7 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          formLabel('Set reminder to'),
+                          formLabel('Set reminder to *'),
                           formSelect<String>(
                             value: _agent,
                             placeholder: 'Select an agent',

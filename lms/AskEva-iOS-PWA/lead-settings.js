@@ -138,10 +138,14 @@
 
   function renderReminders() {
     var DEF = {
-      business: { on: true, recipient: "Agent Contact Number", template: "lead_remainder_copy" },
+      business: { on: true, recipient: "Agent Contact Number", template: "lead_remainder_copy", agent: "dynamic" },
       newlead: { on: true, recipient: "Primary Contact", template: "test_variables" }
     };
     var cfg = (window.AskEvaLeadConfig && window.AskEvaLeadConfig.alerts()) || JSON.parse(JSON.stringify(DEF));
+    var agents = (window.AskEvaPeople && AskEvaPeople.roster) ? AskEvaPeople.roster("leads") : [
+      { email: "testerr@gmail.com", name: "Madhan", phone: "+918129978459" },
+      { email: "eshan@tunepath.com", name: "Eshan Rao", phone: "+91917200440497" }
+    ];
     function tpl(name) { var list = (window.AskEvaTemplates && window.AskEvaTemplates.list()) || []; for (var i = 0; i < list.length; i++) if (list[i].n === name) return list[i]; return null; }
     function preview(name) {
       var t = tpl(name);
@@ -159,7 +163,20 @@
         '<button class="ra-config" data-config aria-expanded="false">Configure templates &amp; follow-ups' +
           '<svg class="ra-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>' +
         '<div class="ra-body" data-body hidden>' +
-          '<div class="ra-recip">Recipient Number : <b>' + esc(c.recipient) + '</b></div>' +
+          (key === "business" ? (
+            '<div class="lx-field" style="margin-bottom:12px;"><label style="display:block;font-size:12px;font-weight:700;color:var(--ink3,#555);margin-bottom:4px;">Select Agent <span class="req" style="color:red">*</span></label>' +
+            '<select class="lx-select ra-agent-sel" style="width:100%;height:38px;padding:6px 10px;border-radius:8px;border:1px solid #ddd;">' +
+              '<option value="dynamic"' + (c.agent === "dynamic" || !c.agent ? " selected" : "") + '>Assigned Agent (Dynamic)</option>' +
+              agents.map(function (a) {
+                var sel = (c.agent === a.email || c.recipientNumber === a.phone) ? " selected" : "";
+                return '<option value="' + esc(a.email) + '" data-phone="' + esc(a.phone || "") + '"' + sel + '>' + esc(a.name) + (a.phone ? ' (' + esc(a.phone) + ')' : '') + '</option>';
+              }).join("") +
+              '<option value="custom"' + (c.agent === "custom" ? " selected" : "") + '>Custom Phone Number...</option>' +
+            '</select></div>' +
+            '<div class="ra-recip">Recipient Number : <input class="lx-input ra-agent-phone" placeholder="e.g. +91 9876543210" value="' + esc(c.recipientNumber || "") + '" style="margin-top:4px;height:34px;padding:4px 8px;font-size:13px;width:100%;"></div>'
+          ) : (
+            '<div class="ra-recip">Recipient Number : <b>' + esc(c.recipient) + '</b></div>'
+          )) +
           '<div class="ra-tplrow"><span class="lbl">Select Template <span class="req">*</span></span>' +
             '<button class="ra-tplname" data-pick>Template Name: <b class="tn">' + esc(c.template || "—") + '</b><span class="rf">' + I.refresh + '</span></button></div>' +
           '<div data-prevhost>' + preview(c.template) + '</div>' +
@@ -186,6 +203,15 @@
         bodyEl.hidden = !open;
         cfgBtn.setAttribute("aria-expanded", open ? "true" : "false");
       });
+      var asel = $(".ra-agent-sel", cardEl);
+      if (asel) {
+        asel.addEventListener("change", function () {
+          var opt = asel.options[asel.selectedIndex];
+          var ph = opt.getAttribute("data-phone") || "";
+          var aphone = $(".ra-agent-phone", cardEl);
+          if (aphone && ph) aphone.value = ph;
+        });
+      }
       $("[data-pick]", cardEl).addEventListener("click", function () {
         if (!window.AskEvaTemplates) return;
         window.AskEvaTemplates.open({
@@ -199,6 +225,16 @@
         });
       });
       $("[data-save]", cardEl).addEventListener("click", function () {
+        if (key === "business") {
+          var aselEl = $(".ra-agent-sel", cardEl);
+          var aphoneEl = $(".ra-agent-phone", cardEl);
+          if (aselEl) c.agent = aselEl.value;
+          if (aphoneEl) c.recipientNumber = aphoneEl.value.trim();
+          if ((!c.agent || c.agent === "custom") && !c.recipientNumber) {
+            toast("Please select an agent or enter agent phone number");
+            return;
+          }
+        }
         if (window.AskEvaLeadConfig) window.AskEvaLeadConfig.saveAlerts();
         toast(label + " saved");
       });

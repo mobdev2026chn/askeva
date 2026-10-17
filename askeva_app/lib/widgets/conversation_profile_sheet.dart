@@ -3,13 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:characters/characters.dart';
 
 import '../api/app_scope.dart';
 import '../api/dto.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'common.dart';
+import 'dashboard_sheets.dart' show appToast;
 
 Future<void> showConversationProfile(BuildContext context, {required String name, required String number, bool sessionClosed = false}) {
   return showGeneralDialog(
@@ -70,6 +70,9 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
   List<Map<String, dynamic>> _events = [];
   bool _loading = true;
   bool _isMuted = false;
+  bool _isLeadConverted = false;
+  bool _leadExists = false;
+  String? _leadStatusName;
 
   // Track expanded state for accordion sections
   final Map<String, bool> _expanded = {
@@ -114,8 +117,51 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
     _noteController.addListener(_onPaymentFormChanged);
     _tagController.addListener(_onPaymentFormChanged);
     
+    _loadMuteStatus();
     _loadAll();
     _startTimer();
+  }
+
+  Future<void> _loadMuteStatus() async {
+    try {
+      final pref = await SharedPreferences.getInstance();
+      final mutedList = pref.getStringList('muted_numbers') ?? [];
+      final clean = number.replaceAll(RegExp(r'\D'), '');
+      final isM = mutedList.any((n) {
+        final c = n.replaceAll(RegExp(r'\D'), '');
+        return c.isNotEmpty && (c == clean || (c.length >= 10 && clean.endsWith(c.substring(c.length - 10))) || (clean.length >= 10 && c.endsWith(clean.substring(clean.length - 10))));
+      });
+      if (mounted) setState(() => _isMuted = isM);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleMute() async {
+    try {
+      final pref = await SharedPreferences.getInstance();
+      final mutedList = pref.getStringList('muted_numbers') ?? [];
+      final clean = number.replaceAll(RegExp(r'\D'), '');
+
+      // Remove any matching versions of this number
+      mutedList.removeWhere((n) {
+        final c = n.replaceAll(RegExp(r'\D'), '');
+        return c.isNotEmpty && (c == clean || (c.length >= 10 && clean.endsWith(c.substring(c.length - 10))) || (clean.length >= 10 && c.endsWith(clean.substring(clean.length - 10))));
+      });
+
+      final newMuted = !_isMuted;
+      if (newMuted) {
+        mutedList.add(number);
+        if (clean.isNotEmpty && clean != number) {
+          mutedList.add(clean);
+        }
+      }
+      await pref.setStringList('muted_numbers', mutedList);
+      if (mounted) {
+        setState(() => _isMuted = newMuted);
+        appToast(context, newMuted ? 'Notifications muted for $name' : 'Notifications unmuted for $name');
+      }
+    } catch (e) {
+      if (mounted) appToast(context, 'Failed to update mute status');
+    }
   }
 
   @override
@@ -310,6 +356,9 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
           'id': idToSend,
           'contact': reqBody,
         });
+        try {
+          await scope.contacts.updateTags(contactId, newTags);
+        } catch (_) {}
       } else {
         await scope.contacts.updateContact(idToSend, {
           'id': idToSend,
@@ -501,10 +550,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       debugPrint('[Profile] Error loading messages: $e');
     }
 
-    // Load local Mute status
-    final pref = await SharedPreferences.getInstance();
-    final mutedList = pref.getStringList('muted_numbers') ?? [];
-    _isMuted = mutedList.contains(number);
+    // Messages loaded for status stats
 
     // 5. Load customer journey (filtered by number — matches React)
     try {
@@ -521,6 +567,57 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       }
     }
 
+    // 6. Query linked lead from lead-configuration to accurately determine conversion status (Customer vs Lead)
+    bool isLeadConverted = false;
+    bool leadExists = false;
+    String? leadStatusName;
+
+    // Check contact details payload first
+    if (details != null) {
+      final isConvertedDirect = details['isConverted'] == true ||
+          details['isCoverted'] == true ||
+          details['contact']?['isConverted'] == true ||
+          details['contact']?['isCoverted'] == true ||
+          details['lead']?['isConverted'] == true ||
+          details['lead']?['isCoverted'] == true;
+      if (isConvertedDirect) {
+        isLeadConverted = true;
+        leadStatusName = 'Customer';
+      }
+    }
+
+    try {
+      final cleanDigits = number.replaceAll(RegExp(r'\D'), '');
+      final last10 = cleanDigits.length >= 10 ? cleanDigits.substring(cleanDigits.length - 10) : cleanDigits;
+      final leadsPage = await scope.leads.fetchLeads(q: last10);
+      for (final lead in leadsPage.leads) {
+        final leadDigits = lead.mobile.replaceAll(RegExp(r'\D'), '');
+        final leadCountry = lead.countryCode.replaceAll(RegExp(r'\D'), '');
+        final leadFull = '$leadCountry$leadDigits';
+        final matches = leadDigits == cleanDigits ||
+            leadFull == cleanDigits ||
+            (cleanDigits.length >= 10 && leadDigits.endsWith(last10)) ||
+            (cleanDigits.length >= 10 && leadFull.endsWith(last10));
+        if (matches) {
+          leadExists = true;
+          final json = lead.rawJson ?? {};
+          final converted = json['isConverted'] == true ||
+              json['isCoverted'] == true ||
+              lead.statusRaw.toLowerCase() == 'converted' ||
+              lead.statusRaw.toLowerCase() == 'customer';
+          if (converted) {
+            isLeadConverted = true;
+            leadStatusName = 'Customer';
+          } else {
+            leadStatusName = lead.statusRaw.isNotEmpty ? lead.statusRaw : 'Active Lead';
+          }
+          break;
+        }
+      }
+    } catch (e) {
+      debugPrint('[Profile] Error loading lead for status: $e');
+    }
+
     if (mounted) {
       setState(() {
         _contactDetails = details;
@@ -529,7 +626,9 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
         _catalogs = catalogs;
         _catalogProducts = catProducts;
         _events = journey;
-        _isMuted = _isMuted;
+        _isLeadConverted = isLeadConverted;
+        _leadExists = leadExists;
+        _leadStatusName = leadStatusName;
         
         // Re-calculate stats from messages
         systemNonInteractiveCount = 0;
@@ -777,6 +876,128 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
     }
   }
 
+  Future<void> _showAddLabelDialog() async {
+    final textCtrl = TextEditingController();
+    final tagsList = _currentTagsList;
+    const suggestedLabels = [
+      'New Lead',
+      'Follow-up',
+      'VIP',
+      'Customer',
+      'Important',
+      'Wholesale',
+      'Retail',
+      'Order Placed',
+      'Payment Pending',
+    ];
+    final unselectedSuggestions = suggestedLabels.where((s) => !tagsList.contains(s)).toList();
+
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            const Icon(Icons.label_outline_rounded, color: AppColors.evaGreen, size: 22),
+            const SizedBox(width: 8),
+            Text('Add Label', style: AppText.poppins(size: 17, weight: FontWeight.w700, color: AppColors.ink)),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: textCtrl,
+                autofocus: true,
+                style: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                decoration: InputDecoration(
+                  labelText: 'Label Name',
+                  hintText: 'Type label name...',
+                  labelStyle: AppText.poppins(size: 13, color: AppColors.ink3),
+                  hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
+                  filled: true,
+                  fillColor: AppColors.surface2,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                ),
+                onSubmitted: (val) async {
+                  final newLabel = val.trim();
+                  Navigator.of(ctx).pop();
+                  if (newLabel.isNotEmpty && !tagsList.contains(newLabel)) {
+                    await _updateTags([...tagsList, newLabel]);
+                  }
+                },
+              ),
+              if (unselectedSuggestions.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text('Suggested Labels:', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: unselectedSuggestions.map((sug) => InkWell(
+                    onTap: () async {
+                      Navigator.of(ctx).pop();
+                      if (!tagsList.contains(sug)) {
+                        await _updateTags([...tagsList, sug]);
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(16),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface2,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: AppColors.line),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.add, size: 12, color: AppColors.evaGreen),
+                          const SizedBox(width: 4),
+                          Text(sug, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink2)),
+                        ],
+                      ),
+                    ),
+                  )).toList(),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actionsPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.evaGreen,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            ),
+            onPressed: () async {
+              final newLabel = textCtrl.text.trim();
+              Navigator.of(ctx).pop();
+              if (newLabel.isNotEmpty && !tagsList.contains(newLabel)) {
+                await _updateTags([...tagsList, newLabel]);
+              }
+            },
+            child: Text('Add Label', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _sendPaymentNotification() async {
     for (final item in _paymentProducts) {
       if (item.nameCtrl.text.trim().isEmpty) {
@@ -1002,15 +1223,11 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                               try {
                                 final launched = await launchUrl(telUrl);
                                 if (!launched && mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('Could not initiate phone call.')),
-                                  );
+                                  appToast(context, 'Could not initiate phone call.');
                                 }
                               } catch (e) {
                                 if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('Error: $e')),
-                                  );
+                                  appToast(context, 'Error: $e');
                                 }
                               }
                             }),
@@ -1018,31 +1235,10 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                           const SizedBox(width: 12),
                           Expanded(
                             child: _pillBtn(
-                              _isMuted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined,
-                              _isMuted ? 'Unmute' : 'Mute',
-                              () async {
-                                final pref = await SharedPreferences.getInstance();
-                                final mutedList = pref.getStringList('muted_numbers') ?? [];
-                                if (_isMuted) {
-                                  mutedList.remove(number);
-                                  await pref.setStringList('muted_numbers', mutedList);
-                                  setState(() => _isMuted = false);
-                                  if (mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text('Notifications unmuted for $name.')),
-                                    );
-                                  }
-                                } else {
-                                  mutedList.add(number);
-                                  await pref.setStringList('muted_numbers', mutedList);
-                                  setState(() => _isMuted = true);
-                                  if (mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text('Notifications muted for $name.')),
-                                    );
-                                  }
-                                }
-                              }
+                              _isMuted ? Icons.notifications_off_rounded : Icons.notifications_none_rounded,
+                              _isMuted ? 'Muted' : 'Mute',
+                              _toggleMute,
+                              isActive: _isMuted,
                             ),
                           ),
                         ],
@@ -1172,45 +1368,95 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                             ],
                           )),
                           _kv('Lead Status', '', trailing: _buildLeadStatusPill()),
-                          _kv('Groups', '', trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (groupsList.isNotEmpty)
-                                ...groupsList.map((g) => Padding(
-                                  padding: const EdgeInsets.only(right: 6.0),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.surface2,
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(color: AppColors.line),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          g,
-                                          style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2),
+                          _kv('Groups', '', trailing: Flexible(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (groupsList.isNotEmpty)
+                                    ...groupsList.map((g) => Padding(
+                                      padding: const EdgeInsets.only(right: 6.0),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.surface2,
+                                          borderRadius: BorderRadius.circular(6),
+                                          border: Border.all(color: AppColors.line),
                                         ),
-                                        const SizedBox(width: 4),
-                                        GestureDetector(
-                                          onTap: () async {
-                                            final newGroups = groupsList.where((x) => x != g).toList();
-                                            await _updateGroups(newGroups);
-                                          },
-                                          child: const Icon(Icons.close_rounded, size: 12, color: AppColors.ink3),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              g,
+                                              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            GestureDetector(
+                                              onTap: () async {
+                                                final newGroups = groupsList.where((x) => x != g).toList();
+                                                await _updateGroups(newGroups);
+                                              },
+                                              child: const Icon(Icons.close_rounded, size: 12, color: AppColors.ink3),
+                                            ),
+                                          ],
                                         ),
-                                      ],
-                                    ),
+                                      ),
+                                    )),
+                                  IconButton(
+                                    icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen, size: 20),
+                                    onPressed: _showAddGroupDialog,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(),
                                   ),
-                                )),
-                              IconButton(
-                                icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen, size: 20),
-                                onPressed: _showAddGroupDialog,
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
+                                ],
                               ),
-                            ],
+                            ),
+                          )),
+                          _kv('Labels', '', trailing: Flexible(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (tagsList.isNotEmpty)
+                                    ...tagsList.map((t) => Padding(
+                                      padding: const EdgeInsets.only(right: 6.0),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFDCFCE7),
+                                          borderRadius: BorderRadius.circular(6),
+                                          border: Border.all(color: const Color(0xFFBBF7D0)),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              t,
+                                              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: const Color(0xFF15803D)),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            GestureDetector(
+                                              onTap: () async {
+                                                final newTags = tagsList.where((x) => x != t).toList();
+                                                await _updateTags(newTags);
+                                              },
+                                              child: const Icon(Icons.close_rounded, size: 12, color: Color(0xFF15803D)),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    )),
+                                  IconButton(
+                                    icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen, size: 20),
+                                    onPressed: _showAddLabelDialog,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(),
+                                  ),
+                                ],
+                              ),
+                            ),
                           )),
                         ],
                       )),
@@ -1340,10 +1586,10 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                       // 6. Customer Journey Section
                       _section(Icons.route_rounded, 'Customer Journey', child: _journey()),
 
-                      // 7. Tags Section
+                      // 7. Labels Section
                       _section(
                         Icons.label_outline_rounded,
-                        'Tags',
+                        'Labels',
                         trailing: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
@@ -1358,7 +1604,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                             if (tagsList.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 8.0),
-                                child: Text('No tags added yet.', style: AppText.poppins(size: 13, color: AppColors.ink4)),
+                                child: Text('No labels added yet.', style: AppText.poppins(size: 13, color: AppColors.ink4)),
                               ),
                             if (tagsList.isNotEmpty)
                               Wrap(
@@ -1395,7 +1641,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                     controller: _tagController,
                                     style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
                                     decoration: InputDecoration(
-                                      hintText: 'Add a tag...',
+                                      hintText: 'Add a label...',
                                       hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
                                       isDense: true,
                                       filled: true,
@@ -1406,6 +1652,14 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                       ),
                                       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                                     ),
+                                    onSubmitted: (val) async {
+                                      final tag = val.trim();
+                                      if (tag.isNotEmpty) {
+                                        final newTags = [...tagsList, tag];
+                                        _tagController.clear();
+                                        await _updateTags(newTags);
+                                      }
+                                    },
                                   ),
                                 ),
                                 const SizedBox(width: 10),
@@ -1625,79 +1879,103 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
 );
 }
 
-  Widget _pillBtn(IconData icon, String label, VoidCallback onTap) => InkWell(
+  Widget _pillBtn(IconData icon, String label, VoidCallback onTap, {bool isActive = false}) => InkWell(
         onTap: onTap,
+        borderRadius: BorderRadius.circular(13),
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 13),
-          decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.line)),
+          decoration: BoxDecoration(
+            color: isActive ? AppColors.evaGreen.withValues(alpha: 0.12) : AppColors.surface2,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: isActive ? AppColors.evaGreen : AppColors.line),
+          ),
           child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, size: 17, color: AppColors.ink2),
+            Icon(icon, size: 17, color: isActive ? AppColors.evaGreen : AppColors.ink2),
             const SizedBox(width: 8),
-            Text(label, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
+            Text(label, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: isActive ? AppColors.evaGreen : AppColors.ink)),
           ]),
         ),
       );
 
   Widget _buildLeadStatusPill() {
-    final isConverted =
+    final isConverted = _isLeadConverted ||
         _contactDetails?['isConverted'] == true ||
         _contactDetails?['isCoverted'] == true ||
         _contactDetails?['contact']?['isConverted'] == true ||
-        _contactDetails?['contact']?['isCoverted'] == true;
+        _contactDetails?['contact']?['isCoverted'] == true ||
+        _contactDetails?['lead']?['isConverted'] == true ||
+        _contactDetails?['lead']?['isCoverted'] == true;
 
-    final raw = (
+    final leadStatusRaw = (
+      _leadStatusName ??
       _contactDetails?['contact']?['leadStatus'] ??
-      _contactDetails?['contact']?['status'] ??
       _contactDetails?['leadStatus'] ??
-      _contactDetails?['status'] ??
-      (isConverted ? 'customer' : 'active')
+      ''
     ).toString().trim();
 
-    final lower = raw.toLowerCase();
+    final lower = leadStatusRaw.toLowerCase();
 
-    String label = isConverted ? 'Customer' : 'Active Lead';
-    Color bg = const Color(0xFFE8F5E9);
-    Color fg = AppColors.evaGreenDeep;
-
+    // 1. If converted, display Customer matching webapp (green badge + checkmark icon)
     if (isConverted || lower == 'customer' || lower == 'converted') {
-      label = 'Customer';
-      bg = const Color(0xFFE8F5E9);
-      fg = AppColors.evaGreenDeep;
-    } else if (lower == 'addlead' || lower == 'add_lead' || lower == 'add to leads') {
-      label = 'Add to Leads';
-      bg = const Color(0xFFE3F2FD);
-      fg = const Color(0xFF1976D2);
-    } else if (lower.contains('active') || lower.contains('prospect') || lower.contains('lead') || lower == 'new' || lower == 'new lead') {
-      label = 'Active Lead';
-      bg = const Color(0xFFE8F5E9);
-      fg = AppColors.evaGreenDeep;
-    } else if (lower == 'hot') {
-      label = 'Hot';
-      bg = AppColors.hotBg;
-      fg = AppColors.hotFg;
-    } else if (lower == 'warm') {
-      label = 'Warm';
-      bg = AppColors.warmBg;
-      fg = AppColors.warmFg;
-    } else if (lower == 'cold') {
-      label = 'Cold';
-      bg = AppColors.coldBg;
-      fg = AppColors.coldFg;
-    } else if (raw.isNotEmpty) {
-      label = raw[0].toUpperCase() + raw.substring(1);
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1EA443),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.check_circle_outline, size: 14, color: Colors.white),
+            const SizedBox(width: 4),
+            Text(
+              'Customer',
+              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: Colors.white),
+            ),
+          ],
+        ),
+      );
     }
 
+    // 2. If existing lead
+    if (_leadExists || leadStatusRaw.isNotEmpty) {
+      final label = leadStatusRaw.isNotEmpty ? leadStatusRaw : 'Active Lead';
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1EA443),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.check_circle_outline, size: 14, color: Colors.white),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: Colors.white),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // 3. If not in leads, allow adding to leads
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE3F2FD),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0xFF90CAF9)),
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(width: 6, height: 6, decoration: BoxDecoration(color: fg, shape: BoxShape.circle)),
-          const SizedBox(width: 5),
+          const Icon(Icons.person_add_alt_1_outlined, size: 13, color: Color(0xFF1976D2)),
+          const SizedBox(width: 4),
           Text(
-            label,
-            style: AppText.poppins(size: 11, weight: FontWeight.w700, color: fg),
+            'Add to Leads',
+            style: AppText.poppins(size: 11, weight: FontWeight.w700, color: const Color(0xFF1976D2)),
           ),
         ],
       ),

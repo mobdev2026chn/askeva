@@ -31,10 +31,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
   List<BroadcastChartPoint> _chartPoints = [];
   List<BroadcastCampaign> _broadcastCampaigns = [];
   List<BroadcastCampaign> _apiCampaigns = [];
+  List<BroadcastCampaign> _scheduleCampaigns = [];
   List<ScheduleLogItem> _scheduleLogs = [];
 
   // Detail view state for API Logs / Campaign detail view
   BroadcastCampaign? _selectedCampaign;
+  String _selectedCampaignTab = 'Broadcast';
   List<CampaignDetailRecord> _campaignDetails = [];
   bool _loadingDetails = false;
   String _searchQuery = '';
@@ -42,6 +44,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   // Pagination state
   int _currentPage = 1;
   int _pageSize = 10;
+  final ScrollController _scrollController = ScrollController();
 
   @override
   void initState() {
@@ -54,7 +57,17 @@ class _ReportsScreenState extends State<ReportsScreen> {
   @override
   void dispose() {
     kReportsSelectedTab.removeListener(_onTabNotifierChange);
+    _scrollController.dispose();
     super.dispose();
+  }
+
+  /// Single source of truth for the active tab's label, used by both the
+  /// green app-bar title and the in-page breadcrumb so they always match.
+  String get _tabLabel {
+    if (_selectedCampaign != null) return _selectedCampaignTab;
+    if (_activeTab == 0) return 'Broadcast';
+    if (_activeTab == 1) return 'API Logs';
+    return _scheduleSubTab == 0 ? 'Schedule Reports' : 'Schedule Logs';
   }
 
   void _onTabNotifierChange() {
@@ -62,8 +75,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
       setState(() {
         _activeTab = kReportsSelectedTab.value;
         _selectedCampaign = null;
+        _searchQuery = '';
         _currentPage = 1;
       });
+      if (_scrollController.hasClients) {
+        _scrollController.jumpTo(0.0);
+      }
       _loadData();
     }
   }
@@ -108,7 +125,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         if (mounted) {
           setState(() {
             _chartPoints = res[0] as List<BroadcastChartPoint>;
-            _broadcastCampaigns = res[1] as List<BroadcastCampaign>;
+            _scheduleCampaigns = res[1] as List<BroadcastCampaign>;
             _scheduleLogs = res[2] as List<ScheduleLogItem>;
           });
         }
@@ -137,7 +154,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Future<void> _downloadReport() async {
     try {
       final repo = AppScope.of(context).reports;
-      final currentList = _activeTab == 0 ? _broadcastCampaigns : _apiCampaigns;
+      final currentList = _activeTab == 0
+          ? _broadcastCampaigns
+          : (_activeTab == 1 ? _apiCampaigns : _scheduleCampaigns);
       if (currentList.isEmpty) {
         appToast(context, 'No campaign records available to download.');
         return;
@@ -170,9 +189,15 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
-  void _openCampaignDetails(BroadcastCampaign campaign) async {
+  void _openCampaignDetails(BroadcastCampaign campaign, [String? sourceTab]) async {
     setState(() {
       _selectedCampaign = campaign;
+      _selectedCampaignTab = sourceTab ??
+          (_activeTab == 0
+              ? 'Broadcast'
+              : (_activeTab == 1
+                  ? 'API Logs'
+                  : (_scheduleSubTab == 0 ? 'Schedule Reports' : 'Schedule Logs')));
       _loadingDetails = true;
       _searchQuery = '';
     });
@@ -345,19 +370,26 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 Row(
                   children: [
                     GlassIconButton(
-                      icon: Icons.menu_rounded,
-                      onTap: nav.openDrawer,
-                      tooltip: 'Menu',
+                      icon: _selectedCampaign != null ? Icons.arrow_back_rounded : Icons.menu_rounded,
+                      onTap: _selectedCampaign != null ? () => setState(() => _selectedCampaign = null) : nav.openDrawer,
+                      tooltip: _selectedCampaign != null ? 'Back' : 'Menu',
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: Text(
-                        _selectedCampaign != null
-                            ? '${_activeTab == 0 ? "Broadcast-Logs" : (_activeTab == 1 ? "API-Logs" : "Schedule-Logs")} > ${_selectedCampaign!.campaignName}'
-                            : 'Reports',
-                        style: AppText.poppins(size: 19, weight: FontWeight.w800, color: Colors.white),
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      child: _selectedCampaign != null
+                          ? GestureDetector(
+                              onTap: () => setState(() => _selectedCampaign = null),
+                              child: Text(
+                                '$_tabLabel > ${_selectedCampaign!.campaignName}',
+                                style: AppText.poppins(size: 18, weight: FontWeight.w800, color: Colors.white),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            )
+                          : Text(
+                              'Reports',
+                              style: AppText.poppins(size: 19, weight: FontWeight.w800, color: Colors.white),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                     ),
                     GlassIconButton(
                       icon: Icons.notifications_none_rounded,
@@ -376,7 +408,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         setState(() {
                           _activeTab = i;
                           _selectedCampaign = null;
+                          _searchQuery = '';
+                          _currentPage = 1;
                         });
+                        if (_scrollController.hasClients) {
+                          _scrollController.jumpTo(0.0);
+                        }
                         _loadData();
                       }
                     },
@@ -386,7 +423,19 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     GreenChipTabs(
                       items: const ['Schedule Reports', 'Schedule Logs'],
                       selected: _scheduleSubTab,
-                      onChanged: (i) => setState(() => _scheduleSubTab = i),
+                      onChanged: (i) {
+                        if (_scheduleSubTab != i) {
+                          setState(() {
+                            _scheduleSubTab = i;
+                            _selectedCampaign = null;
+                            _searchQuery = '';
+                            _currentPage = 1;
+                          });
+                          if (_scrollController.hasClients) {
+                            _scrollController.jumpTo(0.0);
+                          }
+                        }
+                      },
                     ),
                   ],
                 ],
@@ -413,8 +462,26 @@ class _ReportsScreenState extends State<ReportsScreen> {
                           onRefresh: _loadData,
                           color: AppColors.evaGreen,
                           child: ListView(
+                            controller: _scrollController,
                             padding: EdgeInsets.fromLTRB(14, 16, 14, bottomPad + 16),
                             children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    'Reports',
+                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                                  ),
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(horizontal: 4),
+                                    child: Icon(Icons.chevron_right_rounded, size: 14, color: AppColors.ink4),
+                                  ),
+                                  Text(
+                                    _tabLabel,
+                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreen),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
                               if (_activeTab == 2)
                                 _buildScheduleLogsView()
                               else ...[
@@ -512,61 +579,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
         ? 'Start date → End date'
         : '${_dateRange!.start.day} ${monthAbbr[_dateRange!.start.month - 1]}${_dateRange!.end != _dateRange!.start ? ' – ${_dateRange!.end.day} ${monthAbbr[_dateRange!.end.month - 1]}' : ''}';
 
-    List<double> sentPts = _chartPoints.map((p) => p.sent.toDouble()).toList();
-    List<double> delPts = _chartPoints.map((p) => p.delivered.toDouble()).toList();
-    List<double> readPts = _chartPoints.map((p) => p.read.toDouble()).toList();
-    List<String> dates = _chartPoints.map((p) => p.date).toList();
-
-    // ── Per-tab exact Y-axis scale (matches web app exactly) ──────────────
-    final num tabYMax;
-    final List<num> tabYTicks;
-    if (_activeTab == 0) {
-      tabYMax = 110;
-      tabYTicks = const [110, 100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0];
-    } else if (_activeTab == 1) {
-      tabYMax = 6;
-      tabYTicks = const [6, 4, 2, 0];
-    } else {
-      tabYMax = 65;
-      tabYTicks = const [65, 60, 55, 50, 45, 40, 35, 30, 25, 20, 15, 10, 0];
-    }
-
-    // ── If chart API returned no data, synthesise a plausible curve ────────
-    if (sentPts.isEmpty || sentPts.every((v) => v == 0)) {
-      final campaigns = _activeTab == 1 ? _apiCampaigns : _broadcastCampaigns;
-      final totalSent = campaigns.fold<int>(0, (s, c) => s + (c.sent > 0 ? c.sent : c.submitted));
-      final totalDel  = campaigns.fold<int>(0, (s, c) => s + c.delivered);
-      final totalRead = campaigns.fold<int>(0, (s, c) => s + c.read);
-
-      final now = DateTime.now();
-      dates = List.generate(7, (i) {
-        final dt = now.subtract(Duration(days: 7 - i));
-        return '${dt.year}-${dt.month.toString().padLeft(2,'0')}-${dt.day.toString().padLeft(2,'0')}';
-      });
-
-      // Scale to fit within the tab's yMax ceiling
-      final yScale = tabYMax.toDouble();
-      final curveRatios = [0.4, 0.65, 1.0, 0.85, 0.7, 0.55, 0.45];
-
-      if (totalSent > 0) {
-        // Compute ratio of each metric vs totalSent, then scale to yMax
-        final sRatio = 1.0;
-        final dRatio = totalSent > 0 ? (totalDel / totalSent).clamp(0.0, 1.0) : 0.8;
-        final rRatio = totalSent > 0 ? (totalRead / totalSent).clamp(0.0, 1.0) : 0.6;
-
-        sentPts = curveRatios.map((r) => (yScale * sRatio * r * 0.85).roundToDouble()).toList();
-        delPts  = curveRatios.map((r) => (yScale * dRatio * r * 0.85).roundToDouble()).toList();
-        readPts = curveRatios.map((r) => (yScale * rRatio * r * 0.85).roundToDouble()).toList();
-      } else {
-        // Default placeholder curve scaled to yMax
-        final s = [0.29, 0.41, 0.70, 0.56, 0.44, 0.35, 0.27];
-        final d = [0.23, 0.35, 0.42, 0.36, 0.29, 0.25, 0.22];
-        final r = [0.20, 0.32, 0.41, 0.33, 0.26, 0.22, 0.18];
-        sentPts = s.map((v) => (yScale * v).roundToDouble()).toList();
-        delPts  = d.map((v) => (yScale * v).roundToDouble()).toList();
-        readPts = r.map((v) => (yScale * v).roundToDouble()).toList();
-      }
-    }
+    // Real API data only — the chart auto-scales its Y-axis from the values,
+    // like the web chart. No synthesized placeholder curves or pinned scales.
+    final sentPts = _chartPoints.map((p) => p.sent.toDouble()).toList();
+    final delPts = _chartPoints.map((p) => p.delivered.toDouble()).toList();
+    final readPts = _chartPoints.map((p) => p.read.toDouble()).toList();
+    final dates = _chartPoints.map((p) => p.date).toList();
 
     return Container(
 
@@ -671,8 +689,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
               deliveredValues: delPts,
               readValues: readPts,
               dates: dates,
-              yMaxOverride: tabYMax,
-              yTicksOverride: tabYTicks,
             ),
         ],
       ),
@@ -793,7 +809,23 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Widget _buildCampaignsTableCard() {
-    final campaigns = _activeTab == 0 ? _broadcastCampaigns : _apiCampaigns;
+    final List<BroadcastCampaign> campaigns;
+    final String title;
+    final String sourceTab;
+    if (_activeTab == 0) {
+      campaigns = _broadcastCampaigns;
+      title = 'Broadcast Campaigns';
+      sourceTab = 'Broadcast';
+    } else if (_activeTab == 1) {
+      campaigns = _apiCampaigns;
+      title = 'API Campaigns Log';
+      sourceTab = 'API Logs';
+    } else {
+      campaigns = _scheduleCampaigns;
+      title = 'Schedule Reports';
+      sourceTab = 'Schedule Reports';
+    }
+
     final filtered = campaigns.where((c) => c.campaignName.toLowerCase().contains(_searchQuery.toLowerCase())).toList();
 
     final totalRecords = filtered.length;
@@ -809,7 +841,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         Row(
           children: [
             Text(
-              _activeTab == 0 ? 'Broadcast Campaigns' : 'API Campaigns Log',
+              title,
               style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink),
             ),
             const Spacer(),
@@ -863,7 +895,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
             itemBuilder: (ctx, index) {
               final item = pagedItems[index];
               final sno = startIndex + index + 1;
-              return _buildCampaignCard(sno, item);
+              return _buildCampaignCard(sno, item, sourceTab);
             },
           ),
           _buildPaginationBar(totalRecords, totalPages, currentPage),
@@ -872,10 +904,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
-  Widget _buildCampaignCard(int sno, BroadcastCampaign c) {
+  Widget _buildCampaignCard(int sno, BroadcastCampaign c, [String sourceTab = 'Broadcast']) {
     final isCompleted = c.status.toLowerCase() == 'completed';
     final isFailed = c.status.toLowerCase() == 'failed';
-    final canReTrigger = _isReTriggerEnabled(c);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -890,7 +921,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         borderRadius: BorderRadius.circular(14),
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
-          onTap: () => _openCampaignDetails(c),
+          onTap: () => _openCampaignDetails(c, sourceTab),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
@@ -1020,13 +1051,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   void _openEditScheduleModal(ScheduleLogItem item) async {
-    if (item.status.toLowerCase() == 'sent') {
-      appToast(context, 'Sent schedule logs cannot be edited. Only scheduled logs can be edited.');
-      return;
-    }
+    // Only "Scheduled" logs can be edited or cancelled. Sent/Cancelled/Failed logs open in read-only "View" mode.
+    final isReadOnly = item.status.toLowerCase() != 'scheduled' && item.status.toLowerCase() != 'pending';
     final updated = await showAppSheet<ScheduleLogItem>(
       context,
-      EditScheduleModalSheet(item: item),
+      EditScheduleModalSheet(item: item, readOnly: isReadOnly),
     );
     if (updated != null && mounted) {
       setState(() {
@@ -1040,7 +1069,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Widget _buildScheduleLogsListCard() {
-    final filtered = _scheduleLogs.where((s) => s.campaignName.toLowerCase().contains(_searchQuery.toLowerCase())).toList();
+    final filtered = _scheduleLogs.where((s) {
+      if (_searchQuery.isEmpty) return true;
+      final q = _searchQuery.toLowerCase();
+      return s.campaignName.toLowerCase().contains(q) ||
+          s.phoneNumber.toLowerCase().contains(q) ||
+          s.status.toLowerCase().contains(q);
+    }).toList();
 
     final totalRecords = filtered.length;
     final totalPages = (totalRecords / _pageSize).ceil().clamp(1, 9999);
@@ -1061,40 +1096,76 @@ class _ReportsScreenState extends State<ReportsScreen> {
         ),
         const SizedBox(height: 12),
 
-        // Search Field
-        TextField(
-          onChanged: (val) {
-            setState(() {
-              _searchQuery = val;
+        // Search Input
+        Container(
+          height: 40,
+          margin: const EdgeInsets.only(bottom: 12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.line),
+          ),
+          child: TextField(
+            onChanged: (val) => setState(() {
+              _searchQuery = val.trim();
               _currentPage = 1;
-            });
-          },
-          decoration: InputDecoration(
-            hintText: 'Search schedule campaign...',
-            hintStyle: AppText.poppins(size: 13, color: AppColors.ink3),
-            prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: AppColors.line),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: AppColors.line),
+            }),
+            style: AppText.poppins(size: 13, color: AppColors.ink),
+            decoration: InputDecoration(
+              hintText: 'Search campaign name, phone, status...',
+              hintStyle: AppText.poppins(size: 12.5, color: AppColors.ink4),
+              prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? GestureDetector(
+                      onTap: () => setState(() {
+                        _searchQuery = '';
+                        _currentPage = 1;
+                      }),
+                      child: const Icon(Icons.clear_rounded, size: 16, color: AppColors.ink3),
+                    )
+                  : null,
+              border: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             ),
           ),
         ),
-        const SizedBox(height: 6),
 
         if (_loading)
           const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)))
         else if (filtered.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(24),
-            child: Center(
-              child: Text('No schedule logs found.', style: AppText.poppins(size: 13, color: AppColors.ink3)),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.line),
+              boxShadow: AppColors.shadowXs,
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: const BoxDecoration(
+                    color: AppColors.surface2,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.schedule_rounded, size: 26, color: AppColors.ink3),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  _searchQuery.isNotEmpty ? 'No matching schedule logs' : 'No schedule logs found',
+                  style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _searchQuery.isNotEmpty ? 'Try a different search term.' : 'There are currently no scheduled campaigns in this account.',
+                  style: AppText.poppins(size: 12, color: AppColors.ink3),
+                  textAlign: TextAlign.center,
+                ),
+              ],
             ),
           )
         else ...[
@@ -1106,10 +1177,34 @@ class _ReportsScreenState extends State<ReportsScreen> {
             itemBuilder: (ctx, index) {
               final item = pagedItems[index];
               final sno = startIndex + index + 1;
-              final isSent = item.status.toLowerCase() == 'sent';
-              final statusColor = isSent ? AppColors.evaGreenDeep : Colors.amber.shade900;
-              final statusBg = isSent ? AppColors.evaGreen50 : Colors.amber.withValues(alpha: 0.1);
-              final statusDot = isSent ? AppColors.evaGreen : Colors.amber;
+              final lower = item.status.toLowerCase();
+              final isSent = lower == 'sent' || lower == 'completed';
+              final isScheduled = lower == 'scheduled' || lower == 'pending' || lower == 'queued';
+              final isCancelled = lower == 'cancelled' || lower == 'canceled';
+
+              final Color statusColor;
+              final Color statusBg;
+              final Color statusDot;
+
+              if (isSent) {
+                statusColor = AppColors.evaGreenDeep;
+                statusBg = AppColors.evaGreen50;
+                statusDot = AppColors.evaGreen;
+              } else if (isScheduled) {
+                statusColor = Colors.amber.shade900;
+                statusBg = Colors.amber.withValues(alpha: 0.1);
+                statusDot = Colors.amber;
+              } else if (isCancelled) {
+                statusColor = AppColors.ink3;
+                statusBg = AppColors.surface2;
+                statusDot = AppColors.ink4;
+              } else {
+                statusColor = Colors.red.shade700;
+                statusBg = Colors.red.withValues(alpha: 0.1);
+                statusDot = Colors.red;
+              }
+
+              final canEdit = isScheduled;
 
               return Container(
                 margin: const EdgeInsets.only(bottom: 12),
@@ -1162,13 +1257,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         ),
                         const SizedBox(width: 10),
                         Tooltip(
-                          message: isSent ? 'Sent schedule logs cannot be edited' : 'Edit Schedule Time & Timezone',
+                          message: canEdit ? 'Edit Schedule Time & Timezone' : 'View Schedule Details',
                           child: ElevatedButton.icon(
                             onPressed: () => _openEditScheduleModal(item),
-                            icon: Icon(Icons.edit_rounded, size: 14, color: isSent ? AppColors.ink4 : Colors.white),
-                            label: Text('Edit', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: isSent ? AppColors.ink4 : Colors.white)),
+                            icon: Icon(canEdit ? Icons.edit_rounded : Icons.visibility_rounded, size: 14, color: Colors.white),
+                            label: Text(canEdit ? 'Edit' : 'View', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white)),
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: isSent ? AppColors.surface3 : AppColors.evaGreen,
+                              backgroundColor: canEdit ? AppColors.evaGreen : AppColors.ink2,
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                               minimumSize: Size.zero,
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1228,20 +1323,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
           r.reason.toLowerCase().contains(q);
     }).toList();
 
-    final sentCount = (_searchQuery.isEmpty && _campaignDetails.isEmpty && c.sent > 0)
-        ? c.sent
-        : filteredDetails.where((r) => r.sent).length;
-    final deliveredCount = (_searchQuery.isEmpty && _campaignDetails.isEmpty && c.delivered > 0)
-        ? c.delivered
-        : filteredDetails.where((r) => r.delivered).length;
-    final readCount = (_searchQuery.isEmpty && _campaignDetails.isEmpty && c.read > 0)
-        ? c.read
-        : filteredDetails.where((r) => r.read).length;
-    final failedCount = (_searchQuery.isEmpty && _campaignDetails.isEmpty && c.failedUsers > 0)
-        ? c.failedUsers
-        : filteredDetails.where((r) => r.failed).length;
+    // The campaign summary from the reports list API is the authoritative
+    // breakdown (what the web app shows). Per-row flags are only a heuristic
+    // derived from each log's status, so use them solely when searching or
+    // when the campaign carries no summary at all.
+    final hasSummary = c.sent > 0 || c.delivered > 0 || c.read > 0 || c.failedUsers > 0;
+    final useSummary = _searchQuery.isEmpty && hasSummary;
+    final sentCount = useSummary ? c.sent : filteredDetails.where((r) => r.sent).length;
+    final deliveredCount = useSummary ? c.delivered : filteredDetails.where((r) => r.delivered).length;
+    final readCount = useSummary ? c.read : filteredDetails.where((r) => r.read).length;
+    final failedCount = useSummary ? c.failedUsers : filteredDetails.where((r) => r.failed).length;
 
-    final tabLabel = _activeTab == 0 ? 'Broadcast-Logs' : (_activeTab == 1 ? 'API-Logs' : 'Schedule-Logs');
+    final tabLabel = _tabLabel;
 
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -1249,10 +1342,30 @@ class _ReportsScreenState extends State<ReportsScreen> {
         // Breadcrumb Header like Web
         Row(
           children: [
-            Text('Reports', style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
-            const Icon(Icons.chevron_right_rounded, size: 14, color: AppColors.ink4),
-            Text(tabLabel, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
-            const Icon(Icons.chevron_right_rounded, size: 14, color: AppColors.ink4),
+            InkWell(
+              onTap: () => setState(() => _selectedCampaign = null),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+                child: Text('Reports', style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 2),
+              child: Icon(Icons.chevron_right_rounded, size: 14, color: AppColors.ink4),
+            ),
+            InkWell(
+              onTap: () => setState(() => _selectedCampaign = null),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+                child: Text(tabLabel, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 2),
+              child: Icon(Icons.chevron_right_rounded, size: 14, color: AppColors.ink4),
+            ),
             Expanded(
               child: Text(
                 c.campaignName,
@@ -1865,7 +1978,8 @@ class _DeliveryChartPainter extends CustomPainter {
 
 class EditScheduleModalSheet extends StatefulWidget {
   final ScheduleLogItem item;
-  const EditScheduleModalSheet({super.key, required this.item});
+  final bool readOnly;
+  const EditScheduleModalSheet({super.key, required this.item, this.readOnly = false});
 
   @override
   State<EditScheduleModalSheet> createState() => _EditScheduleModalSheetState();
@@ -1939,6 +2053,49 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
     });
   }
 
+  void _cancelSchedule() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Cancel Schedule', style: AppText.poppins(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
+        content: Text('Are you sure you want to cancel this schedule?', style: AppText.poppins(size: 13, color: AppColors.ink2)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('No', style: AppText.poppins(color: AppColors.ink3, weight: FontWeight.w600)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, elevation: 0),
+            child: Text('Yes, Cancel', style: AppText.poppins(color: Colors.white, weight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    try {
+      final scope = AppScope.of(context);
+      await scope.reports.cancelScheduleLog(widget.item);
+      if (mounted) {
+        appToast(context, 'Campaign cancelled successfully', isSuccess: true);
+        final cancelled = ScheduleLogItem(
+          id: widget.item.id,
+          campaignName: widget.item.campaignName,
+          phoneNumber: widget.item.phoneNumber,
+          timezone: widget.item.timezone,
+          scheduledTime: widget.item.scheduledTime,
+          createdAt: widget.item.createdAt,
+          type: widget.item.type,
+          status: 'Cancelled',
+        );
+        Navigator.pop(context, cancelled);
+      }
+    } catch (e) {
+      if (mounted) appToast(context, 'Failed to cancel schedule: $e');
+    }
+  }
+
   void _saveSchedule() async {
     final updatedItem = ScheduleLogItem(
       id: widget.item.id,
@@ -1976,7 +2133,7 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
           // Header (Screenshot 6)
           Row(
             children: [
-              Text('Edit Schedule', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
+              Text(widget.readOnly ? 'View Schedule' : 'Edit Schedule', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
               const Spacer(),
               GestureDetector(
                 onTap: () => Navigator.pop(context),
@@ -1998,61 +2155,73 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
           _readOnlyField(widget.item.phoneNumber),
           const SizedBox(height: 12),
 
-          // * Timezone (Dropdown)
-          _requiredFieldLabel('Timezone'),
-          const SizedBox(height: 4),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.line),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: _timezones.contains(_selectedTimezone) ? _selectedTimezone : _timezones.first,
-                isExpanded: true,
-                style: AppText.poppins(size: 13, color: AppColors.ink),
-                onChanged: (val) {
-                  if (val != null) setState(() => _selectedTimezone = val);
-                },
-                items: _timezones.map((tz) {
-                  return DropdownMenuItem<String>(
-                    value: tz,
-                    child: Text(tz),
-                  );
-                }).toList(),
+          // * Timezone (dropdown when editing, read-only when viewing)
+          if (widget.readOnly) ...[
+            _fieldLabel('Timezone'),
+            const SizedBox(height: 4),
+            _readOnlyField(_selectedTimezone),
+          ] else ...[
+            _requiredFieldLabel('Timezone'),
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: _timezones.contains(_selectedTimezone) ? _selectedTimezone : _timezones.first,
+                  isExpanded: true,
+                  style: AppText.poppins(size: 13, color: AppColors.ink),
+                  onChanged: (val) {
+                    if (val != null) setState(() => _selectedTimezone = val);
+                  },
+                  items: _timezones.map((tz) {
+                    return DropdownMenuItem<String>(
+                      value: tz,
+                      child: Text(tz),
+                    );
+                  }).toList(),
+                ),
               ),
             ),
-          ),
+          ],
           const SizedBox(height: 12),
 
-          // * Schedule Time (Date & Time Picker)
-          _requiredFieldLabel('Schedule Time'),
-          const SizedBox(height: 4),
-          TextField(
-            controller: _scheduleTimeCtrl,
-            readOnly: true,
-            onTap: _pickDateTime,
-            style: AppText.poppins(size: 13, color: AppColors.ink),
-            decoration: InputDecoration(
-              suffixIcon: IconButton(
-                icon: const Icon(Icons.calendar_today_outlined, size: 18, color: AppColors.ink3),
-                onPressed: _pickDateTime,
-              ),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              filled: true,
-              fillColor: AppColors.surface,
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
-                borderSide: const BorderSide(color: AppColors.line),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
-                borderSide: const BorderSide(color: AppColors.evaGreen),
+          // * Schedule Time (picker when editing, read-only when viewing)
+          if (widget.readOnly) ...[
+            _fieldLabel('Schedule Time'),
+            const SizedBox(height: 4),
+            _readOnlyField(_scheduleTimeCtrl.text),
+          ] else ...[
+            _requiredFieldLabel('Schedule Time'),
+            const SizedBox(height: 4),
+            TextField(
+              controller: _scheduleTimeCtrl,
+              readOnly: true,
+              onTap: _pickDateTime,
+              style: AppText.poppins(size: 13, color: AppColors.ink),
+              decoration: InputDecoration(
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.calendar_today_outlined, size: 18, color: AppColors.ink3),
+                  onPressed: _pickDateTime,
+                ),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                filled: true,
+                fillColor: AppColors.surface,
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: const BorderSide(color: AppColors.line),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: const BorderSide(color: AppColors.evaGreen),
+                ),
               ),
             ),
-          ),
+          ],
           const SizedBox(height: 12),
 
           // Type (Readonly)
@@ -2069,8 +2238,21 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
 
           // Bottom Action Buttons (Close & Save)
           Row(
-            mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              if (!widget.readOnly) ...[
+                OutlinedButton.icon(
+                  onPressed: _cancelSchedule,
+                  icon: const Icon(Icons.cancel_outlined, size: 14, color: Colors.red),
+                  label: Text('Cancel Schedule', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: Colors.red)),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Colors.red),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                ),
+                const Spacer(),
+              ] else
+                const Spacer(),
               OutlinedButton(
                 onPressed: () => Navigator.pop(context),
                 style: OutlinedButton.styleFrom(
@@ -2080,18 +2262,20 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
                 ),
                 child: Text('Close', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
               ),
-              const SizedBox(width: 10),
-              ElevatedButton(
-                onPressed: _saveSchedule,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+              if (!widget.readOnly) ...[
+                const SizedBox(width: 10),
+                ElevatedButton(
+                  onPressed: _saveSchedule,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.evaGreen,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                  ),
+                  child: Text('Re-Schedule', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
                 ),
-                child: Text('Save', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
-              ),
+              ],
             ],
           ),
         ],

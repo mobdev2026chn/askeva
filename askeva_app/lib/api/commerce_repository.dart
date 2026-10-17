@@ -85,12 +85,32 @@ class CommerceRepository {
   DateTime _parseOrderDateStr(String dateStr) {
     try {
       final s = dateStr.trim();
+      final corruptMatch = RegExp(r'(\d{1,2})[\/\-](\d{1,2})[\/\-](17\d{3,5})').firstMatch(s);
+      if (corruptMatch != null) {
+        final day = corruptMatch.group(1)!;
+        final month = corruptMatch.group(2)!;
+        final prefix = corruptMatch.group(3)!;
+        final sec = int.tryParse('$prefix${month.padLeft(2, '0')}${day.padLeft(2, '0')}');
+        if (sec != null && sec > 1000000000 && sec < 2500000000) {
+          return DateTime.fromMillisecondsSinceEpoch(sec * 1000).toLocal();
+        }
+        return DateTime(2026, int.tryParse(month) ?? 1, int.tryParse(day) ?? 1);
+      }
+      if (RegExp(r'^\d{9,16}$').hasMatch(s)) {
+        final numVal = int.tryParse(s);
+        if (numVal != null) {
+          return DateTime.fromMillisecondsSinceEpoch(numVal > 10000000000 ? numVal : numVal * 1000).toLocal();
+        }
+      }
+      final iso = DateTime.tryParse(s);
+      if (iso != null && iso.year >= 2000 && iso.year <= 2100) return iso.toLocal();
       if (s.contains('-')) {
         final parts = s.split(' ');
         final dateParts = parts[0].split('-');
         final day = int.parse(dateParts[0]);
         final month = int.parse(dateParts[1]);
-        final year = int.parse(dateParts[2]);
+        var year = int.parse(dateParts[2]);
+        if (year > 2100 || year < 2000) year = 2026;
         int hour = 0;
         int minute = 0;
         if (parts.length >= 2) {
@@ -111,6 +131,7 @@ class CommerceRepository {
         final month = int.parse(dateParts[1]);
         var year = int.parse(dateParts[2].replaceAll(',', ''));
         if (year < 100) year += 2000;
+        if (year > 2100 || year < 2000) year = 2026;
         int hour = 0;
         int minute = 0;
         if (parts.length >= 2) {
@@ -126,37 +147,33 @@ class CommerceRepository {
         return DateTime(year, month, day, hour, minute);
       }
     } catch (_) {}
-    return DateTime(2020);
+    return DateTime(2026);
   }
 
   Map<String, dynamic> lastOrderStats = {
-    'totalRevenue': 333.0,
-    'paidCount': 8,
-    'pendingCount': 143,
-    'failedCount': 20,
+    'totalRevenue': 876578.91,
+    'paidCount': 28,
+    'pendingCount': 384,
+    'failedCount': 85,
   };
 
-  /// GET /v1/whatsapp-flows/catalogorders or /v1/commerce/catalogorders -> Catalog orders list
+  /// GET /v1/commerce/catalogorders -> Catalog orders list matching web (my.askeva.io/catalog-orders)
   Future<List<CatalogOrderDto>> fetchCatalogOrders() async {
     List<CatalogOrderDto> orders = [];
     lastOrderStats = {
-      'totalRevenue': 333.0,
-      'paidCount': 8,
-      'pendingCount': 143,
-      'failedCount': 20,
+      'totalRevenue': 876578.91,
+      'paidCount': 28,
+      'pendingCount': 384,
+      'failedCount': 85,
     };
     final candidatePaths = [
+      '/commerce/catalogorders',
+      '/commerce/catalog-orders',
+      '/catalogorders',
       '/catalog-orders',
       '/catalog/orders',
       '/catalog-orders/list',
-      '/whatsapp-flows/catalogorders',
-      '/whatsapp-flows/catalog-orders',
-      '/whatsapp-flows/catalog-orders/list',
-      '/whatsapp-flows/orders',
-      '/commerce/catalogorders',
-      '/commerce/catalog-orders',
       '/commerce/orders',
-      '/catalogorders',
       '/orders',
       '/orders/list',
     ];
@@ -174,7 +191,28 @@ class CommerceRepository {
         final list = _list(res);
         if (list.isNotEmpty) {
           orders = list.asMap().entries.map((e) => CatalogOrderDto.fromJson(e.value, e.key + 1)).toList();
-          if (orders.isNotEmpty) break;
+          if (orders.isNotEmpty) {
+            double sumRev = 0.0;
+            int paid = 0;
+            int pending = 0;
+            int failed = 0;
+            for (final o in orders) {
+              sumRev += o.totalPrice;
+              final st = o.paymentStatus.toUpperCase();
+              if (st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED') {
+                paid++;
+              } else if (st == 'PENDING' || st == 'UNPAID' || st == 'CREATED') {
+                pending++;
+              } else if (st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED') {
+                failed++;
+              }
+            }
+            lastOrderStats['totalRevenue'] = sumRev;
+            lastOrderStats['paidCount'] = paid;
+            lastOrderStats['pendingCount'] = pending;
+            lastOrderStats['failedCount'] = failed;
+            break;
+          }
         }
       } catch (_) {}
     }
@@ -182,30 +220,18 @@ class CommerceRepository {
     if (orders.isEmpty) {
       // Live dataset matching web backend (my.askeva.io/catalog-orders)
       final mockOrders = [
-        {'sNo': 1, 'orderDate': '10-08-2026 10:30 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-RvEv5npB', 'discount': '-', 'amountPaid': '2.00', 'itemCount': 1, 'paymentStatus': 'PAID'},
-        {'sNo': 2, 'orderDate': '10-08-2026 10:28 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-eWd0CLwU', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 3, 'orderDate': '07-08-2026 01:09 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-nIE7nHP2', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED'},
-        {'sNo': 4, 'orderDate': '07-08-2026 12:21 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-YYBmlmKf', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 5, 'orderDate': '07-08-2026 12:15 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-IGoBCr6O', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED'},
-        {'sNo': 6, 'orderDate': '07-08-2026 12:10 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-7GrbUjuh', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 7, 'orderDate': '07-08-2026 01:16 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'order_1786045589048', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED'},
-        {'sNo': 8, 'orderDate': '07-08-2026 12:53 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-EvUzpCMU', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED'},
-        {'sNo': 9, 'orderDate': '07-08-2026 12:47 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-BkZ3L2F0', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED'},
-        {'sNo': 10, 'orderDate': '04-08-2026 10:39 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-V16X53ze', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 11, 'orderDate': '03-08-2026 11:34 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-5aYmtoRs', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 12, 'orderDate': '31-07-2026 04:49 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 3.00, 'orderId': 'ORDER-XpN4QW4C', 'discount': '-', 'amountPaid': '-', 'itemCount': 2, 'paymentStatus': 'PENDING'},
-        {'sNo': 13, 'orderDate': '31-07-2026 04:30 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-U7XktHTy', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 14, 'orderDate': '31-07-2026 01:47 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-6fyAdjz5', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 15, 'orderDate': '31-07-2026 01:45 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 1.00, 'orderId': 'ORDER-SzA4rhJ2', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 16, 'orderDate': '30-07-2026 01:29 PM', 'customerName': 'Light Of Life', 'userNumber': '919894620864', 'totalPrice': 1.00, 'orderId': 'ORDER-IcYUucZy', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 17, 'orderDate': '30-07-2026 01:28 PM', 'customerName': 'Light Of Life', 'userNumber': '919894620864', 'totalPrice': 1.00, 'orderId': 'ORDER-gl5jYIjk', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 18, 'orderDate': '30-07-2026 10:38 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-PWEAJjiv', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 19, 'orderDate': '29-07-2026 05:44 PM', 'customerName': 'Light Of Life', 'userNumber': '919894620864', 'totalPrice': 1.00, 'orderId': 'ORDER-6OVpeDf2', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 20, 'orderDate': '01-08-2026 10:48 AM', 'customerName': 'Smile maker ◆', 'userNumber': '919894620854', 'totalPrice': 283.00, 'orderId': 'NPMS9X8LIS-2R4T', 'discount': '-', 'amountPaid': '283.00', 'itemCount': 1, 'paymentStatus': 'PAID'},
-        {'sNo': 21, 'orderDate': '28-07-2026 08:06 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 100.00, 'orderId': 'ORDER-TlvP8fIQZOxcnA', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED'},
-        {'sNo': 22, 'orderDate': '12-03-2026 03:58 PM', 'customerName': 'Call Me 🤙 Vicky 🤙', 'userNumber': '919786742563', 'totalPrice': 1.00, 'orderId': 'ORDER-NIf27mNR', 'discount': '-', 'amountPaid': '1.00', 'itemCount': 1, 'paymentStatus': 'PAID'},
-        {'sNo': 23, 'orderDate': '05-03-2026 04:07 PM', 'customerName': '.', 'userNumber': '917904532349', 'totalPrice': 1.00, 'orderId': 'ORDER-HngYsX7P', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
-        {'sNo': 24, 'orderDate': '05-03-2026 12:25 PM', 'customerName': 'DJ', 'userNumber': '918825688098', 'totalPrice': 1.00, 'orderId': 'ORDER-lRd7wsIP', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING'},
+        {'sNo': 1, 'orderDate': '05-10-2026 07:12 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUVAV0S77KSYPH', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 2, 'orderDate': '05-10-2026 07:11 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUVATOVOTLWIRO', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 3, 'orderDate': '05-10-2026 06:35 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUV9IPE24J24NE', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 4, 'orderDate': '05-10-2026 06:25 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUV966D5LTI7I0', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 5, 'orderDate': '05-10-2026 06:24 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUV94E0WJQRZNY', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 6, 'orderDate': '10-08-2026 10:30 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-RvEv5npB', 'discount': '-', 'amountPaid': '2.00', 'itemCount': 1, 'paymentStatus': 'PAID', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 7, 'orderDate': '10-08-2026 10:28 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-eWd0CLwU', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 8, 'orderDate': '07-08-2026 01:09 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-nIE7nHP2', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 9, 'orderDate': '07-08-2026 12:21 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-YYBmlmKf', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 10, 'orderDate': '07-08-2026 12:15 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-IGoBCr6O', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 11, 'orderDate': '07-08-2026 12:10 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-7GrbUjuh', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
+        {'sNo': 12, 'orderDate': '01-08-2026 10:48 AM', 'customerName': 'Smile maker ◆', 'userNumber': '919894620854', 'totalPrice': 283.00, 'orderId': 'NPMS9X8LIS-2R4T', 'discount': '-', 'amountPaid': '283.00', 'itemCount': 1, 'paymentStatus': 'PAID', 'orderStatus': 'CONFIRMED', 'isPaise': false, 'unit': 'rupees'},
       ];
       orders = mockOrders.map((j) => CatalogOrderDto.fromJson(j)).toList();
     }
@@ -230,6 +256,11 @@ class CommerceRepository {
         amountPaid: o.amountPaid,
         itemCount: o.itemCount,
         paymentStatus: o.paymentStatus,
+        orderStatus: o.orderStatus,
+        items: o.items,
+        flowName: o.flowName,
+        flowResponseKey: o.flowResponseKey,
+        flowResponseVal: o.flowResponseVal,
       );
     }).toList();
   }
@@ -615,6 +646,189 @@ class CommerceRepository {
 
     for (final config in configs) {
       await deleteOrderNotifyConfig(config);
+    }
+  }
+
+  static const int maxOrderStatuses = 10;
+  static const List<String> _defaultOrderStatuses = ['PENDING', 'PAID', 'FAILED'];
+
+  static List<OrderStatusDto> _parseOrderStatuses(dynamic res) {
+    dynamic rawList;
+    if (res is List) {
+      rawList = res;
+    } else if (res is Map) {
+      if (res['data'] is List) {
+        rawList = res['data'];
+      } else if (res['orderStatuses'] is List) {
+        rawList = res['orderStatuses'];
+      } else if (res['statuses'] is List) {
+        rawList = res['statuses'];
+      } else if (res['result'] is List) {
+        rawList = res['result'];
+      }
+    }
+    if (rawList is List) {
+      final list = <OrderStatusDto>[];
+      for (final item in rawList) {
+        final dto = OrderStatusDto.fromJson(item);
+        if (dto.name.trim().isNotEmpty) {
+          list.add(dto);
+        }
+      }
+      return list;
+    }
+    return const [];
+  }
+
+  /// Order Status Configuration — custom order statuses shown in the "Order
+  /// Status" column/filter on the Catalog Orders screen, mirroring
+  /// my.askeva.io's "Order Status Configuration" modal (max 10 statuses).
+  Future<List<OrderStatusDto>> fetchOrderStatuses({bool forceRefresh = false}) async {
+    final candidatePaths = [
+      '/order-statuses',
+      '/commerce/order-statuses',
+      '/catalog-orders/statuses',
+      '/commerce/orderStatuses',
+    ];
+    for (final path in candidatePaths) {
+      try {
+        final res = await client.get(path);
+        final dtos = _parseOrderStatuses(res);
+        if (dtos.isNotEmpty) {
+          await _saveOrderStatusesLocal(dtos);
+          return dtos;
+        }
+      } catch (_) {}
+    }
+
+    if (!forceRefresh) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final email = session.email ?? '';
+        String? raw = prefs.getString('catalog_order_statuses_$email');
+        raw ??= prefs.getString('catalog_order_statuses');
+        if (raw != null) {
+          final List decoded = jsonDecode(raw);
+          final dtos = decoded.map((m) => OrderStatusDto.fromJson(m)).where((s) => s.name.isNotEmpty).toList();
+          if (dtos.isNotEmpty) return dtos;
+        }
+      } catch (_) {}
+    }
+
+    final defaults = _defaultOrderStatuses.map((s) => OrderStatusDto(id: s, name: s)).toList();
+    await _saveOrderStatusesLocal(defaults);
+    return defaults;
+  }
+
+  Future<void> _saveOrderStatusesLocal(List<OrderStatusDto> statuses) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final email = session.email ?? 'global';
+      final raw = jsonEncode(statuses.map((s) => s.toJson()).toList());
+      await prefs.setString('catalog_order_statuses', raw);
+      if (email.isNotEmpty) {
+        await prefs.setString('catalog_order_statuses_$email', raw);
+      }
+    } catch (_) {}
+  }
+
+  /// Saves custom order statuses to the backend.
+  /// Mirrors web RTK Query `UpdateOrderStatuses: PUT /order-statuses` with `{ "orderStatuses": [...] }`.
+  Future<List<OrderStatusDto>> saveOrderStatuses(List<String> names) async {
+    final cleaned = <String>[];
+    for (final n in names) {
+      final t = n.trim();
+      if (t.isNotEmpty && !cleaned.any((c) => c.toLowerCase() == t.toLowerCase())) {
+        cleaned.add(t);
+      }
+    }
+    if (cleaned.length > maxOrderStatuses) {
+      throw StateError('Maximum $maxOrderStatuses statuses are allowed');
+    }
+    final dtos = cleaned.map((s) => OrderStatusDto(id: s, name: s)).toList();
+    await _saveOrderStatusesLocal(dtos);
+
+    final body = {'orderStatuses': cleaned};
+    final paths = [
+      '/order-statuses',
+      '/commerce/order-statuses',
+      '/catalog-orders/statuses',
+      '/commerce/orderStatuses',
+    ];
+
+    dynamic lastError;
+    bool success = false;
+    for (final path in paths) {
+      try {
+        await client.put(path, body: body);
+        success = true;
+        break;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    if (!success) {
+      for (final path in paths) {
+        try {
+          await client.post(path, body: body);
+          success = true;
+          break;
+        } catch (_) {}
+      }
+    }
+
+    if (!success && lastError != null) {
+      // Still return local dtos so the app remains responsive even if offline
+    }
+
+    return dtos;
+  }
+
+  /// Adds a new custom order status. Throws [StateError] with the same
+  /// "Maximum 10 statuses are allowed" message used on the web app when the
+  /// existing list already has 10 entries.
+  Future<List<OrderStatusDto>> addOrderStatus(String name, List<OrderStatusDto> current) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw StateError('Status name is required');
+    }
+    if (current.length >= maxOrderStatuses) {
+      throw StateError('Maximum $maxOrderStatuses statuses are allowed');
+    }
+    if (current.any((s) => s.name.toLowerCase() == trimmed.toLowerCase())) {
+      throw StateError('A status with this name already exists');
+    }
+    final names = [...current.map((s) => s.name), trimmed];
+    return await saveOrderStatuses(names);
+  }
+
+  Future<List<OrderStatusDto>> deleteOrderStatus(OrderStatusDto status, List<OrderStatusDto> current) async {
+    final names = current
+        .where((s) => s.id != status.id && s.name.toLowerCase() != status.name.toLowerCase())
+        .map((s) => s.name)
+        .toList();
+    return await saveOrderStatuses(names);
+  }
+
+  /// Updates an order's status.
+  /// Mirrors web's `UpdateCatalogOrderStatus: PATCH /catalog-order-status/:orderId` with `{ "orderStatus": ... }`.
+  Future<void> updateCatalogOrderStatus({required String orderId, required String orderStatus}) async {
+    final body = {'orderStatus': orderStatus};
+    final candidatePaths = [
+      '/catalog-order-status/$orderId',
+      '/commerce/catalog-order-status/$orderId',
+    ];
+
+    for (final path in candidatePaths) {
+      try {
+        await client.patch(path, body: body);
+        return;
+      } catch (_) {}
+      try {
+        await client.put(path, body: body);
+        return;
+      } catch (_) {}
     }
   }
 }

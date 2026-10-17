@@ -111,6 +111,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
       _templates = templates;
       _groupOptions = groups;
       _attributes = attrs;
+      if (_cc == null && countries.isNotEmpty) {
+        final hasIndia = countries.any((c) => c.dialCode == '91');
+        _cc = hasIndia ? '91' : countries.first.dialCode;
+      }
       _loading = false;
     });
   }
@@ -154,10 +158,15 @@ class _ComposeScreenState extends State<ComposeScreen> {
     return AppCard(
       padding: const EdgeInsets.all(18),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [_label('Country Code'), _ccPicker()])),
+        Row(children: [
+          SizedBox(width: 115, child: _label('Country Code')),
           const SizedBox(width: 12),
-          Expanded(flex: 2, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [_label('Mobile Number'), _input(_mobile, 'Enter the Mobile Number', keyboard: TextInputType.phone, maxLength: _getMaxLengthForCountryCode(_cc), formatters: [FilteringTextInputFormatter.digitsOnly])])),
+          Expanded(child: _label('Mobile Number')),
+        ]),
+        Row(children: [
+          SizedBox(width: 115, child: _ccPicker()),
+          const SizedBox(width: 12),
+          Expanded(child: _input(_mobile, 'Enter mobile number', keyboard: TextInputType.phone, maxLength: _getMaxLengthForCountryCode(_cc), formatters: [FilteringTextInputFormatter.digitsOnly])),
         ]),
         const SizedBox(height: 16),
         _templatePicker(),
@@ -269,16 +278,16 @@ class _ComposeScreenState extends State<ComposeScreen> {
   Widget _ccPicker() => GestureDetector(
         onTap: _pickCountry,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
+          height: 52,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.line)),
           child: Row(children: [Expanded(child: Text(_ccLabel(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: _cc == null ? AppColors.ink4 : AppColors.ink))), const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3)]),
         ),
       );
 
   String _ccLabel() {
-    if (_cc == null) return 'Select';
-    final c = _countries.where((c) => c.dialCode == _cc);
-    return c.isEmpty ? '+$_cc' : c.first.label;
+    if (_cc == null || _cc!.isEmpty) return 'Select';
+    return '+$_cc';
   }
 
   void _pickCountry() {
@@ -1229,7 +1238,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
                           onPressed: () => Navigator.of(ctx).pop(false),
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
-                            child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3)),
+                            child: Text(
+                              'Cancel',
+                              maxLines: 1,
+                              style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3),
+                            ),
                           ),
                         ),
                       ),
@@ -1454,7 +1467,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                         _tzZone = zone;
                         _tzLabel = zoneLabel;
                       });
-                      if (mounted) Navigator.of(ctx).pop();
+                      if (ctx.mounted) Navigator.of(ctx).pop();
                       _send();
                     }
                   },
@@ -1542,7 +1555,8 @@ class _ComposeScreenState extends State<ComposeScreen> {
       _tzZone = 'Asia/Kolkata';
       _tzLabel = _timezones.first.$1;
       _mobile.clear();
-      _cc = null;
+      final hasIndia = _countries.any((c) => c.dialCode == '91');
+      _cc = hasIndia ? '91' : (_countries.isNotEmpty ? _countries.first.dialCode : null);
       _template = null;
       _vars.clear();
       _groups.clear();
@@ -1559,7 +1573,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
   }
 
   // ---------------- shared ----------------
-  Widget _label(String text) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(text, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)));
+  Widget _label(String text) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)));
 
   InputDecoration _fieldDecoration(String hint) => InputDecoration(
         hintText: hint,

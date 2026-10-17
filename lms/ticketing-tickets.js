@@ -1114,13 +1114,24 @@
   TK.notifyCustomer = function (t, ev) {
     try {
       if (!t || !window.TKNotify || !window.__chat || !window.__chat.postApptAlert) return;
-      if (!TKNotify.enabled(ev)) return;
-      var base = TICKET_MSG[ev]; if (!base) return;                 // only customer-facing lifecycle events
-      var c = TK.custById(t.customer) || {};
-      var name = c.name || t.custName || "there";
-      var body = base.split("{name}").join(name).split("{id}").join(displayId(t));
-      window.__chat.postApptAlert({ name: c.name || t.custName, phone: t.mobile },
-        { n: TKNotify.tpl(ev) || "Notification", text: body, cat: "Utility" });
+      if (TKNotify.enabled(ev)) {
+        var base = TICKET_MSG[ev];
+        if (base) {
+          var c = TK.custById(t.customer) || {};
+          var name = c.name || t.custName || "there";
+          var body = base.split("{name}").join(name).split("{id}").join(displayId(t));
+          window.__chat.postApptAlert({ name: c.name || t.custName, phone: t.mobile },
+            { n: TKNotify.tpl(ev) || "Notification", text: body, cat: "Utility" });
+        }
+      }
+      // Business alert to agent
+      if (TKNotify.bizEnabled && TKNotify.bizEnabled(ev)) {
+        var agentName = t.assigned || t.assignedTo || "Assigned Agent";
+        var agentPhone = t.agentPhone || t.assignedPhone || "+91918129978459";
+        var bizBody = "Business Alert: Ticket " + displayId(t) + " (" + (ev || "update") + ") - " + (t.subject || "Support Request");
+        window.__chat.postApptAlert({ name: agentName, phone: agentPhone },
+          { n: (TKNotify.bizTpl && TKNotify.bizTpl(ev)) || "utility_test", text: bizBody, cat: "Utility" });
+      }
     } catch (e) {}
   };
 

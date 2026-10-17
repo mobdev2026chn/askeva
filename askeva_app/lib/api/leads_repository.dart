@@ -91,7 +91,141 @@ class LeadsRepository {
     body['sendNewLeadAlert'] = body['sendNewLeadAlert'] ?? sendAlert;
     body['isAlertEnabled'] = true;
 
-    await client.post('/lead-configuration/leads', body: body);
+    final res = await client.post('/lead-configuration/leads', body: body);
+    if (sendAlert) {
+      final createdData = (res is Map && res['data'] is Map)
+          ? (res['data'] as Map).cast<String, dynamic>()
+          : body;
+      await triggerAlertsOnLeadCreation(createdData);
+    }
+  }
+
+  /// Triggers automated alerts (New Lead & Business Alert to agent) on lead creation
+  Future<void> triggerAlertsOnLeadCreation(Map<String, dynamic> leadData) async {
+    try {
+      var alerts = await fetchAlerts();
+      if (alerts.isEmpty) {
+        try {
+          final cfg = await client.get('/lead-configuration');
+          if (cfg is Map && cfg['data'] is Map && cfg['data']['alerts'] is Map) {
+            alerts = (cfg['data']['alerts'] as Map).cast<String, dynamic>();
+          }
+        } catch (_) {}
+      }
+
+      // 1. New Lead Creation Alert -> sends to lead's primary contact number
+      final newLeadAlert = alerts['newLeadCreationAlert'] as Map<String, dynamic>?;
+      if (newLeadAlert != null && (newLeadAlert['active'] == true || newLeadAlert['enabled'] == true)) {
+        final template = newLeadAlert['template'] as Map<String, dynamic>?;
+        final mappings = (newLeadAlert['formData']?['variableMappings'] ?? newLeadAlert['variableMappings']) as Map<String, dynamic>?;
+        final rawMobile = (leadData['mobile'] ?? leadData['phone'] ?? leadData['mobileNumber'] ?? '').toString();
+        final rawCc = (leadData['countryCode'] ?? leadData['country_code'] ?? '91').toString();
+        final (cleanMob, cleanCc) = _cleanMobileAndCountryCode(rawMobile, rawCc);
+        final recipient = cleanMob.isNotEmpty ? '+$cleanCc$cleanMob' : '';
+
+        if (template != null && recipient.length > 5) {
+          final variables = <String, dynamic>{};
+          if (mappings != null) {
+            mappings.forEach((varKey, fieldKey) {
+              if (fieldKey != null && fieldKey.toString().isNotEmpty) {
+                variables[varKey.toString()] = (leadData[fieldKey.toString()] ?? '').toString();
+              }
+            });
+          }
+          await sendTemplateMessage({
+            'templateName': template['name'] ?? template['id'],
+            'recipient': recipient,
+            'variables': variables,
+            'language': template['language'] ?? 'en',
+          });
+        }
+      }
+
+      // 2. Business Alert -> sends to assigned agent / business contact number
+      final businessAlert = alerts['businessAlert'] as Map<String, dynamic>?;
+      if (businessAlert != null && (businessAlert['active'] == true || businessAlert['enabled'] == true)) {
+        final template = businessAlert['template'] as Map<String, dynamic>?;
+        final mappings = (businessAlert['formData']?['variableMappings'] ?? businessAlert['variableMappings']) as Map<String, dynamic>?;
+
+        // Resolve agent mobile number dynamically
+        String rawAgentMobile = (businessAlert['recipientNumber'] ?? businessAlert['formData']?['recipientNumber'] ?? '').toString();
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          rawAgentMobile = (leadData['agentMobile'] ??
+                  leadData['agentPhone'] ??
+                  leadData['agentNumber'] ??
+                  leadData['assignedAgentMobile'] ??
+                  leadData['assignedAgentPhone'] ??
+                  '')
+              .toString();
+        }
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          final assignedTo = (leadData['assignedTo'] ?? leadData['assigned'] ?? '').toString().trim();
+          if (assignedTo.replaceAll(RegExp(r'\D'), '').length >= 10) {
+            rawAgentMobile = assignedTo;
+          } else if (assignedTo.isNotEmpty) {
+            try {
+              final agentsRes = await client.get('/agents/agents', query: {'activeOnly': 'true'});
+              List rawList = [];
+              if (agentsRes is Map && agentsRes['data'] is List) {
+                rawList = agentsRes['data'];
+              } else if (agentsRes is List) {
+                rawList = agentsRes;
+              }
+              final match = rawList.firstWhere(
+                (a) => a is Map && (
+                  (a['name']?.toString().toLowerCase() == assignedTo.toLowerCase()) ||
+                  (a['email']?.toString().toLowerCase() == assignedTo.toLowerCase()) ||
+                  (a['displayName']?.toString().toLowerCase() == assignedTo.toLowerCase()) ||
+                  (a['id']?.toString() == assignedTo) ||
+                  (a['_id']?.toString() == assignedTo)
+                ),
+                orElse: () => null,
+              );
+              if (match != null && match is Map) {
+                rawAgentMobile = (match['mobile'] ?? match['phone'] ?? match['contactNumber'] ?? '').toString();
+              }
+            } catch (_) {}
+          }
+        }
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          try {
+            final userRes = await client.get('/users/profile');
+            if (userRes is Map) {
+              final u = (userRes['data'] is Map) ? userRes['data'] : userRes;
+              rawAgentMobile = (u['mobile'] ?? u['phone'] ?? u['contactNumber'] ?? '').toString();
+            }
+          } catch (_) {}
+        }
+
+        final (cleanMob, cleanCc) = _cleanMobileAndCountryCode(rawAgentMobile, '91');
+        final agentMobile = cleanMob.isNotEmpty ? '+$cleanCc$cleanMob' : '';
+
+        if (template != null && agentMobile.length > 5) {
+          final variables = <String, dynamic>{};
+          if (mappings != null) {
+            mappings.forEach((varKey, fieldKey) {
+              if (fieldKey != null && fieldKey.toString().isNotEmpty) {
+                variables[varKey.toString()] = (leadData[fieldKey.toString()] ?? '').toString();
+              }
+            });
+          }
+
+          await sendTemplateMessage({
+            'templateName': template['name'] ?? template['id'],
+            'recipient': agentMobile,
+            'variables': variables,
+            'language': template['language'] ?? 'en',
+          });
+          if (kDebugMode) {
+            debugPrint('[LeadsRepository] Business Alert template dispatched to agent $agentMobile');
+          }
+        }
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[LeadsRepository] triggerAlertsOnLeadCreation error: $e');
+      }
+    }
   }
 
   /// PUT /v1/lead-configuration/leads/{id}

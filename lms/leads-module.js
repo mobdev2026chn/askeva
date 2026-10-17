@@ -1042,8 +1042,11 @@
           qrs.map(function (q, i) { return '<option value="' + i + '">' + esc(q.t) + '</option>'; }).join("") + '</select></div>' +
       '<div class="lx-twocol">' +
         '<div class="lx-field"><label>Date &amp; Time <span class="req">*</span></label><input class="lx-input" type="datetime-local" id="rmWhen" min="' + (function () { var d = new Date(), p = function (n) { return (n < 10 ? "0" : "") + n; }; return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes()); })() + '"></div>' +
-        '<div class="lx-field"><label>Set reminder to</label><select class="lx-select" id="rmAgent"><option value="" selected disabled>Select an agent</option>' +
-          agents.map(function (a) { return '<option value="' + esc(a.email) + '">' + esc(a.name) + '</option>'; }).join("") + '</select></div>' +
+        '<div class="lx-field"><label>Set reminder to <span class="req">*</span></label><select class="lx-select" id="rmAgent"><option value="" ' + (!L.assigned ? 'selected disabled' : '') + '>Select an agent</option>' +
+          agents.map(function (a) {
+            var sel = (L.assigned && (L.assigned === a.email || L.assigned === a.name)) ? ' selected' : '';
+            return '<option value="' + esc(a.email) + '"' + sel + '>' + esc(a.name) + '</option>';
+          }).join("") + '</select></div>' +
       '</div>' +
       '<div class="rm-sec">Reminders</div>' +
       '<div id="rmList" class="rm-list">' + listHTML() + '</div>',
@@ -1070,10 +1073,11 @@
     }
     bindDel();
     $("[data-add]", sheet).addEventListener("click", function () {
-      var d = desc.value.trim(), w = $("#rmWhen", sheet).value, ag = $("#rmAgent", sheet).value || L.assigned || "Unassigned";
+      var d = desc.value.trim(), w = $("#rmWhen", sheet).value, ag = $("#rmAgent", sheet).value || (L.assigned && L.assigned.trim());
       if (!d) { toast("Enter a reminder description"); desc.focus(); return; }
       if (!w) { toast("Pick a date & time"); return; }
       if (new Date(w).getTime() < Date.now() - 60000) { toast("Pick a present or future date & time"); return; }
+      if (!ag) { toast("Please select an agent for the reminder"); $("#rmAgent", sheet).focus(); return; }
       L._reminders.unshift({ desc: d, when: w, whenLabel: fmtCustom(w), agent: ag, status: "pending" });
       logActivity(L, { type: "followup", text: "Reminder set: " + (d.length > 50 ? d.slice(0, 50) + "\u2026" : d), module: "Leads" });
       // reflect the reminder live in the lead's chat (for both agent + customer)
@@ -1873,6 +1877,24 @@
             var _body = String((_tl ? _tl.p : "Hi! Thanks for connecting with us."))
               .replace(/\{\{\s*Name\s*\}\}/gi, _nl.name || "there").replace(/\{\{\s*1\s*\}\}/g, _nl.name || "");
             window.__chat.postApptAlert({ name: _nl.name, phone: _nl.mobile }, { n: _tn, text: _body, cat: (_tl && _tl.cat) || "Marketing" });
+          }
+        }
+        // deliver configured Business Alert to assigned agent
+        var bizAlert = (window.AskEvaLeadConfig && window.AskEvaLeadConfig.alerts().business) || { on: true, template: "lead_remainder_copy" };
+        if (bizAlert && bizAlert.on) {
+          logActivity(_nl, { type: "message", text: "Business alert sent: " + (bizAlert.template || "lead_remainder_copy"), module: "Leads" });
+          var agentPhone = bizAlert.recipientNumber || "";
+          if (!agentPhone && _nl.assigned) {
+            var ag = agents.filter(function (a) { return a.email === _nl.assigned || a.name === _nl.assigned; })[0];
+            if (ag) agentPhone = ag.phone || ag.mobile || "";
+          }
+          if (!agentPhone) agentPhone = "+91918129978459";
+          var _btn = bizAlert.template || "lead_remainder_copy";
+          var _btl = ((window.AskEvaTemplates && AskEvaTemplates.list()) || []).filter(function (x) { return x.n === _btn; })[0];
+          var _bbody = String((_btl ? _btl.p : "New lead assigned: " + (_nl.name || "")))
+            .replace(/\{\{\s*Name\s*\}\}/gi, _nl.name || "").replace(/\{\{\s*1\s*\}\}/g, _nl.name || "");
+          if (window.__chat && window.__chat.postApptAlert) {
+            window.__chat.postApptAlert({ name: _nl.assigned || "Assigned Agent", phone: agentPhone }, { n: _btn, text: _bbody, cat: "Utility" });
           }
         }
         closeSheet(); state.tab = "leads"; emitLeadsChanged("create"); renderLeads();

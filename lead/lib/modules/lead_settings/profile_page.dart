@@ -825,10 +825,23 @@ class _ProfilePageState extends State<ProfilePage>
             final amount = row['amount']?.toString() ?? '0.00';
             final date =
                 row['created_at']?.toString() ?? row['date']?.toString() ?? '-';
-            final reason =
-                row['description']?.toString() ??
-                row['reason']?.toString() ??
-                '-';
+            final rawReason = (row['description'] ?? row['reason'] ?? '').toString().trim();
+            final rawLower = rawReason.toLowerCase();
+            final bool isGenericReason = rawLower.isEmpty ||
+                rawLower == 'no data' ||
+                rawLower == 'no-data' ||
+                rawLower == 'no_data' ||
+                rawLower == 'nodata' ||
+                rawLower == 'n/a' ||
+                rawLower == 'na' ||
+                rawLower == 'none' ||
+                rawLower == 'null' ||
+                rawLower == 'undefined' ||
+                rawLower == '-' ||
+                rawLower == 'success';
+            final statusStr = (row['status'] ?? '').toString().toLowerCase();
+            final bool isDed = statusStr == 'deducted' || (double.tryParse((row['deductedAmount'] ?? '').toString()) ?? 0.0) > 0;
+            final reason = !isGenericReason ? rawReason : (isDed ? 'Wallet Deduction' : 'Wallet Recharge');
             final prevBal =
                 row['previous_balance']?.toString() ??
                 row['prevBal']?.toString() ??

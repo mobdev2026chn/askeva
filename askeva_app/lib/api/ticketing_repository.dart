@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'api_client.dart';
 import 'api_config.dart';
 import 'dto.dart';
@@ -252,6 +253,7 @@ class TicketingRepository {
     try {
       await client.post('/ticketing/tickets', body: body);
       _notify('POST', '/v1/ticketing/tickets', body: body);
+      triggerTicketAlert('Ticket Assigned', ticketData);
     } catch (e) {
       _notify('POST', '/v1/ticketing/tickets', body: body, isError: true);
       rethrow;
@@ -309,6 +311,7 @@ class TicketingRepository {
             await client.post(ep, body: body);
           }
           _notify(method, '/v1$ep', body: body);
+          triggerTicketAlert('Ticket $normStatus', {'id': targetId, ...body});
           return;
         } catch (_) {}
       }
@@ -1164,6 +1167,138 @@ class TicketingRepository {
         _notify('DELETE', path);
         return;
       } catch (_) {}
+    }
+  }
+
+  /// Triggers automated Business Alert (and User Alert) for a ticket event
+  Future<void> triggerTicketAlert(String eventType, Map<String, dynamic> ticketData) async {
+    try {
+      final cfg = await fetchReminderConfiguration(eventType);
+      if (cfg.isEmpty) return;
+
+      // 1. Business Alert -> sends to assigned agent
+      final bizConfig = cfg['businessAlert'] ??
+          cfg['biz'] ??
+          cfg['business_alert'] ??
+          (cfg['alertType'] == 'businessAlert' ? cfg['configData'] : null);
+      if (bizConfig is Map &&
+          bizConfig['enabled'] != false &&
+          bizConfig['active'] != false &&
+          bizConfig['isAlertEnabled'] != false &&
+          bizConfig['isBusinessAlertEnabled'] != false) {
+        final tname = (bizConfig['templateName'] ?? bizConfig['name'] ?? bizConfig['template']?['name'] ?? '').toString();
+        final rawMap = bizConfig['variableMappings'] ?? bizConfig['mappings'] ?? bizConfig['formData']?['variableMappings'];
+        Map<String, String> mappings = {};
+        if (rawMap is Map) {
+          mappings = Map<String, String>.from(rawMap.map((k, v) => MapEntry(k.toString(), v.toString())));
+        }
+
+        // Resolve agent mobile dynamically
+        String rawAgentMobile = (bizConfig['recipientNumber'] ?? bizConfig['recipient'] ?? bizConfig['formData']?['recipientNumber'] ?? '').toString();
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          rawAgentMobile = (ticketData['agentMobile'] ?? ticketData['agentPhone'] ?? ticketData['agentNumber'] ?? '').toString();
+        }
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          final assigned = (ticketData['assignedTo'] ?? ticketData['assigned'] ?? '').toString().trim();
+          if (assigned.replaceAll(RegExp(r'\D'), '').length >= 10) {
+            rawAgentMobile = assigned;
+          } else if (assigned.isNotEmpty) {
+            try {
+              final agents = await fetchAgents();
+              final match = agents.firstWhere(
+                (a) => (a['name']?.toString().toLowerCase() == assigned.toLowerCase() ||
+                        a['email']?.toString().toLowerCase() == assigned.toLowerCase() ||
+                        a['displayName']?.toString().toLowerCase() == assigned.toLowerCase() ||
+                        a['id']?.toString() == assigned ||
+                        a['_id']?.toString() == assigned),
+                orElse: () => {},
+              );
+              rawAgentMobile = (match['mobile'] ?? match['phone'] ?? match['contactNumber'] ?? '').toString();
+            } catch (_) {}
+          }
+        }
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          try {
+            final userRes = await client.get('/users/profile');
+            if (userRes is Map) {
+              final u = (userRes['data'] is Map) ? userRes['data'] : userRes;
+              rawAgentMobile = (u['mobile'] ?? u['phone'] ?? u['contactNumber'] ?? '').toString();
+            }
+          } catch (_) {}
+        }
+
+        var cleanDigits = rawAgentMobile.replaceAll(RegExp(r'\D'), '');
+        if (cleanDigits.startsWith('9191') && cleanDigits.length >= 12) {
+          cleanDigits = cleanDigits.substring(4);
+        } else if (cleanDigits.startsWith('91') && cleanDigits.length >= 11 && cleanDigits.length <= 13) {
+          cleanDigits = cleanDigits.substring(2);
+        }
+        if (cleanDigits.length == 10) {
+          cleanDigits = '91$cleanDigits';
+        }
+        final agentPhone = cleanDigits.isNotEmpty ? '+$cleanDigits' : '';
+
+        if (tname.isNotEmpty && agentPhone.length > 5) {
+          final variables = <String, dynamic>{};
+          mappings.forEach((varKey, fieldKey) {
+            variables[varKey] = (ticketData[fieldKey] ?? '').toString();
+          });
+
+          await client.post('/lead-configuration/send-template', body: {
+            'templateName': tname,
+            'recipient': agentPhone,
+            'variables': variables,
+            'language': 'en',
+          });
+          if (kDebugMode) {
+            debugPrint('[TicketingRepository] Business Alert template sent to agent $agentPhone for event $eventType');
+          }
+        }
+      }
+
+      // 2. User Alert -> sends to customer
+      final userConfig = cfg['userAlert'] ??
+          cfg['user'] ??
+          (cfg['alertType'] == 'userAlert' ? cfg['configData'] : null);
+      if (userConfig is Map &&
+          userConfig['enabled'] != false &&
+          userConfig['active'] != false) {
+        final tname = (userConfig['templateName'] ?? userConfig['name'] ?? userConfig['template']?['name'] ?? '').toString();
+        final rawMap = userConfig['variableMappings'] ?? userConfig['mappings'] ?? userConfig['formData']?['variableMappings'];
+        Map<String, String> mappings = {};
+        if (rawMap is Map) {
+          mappings = Map<String, String>.from(rawMap.map((k, v) => MapEntry(k.toString(), v.toString())));
+        }
+
+        var rawUserMobile = (ticketData['mobileNumber'] ?? ticketData['mobile'] ?? ticketData['phone'] ?? '').toString().replaceAll(RegExp(r'\D'), '');
+        if (rawUserMobile.startsWith('9191') && rawUserMobile.length >= 12) {
+          rawUserMobile = rawUserMobile.substring(4);
+        } else if (rawUserMobile.startsWith('91') && rawUserMobile.length >= 11 && rawUserMobile.length <= 13) {
+          rawUserMobile = rawUserMobile.substring(2);
+        }
+        if (rawUserMobile.length == 10) {
+          rawUserMobile = '91$rawUserMobile';
+        }
+        final userPhone = rawUserMobile.isNotEmpty ? '+$rawUserMobile' : '';
+
+        if (tname.isNotEmpty && userPhone.length > 5) {
+          final variables = <String, dynamic>{};
+          mappings.forEach((varKey, fieldKey) {
+            variables[varKey] = (ticketData[fieldKey] ?? '').toString();
+          });
+
+          await client.post('/lead-configuration/send-template', body: {
+            'templateName': tname,
+            'recipient': userPhone,
+            'variables': variables,
+            'language': 'en',
+          });
+        }
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[TicketingRepository] triggerTicketAlert error: $e');
+      }
     }
   }
 }

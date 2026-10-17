@@ -5093,7 +5093,7 @@ class _WhatsAppChatPageState extends State<WhatsAppChatPage> {
                         'Customer Journey',
                         _buildJourneySection(),
                       ),
-                      _buildSidebarSection('Tags', _buildTagsSection()),
+                      _buildSidebarSection('Labels', _buildTagsSection()),
                       _buildSidebarSection('Notes', _buildNotesSection()),
                     ],
                   ),
@@ -5365,6 +5365,8 @@ class _WhatsAppChatPageState extends State<WhatsAppChatPage> {
         _buildLeadStatusRow(),
         const SizedBox(height: 14),
         _buildGroupsRow(),
+        const SizedBox(height: 14),
+        _buildLabelsRow(),
       ],
     );
   }
@@ -5973,6 +5975,207 @@ class _WhatsAppChatPageState extends State<WhatsAppChatPage> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildLabelsRow() {
+    final tags = _getCurrentTags();
+    final hasTags = tags.isNotEmpty;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          flex: 4,
+          child: Text(
+            'Labels :',
+            style: TextStyle(
+              fontWeight: FontWeight.w400,
+              fontSize: 13,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          flex: 5,
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (!hasTags)
+                Text(
+                  'No labels',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ...tags.map((t) {
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFDCFCE7),
+                    borderRadius: BorderRadius.circular(_profilePillRadius),
+                    border: Border.all(color: const Color(0xFFBBF7D0)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        t,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF15803D),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      GestureDetector(
+                        onTap: () => _removeTag(t),
+                        child: const Icon(
+                          Icons.close,
+                          size: 13,
+                          color: Color(0xFF15803D),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+              InkWell(
+                onTap: _showAddLabelDialogNew,
+                child: Container(
+                  width: 28,
+                  height: 28,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF1EA443),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.add, size: 18, color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showAddLabelDialogNew() async {
+    final textCtrl = TextEditingController();
+    final currentTags = _getCurrentTags();
+    const suggestedLabels = [
+      'New Lead',
+      'Follow-up',
+      'VIP',
+      'Customer',
+      'Important',
+      'Wholesale',
+      'Retail',
+      'Order Placed',
+      'Payment Pending',
+    ];
+    final unselected = suggestedLabels.where((s) => !currentTags.contains(s)).toList();
+
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.label_outline, color: Color(0xFF1EA443), size: 22),
+            SizedBox(width: 8),
+            Text('Add Label', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: textCtrl,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Label Name',
+                  hintText: 'Type label name...',
+                  filled: true,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                ),
+                onSubmitted: (val) {
+                  final newLabel = val.trim();
+                  Navigator.of(ctx).pop();
+                  if (newLabel.isNotEmpty && !currentTags.contains(newLabel)) {
+                    _addTag(newLabel);
+                  }
+                },
+              ),
+              if (unselected.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                const Text('Suggested Labels:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: unselected.map((sug) => InkWell(
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      if (!currentTags.contains(sug)) {
+                        _addTag(sug);
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(16),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.add, size: 12, color: Color(0xFF1EA443)),
+                          const SizedBox(width: 4),
+                          Text(sug, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                    ),
+                  )).toList(),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1EA443),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () {
+              final newLabel = textCtrl.text.trim();
+              Navigator.of(ctx).pop();
+              if (newLabel.isNotEmpty && !currentTags.contains(newLabel)) {
+                _addTag(newLabel);
+              }
+            },
+            child: const Text('Add Label'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -6946,7 +7149,7 @@ class _WhatsAppChatPageState extends State<WhatsAppChatPage> {
                 controller: _tagController,
                 style: TextStyle(color: cs.onSurface, fontSize: 13),
                 decoration: InputDecoration(
-                  hintText: 'Add a tag...',
+                  hintText: 'Add a label...',
                   hintStyle: TextStyle(
                     color: cs.onSurfaceVariant,
                     fontSize: 13,

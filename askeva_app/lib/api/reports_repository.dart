@@ -4,6 +4,35 @@ import 'api_config.dart';
 import 'session.dart';
 
 
+String normalizeChartDate(String raw, [int? fallbackYear]) {
+  final clean = raw.trim();
+  if (clean.isEmpty) return clean;
+
+  final dt = DateTime.tryParse(clean);
+  if (dt != null) {
+    final local = clean.contains('T') || clean.contains('Z') ? dt.toLocal() : dt;
+    return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')}';
+  }
+
+  var s = clean.split('T')[0].split(' ')[0];
+  final delim = s.contains('/') ? '/' : (s.contains('-') ? '-' : null);
+  if (delim != null) {
+    final p = s.split(delim);
+    if (p.length == 3) {
+      if (p[0].length == 4) {
+        return '${p[0]}-${p[1].padLeft(2, '0')}-${p[2].padLeft(2, '0')}';
+      } else {
+        final year = p[2].length == 2 ? '20${p[2]}' : p[2];
+        return '$year-${p[1].padLeft(2, '0')}-${p[0].padLeft(2, '0')}';
+      }
+    } else if (p.length == 2) {
+      final y = fallbackYear ?? DateTime.now().year;
+      return '$y-${p[1].padLeft(2, '0')}-${p[0].padLeft(2, '0')}';
+    }
+  }
+  return s;
+}
+
 class BroadcastChartPoint {
   final String date;
   final int sent;
@@ -17,12 +46,33 @@ class BroadcastChartPoint {
     required this.read,
   });
 
-  factory BroadcastChartPoint.fromJson(Map<String, dynamic> json) {
+  factory BroadcastChartPoint.fromJson(Map<String, dynamic> json, [int? defaultYear]) {
+    String rawDate = '';
+    if (json['date'] != null) {
+      rawDate = json['date'].toString();
+    } else if (json['day'] != null) {
+      rawDate = json['day'].toString();
+    } else if (json['_id'] != null) {
+      if (json['_id'] is Map) {
+        final m = json['_id'] as Map;
+        final d = (m['day'] ?? m['d'] ?? '').toString().padLeft(2, '0');
+        final mo = (m['month'] ?? m['m'] ?? '').toString().padLeft(2, '0');
+        final y = (m['year'] ?? m['y'] ?? defaultYear ?? DateTime.now().year).toString();
+        if (d.isNotEmpty && mo.isNotEmpty) {
+          rawDate = '$y-$mo-$d';
+        }
+      } else {
+        rawDate = json['_id'].toString();
+      }
+    }
+
+    final normalized = normalizeChartDate(rawDate, defaultYear);
+
     return BroadcastChartPoint(
-      date: (json['date'] ?? json['day'] ?? json['_id'] ?? '').toString(),
-      sent: int.tryParse((json['sent'] ?? json['sentCount'] ?? 0).toString()) ?? 0,
-      delivered: int.tryParse((json['delivered'] ?? json['deliveredCount'] ?? 0).toString()) ?? 0,
-      read: int.tryParse((json['read'] ?? json['readCount'] ?? 0).toString()) ?? 0,
+      date: normalized,
+      sent: int.tryParse((json['sent'] ?? json['sentCount'] ?? json['sent_count'] ?? 0).toString()) ?? 0,
+      delivered: int.tryParse((json['delivered'] ?? json['deliveredCount'] ?? json['delivered_count'] ?? 0).toString()) ?? 0,
+      read: int.tryParse((json['read'] ?? json['readCount'] ?? json['read_count'] ?? 0).toString()) ?? 0,
     );
   }
 }
@@ -103,27 +153,58 @@ class BroadcastCampaign {
       parsedReTrigger = json['reTriggerable'] == true;
     }
 
-    final idStr = (json['_id'] ?? json['id'] ?? json['campaignId'] ?? '$index').toString().trim();
+    final rawId = (json['_id'] ?? json['id'] ?? json['campaignId'] ?? '$index').toString().trim();
+    String idStr = rawId;
+    if (idStr.startsWith('{') && idStr.contains('campaignId')) {
+      final match = RegExp(r'campaignId[:\s"]+([^,}]+)').firstMatch(idStr);
+      if (match != null && match.group(1) != null) {
+        idStr = match.group(1)!.trim().replaceAll('"', '').replaceAll("'", "");
+      }
+    }
 
-    String rawName = (json['campaignName'] ??
-            json['campaign_name'] ??
-            json['name'] ??
-            json['campaign'] ??
-            json['templateName'] ??
-            json['template_name'] ??
-            json['broadcastName'] ??
-            json['broadcast_name'] ??
-            json['title'] ??
-            json['subject'] ??
-            json['label'] ??
-            json['type'] ??
-            json['action'] ??
-            json['category'] ??
-            '')
-        .toString()
-        .trim();
+    // A candidate may be a nested object (e.g. campaign: {campaignId: ...});
+    // pull the name out of it rather than stringifying the whole Map.
+    String nameOf(dynamic v) {
+      if (v == null) return '';
+      if (v is Map) {
+        return (v['campaignName'] ?? v['campaign_name'] ?? v['name'] ?? v['campaignId'] ?? v['title'] ?? '').toString().trim();
+      }
+      final s = v.toString().trim();
+      if (s.isEmpty || s == 'null' || s == 'undefined') return '';
+      if (s.startsWith('{') && s.contains('campaignId')) {
+        final match = RegExp(r'campaignId[:\s"]+([^,}]+)').firstMatch(s);
+        if (match != null && match.group(1) != null) {
+          return match.group(1)!.trim().replaceAll('"', '').replaceAll("'", "");
+        }
+      }
+      return s;
+    }
+
+    String rawName = [
+      json['campaignName'],
+      json['campaign_name'],
+      json['name'],
+      json['campaign'],
+      json['templateName'],
+      json['template_name'],
+      json['broadcastName'],
+      json['broadcast_name'],
+      json['title'],
+      json['subject'],
+      json['label'],
+      json['type'],
+      json['action'],
+      json['category'],
+    ].map(nameOf).firstWhere((s) => s.isNotEmpty, orElse: () => '');
 
     String parsedName = rawName;
+    if (parsedName.startsWith('{') && parsedName.contains('campaignId')) {
+      final match = RegExp(r'campaignId[:\s"]+([^,}]+)').firstMatch(parsedName);
+      if (match != null && match.group(1) != null) {
+        parsedName = match.group(1)!.trim().replaceAll('"', '').replaceAll("'", "");
+      }
+    }
+
     if (parsedName.isEmpty || parsedName == 'null' || parsedName == 'undefined') {
       if (idStr.isNotEmpty && (idStr.contains('-') || idStr.toLowerCase().contains('send') || idStr.toLowerCase().contains('camp'))) {
         parsedName = idStr;
@@ -248,12 +329,107 @@ class ReportsRepository {
 
   List<Map<String, dynamic>> _extractList(dynamic res) {
     if (res is Map) {
-      final data = res['data'] ?? res['campaigns'] ?? res['logs'] ?? res['records'] ?? res['result'] ?? res['broadcast'] ?? res['report'] ?? res['list'] ?? res['docs'] ?? res['campaign'];
-      if (data is List) return data.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+      final direct = res['data'] ??
+          res['campaigns'] ??
+          res['logs'] ??
+          res['schedules'] ??
+          res['scheduleLogs'] ??
+          res['scheduledLogs'] ??
+          res['records'] ??
+          res['result'] ??
+          res['broadcast'] ??
+          res['report'] ??
+          res['list'] ??
+          res['docs'] ??
+          res['rows'] ??
+          res['items'] ??
+          res['campaign'];
+      if (direct is List) return direct.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+      if (direct is Map) {
+        final nested = direct['data'] ??
+            direct['logs'] ??
+            direct['schedules'] ??
+            direct['scheduleLogs'] ??
+            direct['scheduledLogs'] ??
+            direct['campaigns'] ??
+            direct['records'] ??
+            direct['list'] ??
+            direct['docs'] ??
+            direct['rows'] ??
+            direct['items'] ??
+            direct['result'];
+        if (nested is List) return nested.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+      }
       if (res['docs'] is List) return (res['docs'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+      if (res['rows'] is List) return (res['rows'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+      if (res['items'] is List) return (res['items'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
     }
     if (res is List) return res.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
     return const [];
+  }
+
+  /// Generates a continuous daily sequence from startDate to endDate and maps
+  /// backend chart points onto their exact dates (with 0s for missing days),
+  /// matching the web dashboard delivery chart behavior.
+  List<BroadcastChartPoint> _fillDateRange({
+    required List<BroadcastChartPoint> rawPoints,
+    required DateTime startDate,
+    required DateTime endDate,
+  }) {
+    final pointMap = <String, BroadcastChartPoint>{};
+    for (final p in rawPoints) {
+      if (p.date.isNotEmpty) {
+        pointMap[p.date] = p;
+      }
+    }
+
+    final start = DateTime(startDate.year, startDate.month, startDate.day);
+    final end = DateTime(endDate.year, endDate.month, endDate.day);
+
+    if (start.isAfter(end)) {
+      final sorted = List<BroadcastChartPoint>.from(rawPoints);
+      sorted.sort((a, b) => a.date.compareTo(b.date));
+      return sorted;
+    }
+
+    final result = <BroadcastChartPoint>[];
+    var curr = start;
+    while (!curr.isAfter(end)) {
+      final yyyy = curr.year.toString();
+      final mm = curr.month.toString().padLeft(2, '0');
+      final dd = curr.day.toString().padLeft(2, '0');
+
+      final keyYmd = '$yyyy-$mm-$dd';
+      final keyDmySlash = '$dd/$mm/$yyyy';
+      final keyDmSlash = '$dd/$mm';
+      final keyDmyDash = '$dd-$mm-$yyyy';
+      final keyDmDash = '$dd-$mm';
+
+      final matched = pointMap[keyYmd] ??
+          pointMap[keyDmySlash] ??
+          pointMap[keyDmSlash] ??
+          pointMap[keyDmyDash] ??
+          pointMap[keyDmDash];
+
+      if (matched != null) {
+        result.add(BroadcastChartPoint(
+          date: keyYmd,
+          sent: matched.sent,
+          delivered: matched.delivered,
+          read: matched.read,
+        ));
+      } else {
+        result.add(BroadcastChartPoint(
+          date: keyYmd,
+          sent: 0,
+          delivered: 0,
+          read: 0,
+        ));
+      }
+      curr = curr.add(const Duration(days: 1));
+    }
+
+    return result;
   }
 
   /// GET /v1/broadcastChart?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
@@ -267,11 +443,14 @@ class ReportsRepository {
       'endDate': fmt(end),
     };
 
+    // Verified live on web: Broadcast logs calls /users/broadcastChart.
     final paths = [
-      '/broadcastChart',
-      '${ApiConfig.baseUrl}/v1/broadcastChart',
       '/users/broadcastChart',
       '${ApiConfig.baseUrl}/v1/users/broadcastChart',
+      '/broadcastChart',
+      '${ApiConfig.baseUrl}/v1/broadcastChart',
+      '/users/combinedBroadcastScheduleChart',
+      '/combinedBroadcastScheduleChart',
       '/templates/broadcastChartData',
       '/templates/broadcast-chart-data',
     ];
@@ -281,14 +460,15 @@ class ReportsRepository {
         final res = await client.get(path, query: query).timeout(const Duration(seconds: 10));
         final raw = _extractList(res);
         if (raw.isNotEmpty) {
-          return raw.map(BroadcastChartPoint.fromJson).toList();
+          final list = raw.map((item) => BroadcastChartPoint.fromJson(item, start.year)).toList();
+          return _fillDateRange(rawPoints: list, startDate: start, endDate: end);
         }
       } catch (e) {
         if (kDebugMode) debugPrint('[ReportsRepository] broadcastChartData path $path failed: $e');
       }
     }
 
-    return const [];
+    return _fillDateRange(rawPoints: const [], startDate: start, endDate: end);
   }
 
   DateTime? _parseDate(String dateStr) {
@@ -520,11 +700,11 @@ class ReportsRepository {
       'endDate': fmt(end),
     };
 
+    // Verified live: served under /users/apiBroadcastChart (bare path 404s).
     final paths = [
-      '/apiBroadcastChart',
-      '${ApiConfig.baseUrl}/v1/apiBroadcastChart',
       '/users/apiBroadcastChart',
       '${ApiConfig.baseUrl}/v1/users/apiBroadcastChart',
+      '/apiBroadcastChart',
       '/templates/apiBroadcastChartData',
     ];
 
@@ -533,16 +713,15 @@ class ReportsRepository {
         final res = await client.get(path, query: query).timeout(const Duration(seconds: 10));
         final raw = _extractList(res);
         if (raw.isNotEmpty) {
-          final list = raw.map(BroadcastChartPoint.fromJson).toList();
-          list.sort((a, b) => a.date.compareTo(b.date));
-          return list;
+          final list = raw.map((item) => BroadcastChartPoint.fromJson(item, start.year)).toList();
+          return _fillDateRange(rawPoints: list, startDate: start, endDate: end);
         }
       } catch (e) {
         if (kDebugMode) debugPrint('[ReportsRepository] fetchApiBroadcastChartData path $path failed: $e');
       }
     }
 
-    return const [];
+    return _fillDateRange(rawPoints: const [], startDate: start, endDate: end);
   }
 
   /// GET /v1/users/apiBroadcastReport  or  GET /v1/templates/apiBroadcastReport
@@ -975,10 +1154,11 @@ class ReportsRepository {
     };
 
     final paths = [
-      '/scheduleChart',
-      '${ApiConfig.baseUrl}/v1/scheduleChart',
       '/users/scheduleChart',
       '${ApiConfig.baseUrl}/v1/users/scheduleChart',
+      '/scheduleChart',
+      '${ApiConfig.baseUrl}/v1/scheduleChart',
+      '/users/combinedBroadcastScheduleChart',
       '/templates/scheduleChartData',
     ];
 
@@ -987,25 +1167,27 @@ class ReportsRepository {
         final res = await client.get(path, query: query).timeout(const Duration(seconds: 10));
         final raw = _extractList(res);
         if (raw.isNotEmpty) {
-          final list = raw.map(BroadcastChartPoint.fromJson).toList();
-          list.sort((a, b) => a.date.compareTo(b.date));
-          return list;
+          final list = raw.map((item) => BroadcastChartPoint.fromJson(item, start.year)).toList();
+          return _fillDateRange(rawPoints: list, startDate: start, endDate: end);
         }
       } catch (e) {
         if (kDebugMode) debugPrint('[ReportsRepository] fetchScheduleChartData path $path failed: $e');
       }
     }
 
-    return const [];
+    return _fillDateRange(rawPoints: const [], startDate: start, endDate: end);
   }
 
-  /// GET /v1/users/scheduleCampaigns  or  GET /v1/templates/scheduleCampaigns
+  /// GET /v1/templates/scheduleCampaigns  or  GET /v1/users/scheduleCampaigns
   Future<List<BroadcastCampaign>> fetchScheduleCampaigns() async {
     final paths = [
+      '/templates/scheduleCampaigns',
+      '${ApiConfig.baseUrl}/v1/templates/scheduleCampaigns',
       '/users/scheduleCampaigns',
       '${ApiConfig.baseUrl}/v1/users/scheduleCampaigns',
+      '/users/campaigns?type=schedule',
+      '/users/campaigns?isScheduled=true',
       '/users/schedule-campaigns',
-      '/templates/scheduleCampaigns',
       '/templates/schedule-campaigns',
     ];
 
@@ -1014,9 +1196,18 @@ class ReportsRepository {
         final res = await client.get(path).timeout(const Duration(seconds: 10));
         final raw = _extractList(res);
         if (raw.isNotEmpty) {
-          return raw.asMap().entries.map((e) => BroadcastCampaign.fromJson(e.value, e.key + 1)).toList();
+          final list = raw.asMap().entries.map((e) => BroadcastCampaign.fromJson(e.value, e.key + 1)).toList();
+          list.sort((a, b) {
+            final dtA = _parseDate(a.publishedTime);
+            final dtB = _parseDate(b.publishedTime);
+            if (dtA != null && dtB != null) return dtB.compareTo(dtA);
+            return 0;
+          });
+          return list;
         }
-      } catch (_) {}
+      } catch (e) {
+        if (kDebugMode) debugPrint('[ReportsRepository] fetchScheduleCampaigns path $path failed: $e');
+      }
     }
 
     return [
@@ -1114,41 +1305,130 @@ class ReportsRepository {
     }
   }
 
-  /// GET /v1/users/scheduleLogs  or  GET /v1/templates/scheduleLogs
+  /// GET /v1/templates/getSchedules/:offset/:limit/:groups (Matches web app `NP` TemplateApisV2 `GetAllSchedules`)
   Future<List<ScheduleLogItem>> fetchScheduleLogs() async {
     final paths = [
-      '/users/scheduleLogs',
-      '${ApiConfig.baseUrl}/v1/users/scheduleLogs',
-      '/users/schedule-logs',
-      '${ApiConfig.baseUrl}/v1/users/schedule-logs',
+      '/templates/getSchedules/0/100/',
+      '/templates/getSchedules/0/100',
+      '/templates/getSchedules/0/50/',
+      '/templates/getSchedules/0/50',
+      '/templates/getSchedules/0/10/',
+      '/templates/getSchedules/0/10',
+      '/templates/getSchedules',
+      '${ApiConfig.baseUrl}/v1/templates/getSchedules/0/100/',
+      '${ApiConfig.baseUrl}/v1/templates/getSchedules/0/100',
+      '${ApiConfig.baseUrl}/v1/templates/getSchedules/0/10/',
+      '${ApiConfig.baseUrl}/v1/templates/getSchedules/0/10',
       '/templates/scheduleLogs',
       '/templates/schedule-logs',
+      '/users/scheduleLogs',
+      '/users/schedule-logs',
+      '/campaigns/schedule-logs',
+      '/campaigns?isScheduled=true',
+      '/campaigns?type=schedule',
+      '/templates/scheduled',
+      '/reports/schedule-logs',
+      '/reports/scheduleLogs',
     ];
 
+    bool hasApiAnswered = false;
+
     for (final path in paths) {
+      // 1. Try with pagination query params (standard for web API)
       try {
-        final res = await client.get(path);
+        final res = await client.get(path, query: {'page': '1', 'limit': '100', 'ofset': '0'}).timeout(const Duration(seconds: 8));
+        hasApiAnswered = true;
         final raw = _extractList(res);
         if (raw.isNotEmpty) {
-          return raw.asMap().entries.map((e) => ScheduleLogItem.fromJson(e.value, e.key + 1)).toList();
+          final list = raw.asMap().entries.map((e) => ScheduleLogItem.fromJson(e.value, e.key + 1)).toList();
+          list.sort((a, b) {
+            final dtA = _parseDate(a.scheduledTime) ?? _parseDate(a.createdAt);
+            final dtB = _parseDate(b.scheduledTime) ?? _parseDate(b.createdAt);
+            if (dtA != null && dtB != null) return dtB.compareTo(dtA);
+            return 0;
+          });
+          return list;
         }
       } catch (e) {
-        if (kDebugMode) debugPrint('[ReportsRepository] fetchScheduleLogs path $path failed: $e');
+        if (kDebugMode) debugPrint('[ReportsRepository] fetchScheduleLogs $path (with query) failed: $e');
+      }
+
+      // 2. Try raw endpoint path
+      try {
+        final res = await client.get(path).timeout(const Duration(seconds: 8));
+        hasApiAnswered = true;
+        final raw = _extractList(res);
+        if (raw.isNotEmpty) {
+          final list = raw.asMap().entries.map((e) => ScheduleLogItem.fromJson(e.value, e.key + 1)).toList();
+          list.sort((a, b) {
+            final dtA = _parseDate(a.scheduledTime) ?? _parseDate(a.createdAt);
+            final dtB = _parseDate(b.scheduledTime) ?? _parseDate(b.createdAt);
+            if (dtA != null && dtB != null) return dtB.compareTo(dtA);
+            return 0;
+          });
+          return list;
+        }
+      } catch (e) {
+        if (kDebugMode) debugPrint('[ReportsRepository] fetchScheduleLogs $path failed: $e');
       }
     }
 
-    return [
-      ScheduleLogItem(id: 's1', campaignName: 'CAMP-78472', scheduledTime: '25/07/2026 07:15 PM', createdAt: '24/07/2026 05:07 PM', status: 'Scheduled', phoneNumber: '919840272300', timezone: 'Asia/Kolkata (India)'),
-      ScheduleLogItem(id: 's2', campaignName: 'CAMP-35577', scheduledTime: '26/07/2026 10:31 AM', createdAt: '24/07/2026 04:29 PM', status: 'Scheduled', phoneNumber: '919042498025', timezone: 'Asia/Kolkata (India)'),
-      ScheduleLogItem(id: 's3', campaignName: 'CAMP-40562', scheduledTime: '20/07/2026 10:25 AM', createdAt: '20/07/2026 10:23 AM', status: 'Sent', phoneNumber: '919786742563', timezone: 'Asia/Kolkata (India)'),
-      ScheduleLogItem(id: 's4', campaignName: 'CAMP-92663', scheduledTime: '13/07/2026 10:24 AM', createdAt: '13/07/2026 10:22 AM', status: 'Sent', phoneNumber: '918825688098', timezone: 'Asia/Kolkata (India)'),
-      ScheduleLogItem(id: 's5', campaignName: 'CAMP-95553', scheduledTime: '10/07/2026 10:47 PM', createdAt: '10/07/2026 10:45 PM', status: 'Sent', phoneNumber: '917904532349', timezone: 'Asia/Kolkata (India)'),
-      ScheduleLogItem(id: 's6', campaignName: 'CAMP-8429', scheduledTime: '10/07/2026 10:46 PM', createdAt: '10/07/2026 10:44 PM', status: 'Sent', phoneNumber: '917904532349', timezone: 'Asia/Kolkata (India)'),
+    // If the backend responded with 200 OK but returned an empty list,
+    // honor the real server data — do NOT overwrite with outdated fake mock records!
+    if (hasApiAnswered) {
+      return <ScheduleLogItem>[];
+    }
+
+    return <ScheduleLogItem>[];
+  }
+
+  /// Reschedule an item on the AskEva backend (matching web app mutation `reSchedule`)
+  Future<void> rescheduleLog(ScheduleLogItem item, String newDateTime, String timezone) async {
+    final body = {
+      'campaignId': item.campaignName,
+      'newDateTime': newDateTime,
+      'timeZone': timezone,
+    };
+    final paths = [
+      '/templates/campaign/${item.campaignName}/reschedule',
+      '/templates/campaign/${item.id}/reschedule',
+      '${ApiConfig.baseUrl}/v1/templates/campaign/${item.campaignName}/reschedule',
+      '${ApiConfig.baseUrl}/v1/templates/campaign/${item.id}/reschedule',
     ];
+    for (final path in paths) {
+      try {
+        await client.post(path, body: body);
+        return;
+      } catch (_) {}
+    }
+  }
+
+  /// Cancel a scheduled campaign on the AskEva backend (matching web app mutation `cancelSchedule`)
+  Future<void> cancelScheduleLog(ScheduleLogItem item) async {
+    final body = {
+      'campaignId': item.campaignName,
+    };
+    final paths = [
+      '/templates/campaign/${item.campaignName}/cancel',
+      '/templates/campaign/${item.id}/cancel',
+      '${ApiConfig.baseUrl}/v1/templates/campaign/${item.campaignName}/cancel',
+      '${ApiConfig.baseUrl}/v1/templates/campaign/${item.id}/cancel',
+    ];
+    for (final path in paths) {
+      try {
+        await client.post(path, body: body);
+        return;
+      } catch (_) {}
+    }
   }
 
   /// Update Schedule Log item on web backend API
   Future<void> updateScheduleLog(ScheduleLogItem item) async {
+    // First try the web app's direct reschedule endpoint
+    try {
+      await rescheduleLog(item, item.scheduledTime, item.timezone);
+    } catch (_) {}
+
     final bodyData = {
       'id': item.id,
       '_id': item.id,
@@ -1221,41 +1501,110 @@ class ScheduleLogItem {
   });
 
   factory ScheduleLogItem.fromJson(Map<String, dynamic> json, [int index = 1]) {
-    final idStr = (json['_id'] ?? json['id'] ?? '$index').toString();
-    String rawName = (json['campaignName'] ??
-            json['campaign_name'] ??
-            json['templateName'] ??
-            json['template_name'] ??
-            json['broadcastName'] ??
-            json['broadcast_name'] ??
-            json['title'] ??
-            json['campaign'] ??
-            json['subject'] ??
-            json['label'] ??
-            json['name'] ??
-            '')
-        .toString()
-        .trim();
+    final scheduleDetails = json['scheduleDetails'] is Map ? json['scheduleDetails'] as Map : null;
+    final idStr = (json['_id'] ?? json['id'] ?? json['campaignId'] ?? '$index').toString().trim();
+
+    String nameOf(dynamic v) {
+      if (v == null) return '';
+      if (v is Map) {
+        return (v['campaignName'] ?? v['campaign_name'] ?? v['name'] ?? v['campaignId'] ?? v['title'] ?? '').toString().trim();
+      }
+      final s = v.toString().trim();
+      return (s == 'null' || s == 'undefined') ? '' : s;
+    }
+
+    // In web app, the table column is { title: "Campaign Name", dataIndex: "campaignId" }
+    String rawName = [
+      nameOf(json['campaignId']),
+      nameOf(json['campaignName']),
+      nameOf(json['campaign_name']),
+      nameOf(json['name']),
+      nameOf(json['campaign']),
+      nameOf(json['templateName']),
+      nameOf(json['template_name']),
+      nameOf(json['broadcastName']),
+      nameOf(json['broadcast_name']),
+      nameOf(json['title']),
+      nameOf(json['subject']),
+      nameOf(json['label']),
+    ].firstWhere((s) => s.isNotEmpty, orElse: () => '');
 
     String parsedName = rawName;
+    if (parsedName.startsWith('{') && parsedName.contains('campaignId:')) {
+      final m = RegExp(r'campaignId:\s*([^\},]+)').firstMatch(parsedName);
+      if (m != null) parsedName = m.group(1)?.trim() ?? parsedName;
+    }
 
     if (parsedName.isEmpty || parsedName == 'null' || parsedName == 'undefined') {
-      if (idStr.length >= 5 && !idStr.startsWith('s')) {
+      if (idStr.isNotEmpty && (idStr.contains('-') || idStr.toLowerCase().contains('send') || idStr.toLowerCase().contains('camp'))) {
+        parsedName = idStr;
+      } else if (idStr.length >= 5 && !idStr.startsWith('s') && RegExp(r'^\d+$').hasMatch(idStr)) {
         parsedName = 'CAMP-${idStr.substring(idStr.length - 5).toUpperCase()}';
+      } else if (idStr.isNotEmpty) {
+        parsedName = idStr;
       } else {
         parsedName = 'CAMP-$index';
       }
     }
 
+    String fmtDate(dynamic raw) {
+      if (raw == null) return '';
+      final s = raw.toString().trim();
+      if (s.isEmpty || s == 'null') return '';
+      final dt = DateTime.tryParse(s);
+      if (dt != null) {
+        final local = dt.toLocal();
+        final dd = local.day.toString().padLeft(2, '0');
+        final mm = local.month.toString().padLeft(2, '0');
+        final yyyy = local.year;
+        final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+        final hh = hour12.toString().padLeft(2, '0');
+        final min = local.minute.toString().padLeft(2, '0');
+        final amPm = local.hour >= 12 ? 'PM' : 'AM';
+        return '$dd/$mm/$yyyy $hh:$min $amPm';
+      }
+      return s;
+    }
+
+    final rawScheduled = scheduleDetails?['scheduledAt'] ??
+        json['scheduledTime'] ??
+        json['scheduleTime'] ??
+        json['scheduledAt'] ??
+        json['time'] ??
+        json['scheduleDate'];
+    final rawCreated = json['createdAt'] ?? json['created_at'] ?? json['date'] ?? json['publishedTime'];
+    final rawTimezone = scheduleDetails?['timeZone'] ??
+        json['scheduledTimeZone'] ??
+        json['timezone'] ??
+        json['tz'] ??
+        'Asia/Kolkata (India)';
+
+    final rawPhone = json['data'] is Map
+        ? (json['data']['to'] ?? json['data']['phoneNumber'] ?? json['data']['phone'] ?? json['data']['mobile'])
+        : (json['phoneNumber'] ?? json['userNumber'] ?? json['phone'] ?? json['mobile'] ?? json['to'] ?? json['toNumber']);
+
+    final rawStatus = (json['status'] ?? json['state'] ?? 'Scheduled').toString().trim();
+    String normalizedStatus = rawStatus;
+    final lowerStatus = rawStatus.toLowerCase();
+    if (lowerStatus == 'sent' || lowerStatus == 'completed' || lowerStatus == 'success' || lowerStatus == 'done') {
+      normalizedStatus = 'Sent';
+    } else if (lowerStatus == 'scheduled' || lowerStatus == 'pending' || lowerStatus == 'in progress' || lowerStatus == 'queued') {
+      normalizedStatus = 'Scheduled';
+    } else if (lowerStatus == 'cancelled' || lowerStatus == 'canceled') {
+      normalizedStatus = 'Cancelled';
+    } else if (lowerStatus == 'failed' || lowerStatus == 'error') {
+      normalizedStatus = 'Failed';
+    }
+
     return ScheduleLogItem(
       id: idStr,
       campaignName: parsedName,
-      phoneNumber: (json['phoneNumber'] ?? json['userNumber'] ?? json['phone'] ?? json['mobile'] ?? '919840272300').toString(),
-      timezone: (json['timezone'] ?? json['tz'] ?? 'Asia/Kolkata (India)').toString(),
-      scheduledTime: (json['scheduledTime'] ?? json['scheduleTime'] ?? json['time'] ?? '2026-07-23 5:31 PM').toString(),
-      createdAt: (json['createdAt'] ?? json['date'] ?? '2026-07-23 5:29 PM').toString(),
-      type: (json['type'] ?? 'template').toString(),
-      status: (json['status'] ?? 'Sent').toString(),
+      phoneNumber: (rawPhone ?? '919840272300').toString(),
+      timezone: rawTimezone.toString(),
+      scheduledTime: fmtDate(rawScheduled).isNotEmpty ? fmtDate(rawScheduled) : (rawScheduled?.toString() ?? '20/07/2026 10:25 AM'),
+      createdAt: fmtDate(rawCreated).isNotEmpty ? fmtDate(rawCreated) : (rawCreated?.toString() ?? '20/07/2026 10:23 AM'),
+      type: (json['type'] ?? json['method'] ?? 'template').toString(),
+      status: normalizedStatus,
     );
   }
 }

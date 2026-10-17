@@ -190,6 +190,13 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
   TemplateDto? _tpl;
   Map<String, String> _map = {};
   bool _enabled = true;
+  final TextEditingController _recipientCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _recipientCtrl.dispose();
+    super.dispose();
+  }
 
   String get _apiEventType =>
       widget.event.title == 'Ticket Completed'
@@ -251,6 +258,10 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
             rawMap.map((k, v) => MapEntry(k.toString(), v.toString())),
           );
         }
+        final savedRecipient = (ac['recipientNumber'] ?? ac['recipient'] ?? ac['formData']?['recipientNumber'] ?? '').toString();
+        if (savedRecipient.isNotEmpty) {
+          _recipientCtrl.text = savedRecipient;
+        }
       }
 
       if (found == null && tpls.isNotEmpty) {
@@ -307,6 +318,10 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
         return;
       }
     }
+    if (widget.alertType == 'businessAlert' && _recipientCtrl.text.trim().isEmpty) {
+      appToast(context, 'Please enter an agent phone number for Business Alert', isError: true);
+      return;
+    }
     setState(() => _saving = true);
     final scope = AppScope.of(context);
     try {
@@ -323,6 +338,8 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
         'isAlertEnabled': _enabled,
         'isBusinessAlertEnabled': _enabled,
         'actions': _tpl!.actions,
+        if (_recipientCtrl.text.trim().isNotEmpty)
+          'recipientNumber': _recipientCtrl.text.trim(),
       };
 
       await scope.ticketing.saveReminderConfiguration({
@@ -535,7 +552,33 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          // Recipient Phone Number (for Business Alert)
+          if (widget.alertType == 'businessAlert') ...[
+            Text('Recipient Number',
+                style: AppText.poppins(
+                    size: 13,
+                    weight: FontWeight.w700,
+                    color: AppColors.ink)),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _recipientCtrl,
+              keyboardType: TextInputType.phone,
+              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
+              decoration: InputDecoration(
+                hintText: 'e.g. +91 9876543210',
+                helperText: 'Leave empty to automatically send to the assigned agent\'s phone',
+                helperMaxLines: 2,
+                prefixIcon: const Icon(Icons.phone_outlined, size: 18, color: AppColors.evaGreenDeep),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
+                enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
+                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.evaGreenDeep, width: 1.5)),
+                filled: true,
+                fillColor: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
 
           // Select Template Label
           RichText(

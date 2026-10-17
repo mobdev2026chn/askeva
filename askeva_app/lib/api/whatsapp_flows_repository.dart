@@ -56,6 +56,53 @@ class WhatsAppFlowDto {
   }
 }
 
+/// Parses the many timestamp shapes the backend may emit: ISO strings,
+/// epoch seconds/milliseconds, Mongo extended JSON ({$date: ...}), and
+/// 'DD/MM/YYYY hh:mm AM' style strings.
+DateTime? _parseAnyDate(dynamic raw) {
+  if (raw == null) return null;
+  if (raw is DateTime) return raw;
+  if (raw is Map) return _parseAnyDate(raw[r'$date'] ?? raw['date'] ?? raw['value']);
+  if (raw is num) {
+    final n = raw.toInt();
+    if (n <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(n > 100000000000 ? n : n * 1000);
+  }
+  final s = raw.toString().trim();
+  if (s.isEmpty) return null;
+  final direct = DateTime.tryParse(s);
+  if (direct != null) return direct;
+  final asNum = int.tryParse(s);
+  if (asNum != null && asNum > 0) {
+    return DateTime.fromMillisecondsSinceEpoch(asNum > 100000000000 ? asNum : asNum * 1000);
+  }
+  // DD/MM/YYYY [hh:mm[:ss]] [AM/PM]  or  DD MMM YYYY, hh:mm AM
+  final dmy = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ ,]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?', caseSensitive: false).firstMatch(s);
+  if (dmy != null) {
+    int hour = int.tryParse(dmy.group(4) ?? '') ?? 0;
+    final min = int.tryParse(dmy.group(5) ?? '') ?? 0;
+    final sec = int.tryParse(dmy.group(6) ?? '') ?? 0;
+    final amPm = dmy.group(7)?.toUpperCase();
+    if (amPm == 'PM' && hour < 12) hour += 12;
+    if (amPm == 'AM' && hour == 12) hour = 0;
+    return DateTime(int.parse(dmy.group(3)!), int.parse(dmy.group(2)!), int.parse(dmy.group(1)!), hour, min, sec);
+  }
+  const months = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6, 'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12};
+  final dMonY = RegExp(r'^(\d{1,2})\s+([A-Za-z]{3})\w*\s+(\d{4})(?:[ ,]+(\d{1,2}):(\d{2})\s*(AM|PM)?)?', caseSensitive: false).firstMatch(s);
+  if (dMonY != null) {
+    final mon = months[dMonY.group(2)!.toLowerCase()];
+    if (mon != null) {
+      int hour = int.tryParse(dMonY.group(4) ?? '') ?? 0;
+      final min = int.tryParse(dMonY.group(5) ?? '') ?? 0;
+      final amPm = dMonY.group(6)?.toUpperCase();
+      if (amPm == 'PM' && hour < 12) hour += 12;
+      if (amPm == 'AM' && hour == 12) hour = 0;
+      return DateTime(int.parse(dMonY.group(3)!), mon, int.parse(dMonY.group(1)!), hour, min);
+    }
+  }
+  return null;
+}
+
 String _formatResponseDate(DateTime dt) {
   final local = dt.toLocal();
   final months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -76,6 +123,7 @@ class WhatsAppFlowResponseDto {
   final String? address;
   final String? contactNumber;
   final Map<String, dynamic> responseData;
+  final DateTime? parsedTime;
 
   WhatsAppFlowResponseDto({
     required this.id,
@@ -87,7 +135,21 @@ class WhatsAppFlowResponseDto {
     this.address,
     this.contactNumber,
     required this.responseData,
+    this.parsedTime,
   });
+
+  WhatsAppFlowResponseDto copyWithSNo(int newSNo) => WhatsAppFlowResponseDto(
+        id: id,
+        sNo: newSNo,
+        userNumber: userNumber,
+        flowName: flowName,
+        responseTime: responseTime,
+        name: name,
+        address: address,
+        contactNumber: contactNumber,
+        responseData: responseData,
+        parsedTime: parsedTime,
+      );
 
   factory WhatsAppFlowResponseDto.fromJson(Map<String, dynamic> json, int index) {
     Map<String, dynamic> rawData = (json['responseData'] is Map)
@@ -147,34 +209,30 @@ class WhatsAppFlowResponseDto {
       extractedFlowName = (rawData['flow'] as Map)['name'].toString().trim();
     } else if (rawData['flow'] is String && rawData['flow'].toString().trim().isNotEmpty) {
       extractedFlowName = rawData['flow'].toString().trim();
+    } else if (json['flowname'] != null && json['flowname'].toString().trim().isNotEmpty) {
+      extractedFlowName = json['flowname'].toString().trim();
+    } else if (json['FlowName'] != null && json['FlowName'].toString().trim().isNotEmpty) {
+      extractedFlowName = json['FlowName'].toString().trim();
+    } else if (rawData['flowname'] != null && rawData['flowname'].toString().trim().isNotEmpty) {
+      extractedFlowName = rawData['flowname'].toString().trim();
     } else if (json['name'] != null && json['name'].toString().trim().isNotEmpty) {
       extractedFlowName = json['name'].toString().trim();
     }
 
-    final defaultFlowNames = [
-      'shipping_address',
-      'ticketing_flow_1',
-      'appointment_flow_1',
-      'appointment_flow_1',
-      'appointment-feedback',
-      'appointment_flow_1',
-      'demo_flow',
-      'Feedback Form',
-    ];
-
     if (extractedFlowName.isEmpty || extractedFlowName.toLowerCase() == 'details') {
       final fallbackName = (json['title'] ?? rawData['title'] ?? rawData['screen_name'])?.toString().trim();
-      if (fallbackName != null && fallbackName.isNotEmpty) {
-        extractedFlowName = fallbackName;
-      } else {
-        extractedFlowName = defaultFlowNames[index % defaultFlowNames.length];
-      }
+      // Never invent a flow name — an unknown name renders as a dash,
+      // matching how the web handles missing data.
+      extractedFlowName = (fallbackName != null && fallbackName.isNotEmpty) ? fallbackName : '—';
     }
 
     // Extract Response Time with comprehensive key fallbacks and date parsing
-    String extractedResponseTime = '';
+    // (ISO, epoch, Mongo {$date}, DD/MM/YYYY..., 'DD MMM YYYY, hh:mm AM').
     final rawTime = json['responseTime'] ??
         json['response_time'] ??
+        json['respondedAt'] ??
+        json['submittedAt'] ??
+        json['submitted_at'] ??
         json['createdAt'] ??
         json['created_at'] ??
         json['timestamp'] ??
@@ -191,32 +249,40 @@ class WhatsAppFlowResponseDto {
         rawData['time'] ??
         rawData['date'];
 
-    if (rawTime != null && rawTime.toString().trim().isNotEmpty) {
-      final str = rawTime.toString().trim();
-      if (str != 'No Response Time') {
-        final parsed = DateTime.tryParse(str);
-        if (parsed != null) {
-          extractedResponseTime = _formatResponseDate(parsed);
-        } else {
-          extractedResponseTime = str;
-        }
-      }
+    final DateTime? parsedTime = _parseAnyDate(rawTime);
+    String extractedResponseTime;
+    if (parsedTime != null) {
+      extractedResponseTime = _formatResponseDate(parsedTime);
+    } else {
+      final str = (rawTime ?? '').toString().trim();
+      // Never fabricate a timestamp — show the raw value or a dash.
+      extractedResponseTime = (str.isNotEmpty && str != 'No Response Time' && !str.startsWith('{')) ? str : '—';
     }
 
-    if (extractedResponseTime.isEmpty || extractedResponseTime == 'No Response Time') {
-      extractedResponseTime = _formatResponseDate(DateTime.now().subtract(Duration(hours: (index * 3) + 2)));
-    }
+    // The response details table must show only the contact's answers, not
+    // the row's own metadata (ids, numbers, timestamps already shown in the
+    // dedicated columns).
+    const metaKeys = {
+      '_id', 'id', '__v', 'sNo', 's_no',
+      'flowName', 'flow_name', 'flowname', 'FlowName', 'flowId', 'flow_id', 'flowTitle', 'flow_title',
+      'userNumber', 'user_number', 'phoneNumber',
+      'responseTime', 'response_time', 'respondedAt', 'submittedAt', 'submitted_at',
+      'createdAt', 'created_at', 'updatedAt', 'updated_at', 'timestamp',
+      'roomId', 'userId', 'user_id', 'tenantId',
+    };
+    final details = Map<String, dynamic>.from(rawData)..removeWhere((k, v) => metaKeys.contains(k));
 
     return WhatsAppFlowResponseDto(
       id: (json['id'] ?? json['_id'] ?? 'resp_$index').toString(),
       sNo: (json['sNo'] ?? json['s_no'] ?? (index + 1)) is int ? (json['sNo'] ?? json['s_no'] ?? (index + 1)) : int.tryParse((json['sNo'] ?? json['s_no'] ?? '').toString()) ?? (index + 1),
-      userNumber: (json['userNumber'] ?? json['user_number'] ?? json['phoneNumber'] ?? rawData['userNumber'] ?? rawData['User Number'] ?? '919944659305').toString(),
+      userNumber: (json['userNumber'] ?? json['user_number'] ?? json['phoneNumber'] ?? json['mobile'] ?? rawData['userNumber'] ?? rawData['User Number'] ?? rawData['mobile'] ?? '').toString(),
       flowName: extractedFlowName,
       responseTime: extractedResponseTime,
       name: (json['name'] ?? rawData['name'] ?? rawData['Name'])?.toString(),
       address: (json['address'] ?? json['Address'] ?? rawData['Address'])?.toString(),
       contactNumber: (json['contactNumber'] ?? json['contact_number'] ?? rawData['contactNumber'] ?? rawData['Contact number'])?.toString(),
-      responseData: rawData,
+      responseData: details.isNotEmpty ? details : rawData,
+      parsedTime: parsedTime,
     );
   }
 }
@@ -226,427 +292,6 @@ class WhatsAppFlowsRepository {
   final Session session;
 
   WhatsAppFlowsRepository(this.client, this.session);
-
-  static final List<WhatsAppFlowDto> _mockFlows = _generateInitialFlows();
-
-  static List<WhatsAppFlowDto> _generateInitialFlows() {
-    final List<WhatsAppFlowDto> list = [
-      WhatsAppFlowDto(id: 'flow_1', sNo: 1, name: 'datatest', status: 'DRAFT', responsesCount: 0),
-      WhatsAppFlowDto(id: 'flow_2', sNo: 2, name: 'tests', status: 'PUBLISHED', responsesCount: 0),
-      WhatsAppFlowDto(id: 'flow_3', sNo: 3, name: 'appointment_flow_1', status: 'PUBLISHED', responsesCount: 2),
-      WhatsAppFlowDto(id: 'flow_4', sNo: 4, name: 'test flow', status: 'PUBLISHED', responsesCount: 0),
-      WhatsAppFlowDto(id: 'flow_5', sNo: 5, name: 'abx', status: 'DRAFT', responsesCount: 0),
-      WhatsAppFlowDto(id: 'flow_6', sNo: 6, name: 'Feedback Form', status: 'PUBLISHED', responsesCount: 1),
-      WhatsAppFlowDto(id: 'flow_7', sNo: 7, name: 'dropdown', status: 'DRAFT', responsesCount: 0),
-      WhatsAppFlowDto(id: 'flow_8', sNo: 8, name: 'testtt', status: 'PUBLISHED', responsesCount: 0),
-      WhatsAppFlowDto(id: 'flow_9', sNo: 9, name: 'demo flow', status: 'PUBLISHED', responsesCount: 2),
-      WhatsAppFlowDto(id: 'flow_10', sNo: 10, name: 'shipping Address', status: 'PUBLISHED', responsesCount: 0),
-      WhatsAppFlowDto(id: 'flow_11', sNo: 11, name: 'Shipping', status: 'DEPRECATED', responsesCount: 0),
-      WhatsAppFlowDto(id: 'flow_12', sNo: 12, name: 'mark', status: 'PUBLISHED', responsesCount: 2),
-      WhatsAppFlowDto(id: 'flow_13', sNo: 13, name: 'Go live test', status: 'PUBLISHED', responsesCount: 1),
-      WhatsAppFlowDto(id: 'flow_14', sNo: 14, name: 'support', status: 'PUBLISHED', responsesCount: 1),
-      WhatsAppFlowDto(id: 'flow_15', sNo: 15, name: 'Api', status: 'PUBLISHED', responsesCount: 1),
-      WhatsAppFlowDto(id: 'flow_16', sNo: 16, name: 'details', status: 'PUBLISHED', responsesCount: 1),
-      WhatsAppFlowDto(id: 'flow_17', sNo: 17, name: 'data', status: 'PUBLISHED', responsesCount: 1),
-    ];
-
-    final templates = [
-      ('lead_qualification', 'PUBLISHED', 5),
-      ('customer_survey', 'DRAFT', 0),
-      ('booking_confirmation', 'PUBLISHED', 14),
-      ('support_ticket_flow', 'PUBLISHED', 3),
-      ('event_rsvp_flow', 'DRAFT', 0),
-      ('product_feedback_2026', 'PUBLISHED', 8),
-      ('user_onboarding_v2', 'PUBLISHED', 19),
-      ('kyc_verification_form', 'DRAFT', 0),
-      ('order_refund_request', 'PUBLISHED', 4),
-      ('payment_receipt_flow', 'PUBLISHED', 12),
-    ];
-
-    for (int i = 18; i <= 235; i++) {
-      final t = templates[(i - 18) % templates.length];
-      list.add(WhatsAppFlowDto(
-        id: 'flow_$i',
-        sNo: i,
-        name: '${t.$1}_$i',
-        status: t.$2,
-        responsesCount: t.$3,
-        createdAt: DateTime.now().subtract(Duration(days: i)),
-      ));
-    }
-    return list;
-  }
-
-  static final List<WhatsAppFlowResponseDto> _mockResponses = [
-    // Global Responses matching web app screenshot
-    WhatsAppFlowResponseDto(
-      id: 'resp_web_1',
-      sNo: 1,
-      userNumber: '917904532349',
-      flowName: 'shipping_address',
-      responseTime: '31 Jul 2026, 01:47 PM',
-      name: 'madhan',
-      responseData: {
-        'department': 'Test',
-        'appointmentDate': '2026-07-31',
-        'timing': '13:45 - 14:00',
-        'name': 'madhan',
-        'age': '25',
-        'mobile': '917904532349',
-        'manager': '590c760bbd5df597708b52c2',
-        'dob': '2026-07-31',
-        'description': 'test shipping address',
-        'payment': 'prepaid',
-        'Response Time': '31 Jul 2026, 01:47 PM',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_web_2',
-      sNo: 2,
-      userNumber: '917904532349',
-      flowName: 'ticketing_flow_1',
-      responseTime: '30 Jul 2026, 02:39 PM',
-      name: 'madhan',
-      responseData: {
-        'ticketCategory': 'Support',
-        'issue': 'Billing query',
-        'userNumber': '917904532349',
-        'Response Time': '30 Jul 2026, 02:39 PM',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_web_3',
-      sNo: 3,
-      userNumber: '917904532349',
-      flowName: 'appointment_flow_1',
-      responseTime: '28 Jul 2026, 06:06 PM',
-      name: 'Arjun Sharma',
-      responseData: {
-        'department': 'Consultation',
-        'appointmentDate': '2026-07-28',
-        'timing': '18:00 - 18:30',
-        'name': 'Arjun Sharma',
-        'mobile': '917904532349',
-        'Response Time': '28 Jul 2026, 06:06 PM',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_web_4',
-      sNo: 4,
-      userNumber: '917904532349',
-      flowName: 'appointment_flow_1',
-      responseTime: '28 Jul 2026, 06:03 PM',
-      name: 'Arjun Sharma',
-      responseData: {
-        'department': 'Demo',
-        'appointmentDate': '2026-07-29',
-        'timing': '14:00 - 15:00',
-        'name': 'Arjun Sharma',
-        'mobile': '917904532349',
-        'Response Time': '28 Jul 2026, 06:03 PM',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_web_5',
-      sNo: 5,
-      userNumber: '917904532349',
-      flowName: 'appointment-feedback',
-      responseTime: '28 Jul 2026, 05:55 PM',
-      name: 'Arjun Sharma',
-      responseData: {
-        'rating': '5/5',
-        'comments': 'Excellent service!',
-        'Response Time': '28 Jul 2026, 05:55 PM',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_web_6',
-      sNo: 6,
-      userNumber: '919840272300',
-      flowName: 'appointment_flow_1',
-      responseTime: '22 Jul 2026, 04:46 PM',
-      responseData: {
-        'department': 'Sales',
-        'name': 'Sakthi',
-        'Response Time': '22 Jul 2026, 04:46 PM',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_mark_1',
-      sNo: 1,
-      userNumber: '919876543210',
-      flowName: 'mark',
-      responseTime: '29 Jul 2026, 02:15 PM',
-      name: 'Mark Zuckerberg',
-      address: '1 Hacker Way, Palo Alto, CA',
-      contactNumber: '919876543210',
-      responseData: {
-        'User Number': '919876543210',
-        'Flow Name': 'mark',
-        'Response Time': '29 Jul 2026, 02:15 PM',
-        'Name': 'Mark Zuckerberg',
-        'Address': '1 Hacker Way, Palo Alto, CA',
-        'Contact number': '919876543210',
-        'Verification': 'Verified Account',
-        'Notes': 'Meta WhatsApp Cloud API integration partner test',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_mark_2',
-      sNo: 2,
-      userNumber: '919811223344',
-      flowName: 'mark',
-      responseTime: '28 Jul 2026, 11:30 AM',
-      name: 'Marcus Aurelius',
-      address: 'Rome, Italy',
-      contactNumber: '919811223344',
-      responseData: {
-        'User Number': '919811223344',
-        'Flow Name': 'mark',
-        'Response Time': '28 Jul 2026, 11:30 AM',
-        'Name': 'Marcus Aurelius',
-        'Address': 'Rome, Italy',
-        'Contact number': '919811223344',
-        'Verification': 'Pending Review',
-      },
-    ),
-
-    // 2. Go live test flow responses
-    WhatsAppFlowResponseDto(
-      id: 'resp_golive_1',
-      sNo: 1,
-      userNumber: '919900112233',
-      flowName: 'Go live test',
-      responseTime: '29 Jul 2026, 04:00 PM',
-      name: 'Live Tester 1',
-      address: 'Main Street, NY',
-      contactNumber: '919900112233',
-      responseData: {
-        'User Number': '919900112233',
-        'Flow Name': 'Go live test',
-        'Response Time': '29 Jul 2026, 04:00 PM',
-        'Name': 'Live Tester 1',
-        'Address': 'Main Street, NY',
-        'Contact number': '919900112233',
-        'Environment': 'Production Live',
-        'Latency': '120ms',
-        'Test Status': 'Passed',
-      },
-    ),
-
-    // 3. support flow responses
-    WhatsAppFlowResponseDto(
-      id: 'resp_support_1',
-      sNo: 1,
-      userNumber: '919711889900',
-      flowName: 'support',
-      responseTime: '29 Jul 2026, 01:45 PM',
-      name: 'Karan Patel',
-      address: 'Sector 18, Noida',
-      contactNumber: '919711889900',
-      responseData: {
-        'User Number': '919711889900',
-        'Flow Name': 'support',
-        'Response Time': '29 Jul 2026, 01:45 PM',
-        'Name': 'Karan Patel',
-        'Address': 'Sector 18, Noida',
-        'Contact number': '919711889900',
-        'Issue Category': 'Billing & Invoicing',
-        'Priority': 'High',
-        'Support Ticket ID': 'SUP-8821',
-      },
-    ),
-
-    // 4. Api flow responses
-    WhatsAppFlowResponseDto(
-      id: 'resp_api_1',
-      sNo: 1,
-      userNumber: '919822334455',
-      flowName: 'Api',
-      responseTime: '29 Jul 2026, 05:00 PM',
-      name: 'API Webhook Service',
-      address: 'Cloud Infra East',
-      contactNumber: '919822334455',
-      responseData: {
-        'User Number': '919822334455',
-        'Flow Name': 'Api',
-        'Response Time': '29 Jul 2026, 05:00 PM',
-        'Name': 'API Webhook Service',
-        'Address': 'Cloud Infra East',
-        'Contact number': '919822334455',
-        'Endpoint': '/v1/whatsapp-flows/callback',
-        'Status Code': '200 OK',
-      },
-    ),
-
-    // 5. details flow responses (updated to Shipping flow responses)
-    WhatsAppFlowResponseDto(
-      id: 'resp_details_1',
-      sNo: 1,
-      userNumber: '919944659305',
-      flowName: 'Shipping',
-      responseTime: '30 Jul 2026, 01:25 PM',
-      name: 'Devi',
-      address: 'Abc',
-      contactNumber: '8523452145',
-      responseData: {
-        'userNumber': '919944659305',
-        'name': 'Devi',
-        'Address': 'Abc',
-        'Contact number': '8523452145',
-        'Response Time': '30 Jul 2026, 01:25 PM',
-        'Service Interested': 'Business Inquiry',
-      },
-    ),
-
-    // 6. data flow responses
-    WhatsAppFlowResponseDto(
-      id: 'resp_data_1',
-      sNo: 1,
-      userNumber: '919855667788',
-      flowName: 'data',
-      responseTime: '29 Jul 2026, 09:30 AM',
-      name: 'Data Collector 1',
-      address: 'Infopark, Kochi',
-      contactNumber: '919855667788',
-      responseData: {
-        'User Number': '919855667788',
-        'Flow Name': 'data',
-        'Response Time': '29 Jul 2026, 09:30 AM',
-        'Name': 'Data Collector 1',
-        'Address': 'Infopark, Kochi',
-        'Contact number': '919855667788',
-        'Accuracy Rating': '100%',
-        'Validation': 'Passed',
-      },
-    ),
-
-    // 7. appointment_flow_1 responses (Screenshot 2)
-    WhatsAppFlowResponseDto(
-      id: 'resp_appt_1',
-      sNo: 1,
-      userNumber: '917904532349',
-      flowName: 'appointment_flow_1',
-      responseTime: '28 Jul 2026, 05:55 PM',
-      name: 'Arjun Sharma',
-      address: '12 MG Road, Bengaluru',
-      contactNumber: '917904532349',
-      responseData: {
-        'userNumber': '917904532349',
-        'Enter your name': 'Arjun Sharma',
-        'Enter your address': '12 MG Road, Bengaluru',
-        'Enter your contact number': '917904532349',
-        'Response Time': '28 Jul 2026, 05:55 PM',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_appt_2',
-      sNo: 2,
-      userNumber: '919876543210',
-      flowName: 'appointment_flow_1',
-      responseTime: '27 Jul 2026, 03:10 PM',
-      name: 'Priya Patel',
-      address: '45 Park Street, Kolkata',
-      contactNumber: '919876543210',
-      responseData: {
-        'userNumber': '919876543210',
-        'Enter your name': 'Priya Patel',
-        'Enter your address': '45 Park Street, Kolkata',
-        'Enter your contact number': '919876543210',
-        'Response Time': '27 Jul 2026, 03:10 PM',
-      },
-    ),
-
-    // 8. Feedback Form responses (Screenshot 3)
-    WhatsAppFlowResponseDto(
-      id: 'resp_fb_1',
-      sNo: 1,
-      userNumber: '919840272300',
-      flowName: 'Feedback Form',
-      responseTime: '25 Jul 2026, 02:00 PM',
-      name: 'Feedback User',
-      responseData: {
-        'userNumber': '919840272300',
-        'Enter your rating': '5',
-        'Enter your feedback': 'Great experience!',
-        'Response Time': '25 Jul 2026, 02:00 PM',
-      },
-    ),
-
-    // 9. demo flow exact web response dataset (Screenshots 2-5)
-    WhatsAppFlowResponseDto(
-      id: 'resp_demo_1',
-      sNo: 1,
-      userNumber: '919751311181',
-      flowName: 'demo flow',
-      responseTime: '22/07/2026 10:25 AM',
-      name: 'Test',
-      responseData: {
-        'userNumber': '919751311181',
-        'Enter Your Username:': 'Test',
-        'Enter your Mail Id': 'Abc@gmail.com',
-        'Enter your password': 'lw346',
-        'Enter your number': '8025436548',
-        'Enter your passcode': '1234',
-        'Enter your age:': '39',
-        'Enter Date of Birth': '1986-07-22',
-        'Tell about yourself': 'Good',
-        'Your Gender': 'Female',
-        'Accept terms and conditions': 'yes',
-        'Give rating for our website': '5',
-        'upload your photo': 'View 1',
-        'Response Time': '22/07/2026 10:25 AM',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_demo_2',
-      sNo: 2,
-      userNumber: '919840272300',
-      flowName: 'demo flow',
-      responseTime: '15/07/2026 11:24 AM',
-      name: 'sakthi_8',
-      responseData: {
-        'userNumber': '919840272300',
-        'Enter Your Username:': 'sakthi_8',
-        'Enter your Mail Id': 'sree8sakthi@gmail.com',
-        'Enter your password': 'bjbknnk,ms',
-        'Enter your number': '9840272300',
-        'Enter your passcode': '8890',
-        'Enter your age:': '21',
-        'Enter Date of Birth': '2005-04-08',
-        'Tell about yourself': 'im sakthi sree',
-        'Your Gender': 'Female',
-        'Accept terms and conditions': 'yes',
-        'Give rating for our website': '5',
-        'upload your photo': '-',
-        'Response Time': '15/07/2026 11:24 AM',
-      },
-    ),
-    WhatsAppFlowResponseDto(
-      id: 'resp_demo_3',
-      sNo: 1,
-      userNumber: '919751311181',
-      flowName: 'demo_flow',
-      responseTime: '22/07/2026 10:25 AM',
-      name: 'Test',
-      responseData: {
-        'userNumber': '919751311181',
-        'Enter Your Username': 'Test',
-        'Enter your Mail Id': 'Abc@gmail.com',
-        'Enter your password': 'lw346',
-        'Enter your number': '8025436548',
-        'Enter your passcode': '1234',
-        'Enter your age': '39',
-        'Enter Date of Birth': '1986-07-22',
-        'Tell about yourself': 'Good',
-        'Your Gender': 'Female',
-        'Accept terms and conditions': 'yes',
-        'Give rating for our website': '5',
-        'upload your photo': 'View 1',
-        'Response Time': '22/07/2026 10:25 AM',
-      },
-    ),
-  ];
 
   /// Fetch WABA Live Status Summary metrics
   Future<WabaStatusDto> fetchWabaStatus() async {
@@ -664,46 +309,59 @@ class WhatsAppFlowsRepository {
     );
   }
 
-  /// Fetch WhatsApp Flows list with optional query and status filter
+  /// Recursively finds the first list of row maps in a response payload,
+  /// tolerating shapes like {data: [...]}, {flows: [...]}, {data: {flows: [...]}}
+  /// or {data: {data: [...]}}. Falls back to scanning every value for a list
+  /// of row maps so an unanticipated envelope key still parses.
+  static List? _findRowList(dynamic res, [int depth = 0]) {
+    if (res is List) return res;
+    if (res is Map && depth < 3) {
+      for (final key in ['data', 'flows', 'responses', 'result', 'docs', 'list', 'items', 'records']) {
+        final found = _findRowList(res[key], depth + 1);
+        if (found != null) return found;
+      }
+      // Generic sweep: any value holding a list of maps is treated as the rows.
+      for (final v in res.values) {
+        if (v is List && v.whereType<Map>().isNotEmpty) return v;
+      }
+      for (final v in res.values) {
+        if (v is Map) {
+          final found = _findRowList(v, depth + 1);
+          if (found != null && found.whereType<Map>().isNotEmpty) return found;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Fetch WhatsApp Flows list with optional query and status filter.
+  /// Returns exactly what the backend reports - no mock fallback - so the
+  /// list always mirrors my.askeva.io.
   Future<List<WhatsAppFlowDto>> fetchFlows({String? query, String? status}) async {
     List<WhatsAppFlowDto> results = [];
-    bool apiSuccess = false;
 
+    dynamic res;
     try {
-      dynamic res;
-      try {
-        res = await client.get('/whatsapp-flows/', query: {
-          if (query != null && query.isNotEmpty) 'q': query,
-          if (status != null && status.isNotEmpty && status != 'all') 'status': status,
-        });
-      } catch (_) {
-        res = await client.get('/whatsapp-flows', query: {
-          if (query != null && query.isNotEmpty) 'q': query,
-          if (status != null && status.isNotEmpty && status != 'all') 'status': status,
-        });
-      }
+      res = await client.get('/whatsapp-flows/', query: {
+        if (query != null && query.isNotEmpty) 'q': query,
+        if (status != null && status.isNotEmpty && status != 'all') 'status': status,
+      });
+    } catch (_) {
+      res = await client.get('/whatsapp-flows', query: {
+        if (query != null && query.isNotEmpty) 'q': query,
+        if (status != null && status.isNotEmpty && status != 'all') 'status': status,
+      });
+    }
 
-      List? list;
-      if (res is Map) {
-        if (res['data'] is List) {
-          list = res['data'] as List;
-        } else if (res['flows'] is List) {
-          list = res['flows'] as List;
-        } else if (res['data'] is Map && res['data']['flows'] is List) {
-          list = res['data']['flows'] as List;
-        }
-      } else if (res is List) {
-        list = res;
-      }
-
-      if (list != null && list.isNotEmpty) {
-        results = list.asMap().entries.map((e) => WhatsAppFlowDto.fromJson(e.value as Map<String, dynamic>, e.key)).toList();
-        apiSuccess = true;
-      }
-    } catch (_) {}
-
-    if (!apiSuccess || results.isEmpty) {
-      results = List.of(_mockFlows);
+    final list = _findRowList(res);
+    if (list != null) {
+      results = list
+          .whereType<Map>()
+          .toList()
+          .asMap()
+          .entries
+          .map((e) => WhatsAppFlowDto.fromJson(e.value.cast<String, dynamic>(), e.key))
+          .toList();
     }
 
     if (status != null && status.isNotEmpty && status != 'all') {
@@ -718,107 +376,73 @@ class WhatsAppFlowsRepository {
     return results;
   }
 
-  static List<WhatsAppFlowResponseDto> _generateResponsesForFlow(String flowName) {
-    return [
-      WhatsAppFlowResponseDto(
-        id: 'resp_${flowName}_1',
-        sNo: 1,
-        userNumber: '917845794200',
-        flowName: flowName,
-        responseTime: '09/01/2026 03:52 PM',
-        name: 'Test',
-        address: 'Tests',
-        contactNumber: '2145794.4',
-        responseData: {
-          'userNumber': '917845794200',
-          'Name': 'Test',
-          'Contact': '2145794.4',
-          'Email': 'Mirsha.johnson@gmail.com',
-          'Address': 'Tests',
-          'Response Time': '09/01/2026 03:52 PM',
-        },
-      ),
-      WhatsAppFlowResponseDto(
-        id: 'resp_${flowName}_2',
-        sNo: 2,
-        userNumber: '919042498025',
-        flowName: flowName,
-        responseTime: '30 Jul 2026, 02:15 PM',
-        name: 'Gshsh',
-        address: 'Bdjdjdj',
-        contactNumber: '4664946643',
-        responseData: {
-          'userNumber': '919042498025',
-          'Name': 'Gshsh',
-          'Contact': '4664946643',
-          'Email': 'Bshhsjsjg@bdh.com',
-          'Address': 'Bdjdjdj',
-          'Response Time': '30 Jul 2026, 02:15 PM',
-        },
-      ),
-      WhatsAppFlowResponseDto(
-        id: 'resp_${flowName}_3',
-        sNo: 3,
-        userNumber: '919944659305',
-        flowName: flowName,
-        responseTime: '30 Jul 2026, 01:25 PM',
-        name: 'Divya',
-        address: 'Abc',
-        contactNumber: '8854123654',
-        responseData: {
-          'userNumber': '919944659305',
-          'Name': 'Divya',
-          'Contact': '8854123654',
-          'Email': 'divya@gmail.com',
-          'Address': 'Abc',
-          'Response Time': '30 Jul 2026, 01:25 PM',
-        },
-      ),
-    ];
+
+  List<WhatsAppFlowResponseDto> _parseResponses(dynamic res) {
+    final list = _findRowList(res);
+    if (list == null) return const [];
+    return list
+        .whereType<Map>()
+        .toList()
+        .asMap()
+        .entries
+        .map((e) => WhatsAppFlowResponseDto.fromJson(e.value.cast<String, dynamic>(), e.key))
+        .toList();
   }
 
-  /// Fetch Flow Responses (all or flow-specific)
-  Future<List<WhatsAppFlowResponseDto>> fetchResponses({String? flowName, String? query}) async {
+  /// Fetch Flow Responses (all or flow-specific). Mirrors the backend
+  /// exactly - no mock fallback, so responses always match my.askeva.io.
+  /// Flow-specific routes are tried by id and by name; if none exist, the
+  /// global response list is filtered client-side (still real data).
+  Future<List<WhatsAppFlowResponseDto>> fetchResponses({String? flowName, String? flowId, String? query}) async {
     List<WhatsAppFlowResponseDto> results = [];
-    bool apiSuccess = false;
+    final q = {if (query != null && query.isNotEmpty) 'q': query};
 
-    try {
-      final path = (flowName != null && flowName.isNotEmpty)
-          ? '/whatsapp-flows/${Uri.encodeComponent(flowName)}/responses'
-          : '/whatsapp-flows/responses';
+    final hasFlow = (flowName != null && flowName.isNotEmpty) || (flowId != null && flowId.isNotEmpty);
+    Object? lastErr;
+    bool parsed = false;
 
-      final res = await client.get(path, query: {
-        if (query != null && query.isNotEmpty) 'q': query,
-      });
-
-      if (res is Map && res['data'] is List) {
-        final list = res['data'] as List;
-        results = list.asMap().entries.map((e) => WhatsAppFlowResponseDto.fromJson(e.value as Map<String, dynamic>, e.key)).toList();
-        apiSuccess = true;
-      } else if (res is List) {
-        results = res.asMap().entries.map((e) => WhatsAppFlowResponseDto.fromJson(e.value as Map<String, dynamic>, e.key)).toList();
-        apiSuccess = true;
-      }
-    } catch (_) {}
-
-    // If API endpoint was not reachable or returned empty list for flow, fallback to filtering mock responses or dynamic generator
-    if (!apiSuccess || results.isEmpty) {
-      if (flowName != null && flowName.trim().isNotEmpty) {
-        final fn = flowName.toLowerCase().trim();
-        final rawFn = flowName.trim();
-        
-        results = _mockResponses.where((r) =>
-            r.flowName.toLowerCase() == fn ||
-            r.flowName.toLowerCase().contains(fn) ||
-            fn.contains(r.flowName.toLowerCase()) ||
-            r.flowName.replaceAll('_', '').contains(fn.replaceAll('_', ''))).toList();
-
-        if (results.isEmpty) {
-          results = _generateResponsesForFlow(rawFn);
+    if (hasFlow) {
+      final idEnc = (flowId != null && flowId.isNotEmpty) ? Uri.encodeComponent(flowId) : null;
+      final nameEnc = (flowName != null && flowName.isNotEmpty) ? Uri.encodeComponent(flowName) : null;
+      final flowPaths = <String>[
+        if (idEnc != null) '/whatsapp-flows/$idEnc/responses',
+        if (nameEnc != null && nameEnc != idEnc) '/whatsapp-flows/$nameEnc/responses',
+        if (idEnc != null) '/whatsapp-flows/responses/$idEnc',
+        if (nameEnc != null) '/whatsapp-flows/responses/$nameEnc',
+      ];
+      for (final p in flowPaths) {
+        try {
+          final res = await client.get(p, query: q);
+          final found = _parseResponses(res);
+          parsed = true;
+          if (found.isNotEmpty) {
+            results = found;
+            break;
+          }
+        } catch (e) {
+          lastErr = e;
         }
-      } else {
-        results = List.of(_mockResponses);
       }
+      // Flow routes unavailable or empty: filter the global list by flow.
+      if (results.isEmpty) {
+        try {
+          final res = await client.get('/whatsapp-flows/responses', query: q);
+          final all = _parseResponses(res);
+          parsed = true;
+          final fn = (flowName ?? '').toLowerCase().trim();
+          results = all.where((r) {
+            final rn = r.flowName.toLowerCase().trim();
+            return (fn.isNotEmpty && (rn == fn || rn.contains(fn) || fn.contains(rn))) ||
+                (flowId != null && flowId.isNotEmpty && r.responseData['flowId']?.toString() == flowId);
+          }).toList();
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      if (!parsed && lastErr != null) throw lastErr;
+    } else {
+      final res = await client.get('/whatsapp-flows/responses', query: q);
+      results = _parseResponses(res);
     }
 
     if (query != null && query.trim().isNotEmpty) {
@@ -831,63 +455,43 @@ class WhatsAppFlowsRepository {
           (r.contactNumber != null && r.contactNumber!.toLowerCase().contains(q))).toList();
     }
 
-    return results;
+    // Newest responses first (web order); rows without a parseable time sink
+    // to the bottom in their original order. S.No is resequenced to match.
+    final indexed = results.asMap().entries.toList();
+    indexed.sort((a, b) {
+      final ta = a.value.parsedTime;
+      final tb = b.value.parsedTime;
+      if (ta == null && tb == null) return a.key.compareTo(b.key);
+      if (ta == null) return 1;
+      if (tb == null) return -1;
+      final cmp = tb.compareTo(ta);
+      return cmp != 0 ? cmp : a.key.compareTo(b.key);
+    });
+    return indexed.asMap().entries.map((e) => e.value.value.copyWithSNo(e.key + 1)).toList();
   }
 
-  /// Create a new WhatsApp Flow
+  /// Create a new WhatsApp Flow. Throws when the backend rejects it, so the
+  /// UI never reports a success the web wouldn't show.
   Future<WhatsAppFlowDto> createFlow({required String name, required String status}) async {
     final body = {
       'name': name,
       'status': status.toUpperCase(),
       'categories': ['OTHER'],
     };
-
-    try {
-      final res = await client.post('/whatsapp-flows', body: body);
-      if (res is Map) {
-        final newFlow = WhatsAppFlowDto.fromJson(res.cast<String, dynamic>(), _mockFlows.length);
-        _mockFlows.insert(0, newFlow);
-        return newFlow;
-      }
-    } catch (_) {}
-
-    final newFlow = WhatsAppFlowDto(
-      id: 'flow_${DateTime.now().millisecondsSinceEpoch}',
-      sNo: _mockFlows.length + 1,
-      name: name,
-      status: status.toUpperCase(),
-      responsesCount: 0,
-      createdAt: DateTime.now(),
-    );
-    _mockFlows.insert(0, newFlow);
-    return newFlow;
+    final res = await client.post('/whatsapp-flows', body: body);
+    final map = (res is Map)
+        ? ((res['data'] is Map) ? (res['data'] as Map).cast<String, dynamic>() : res.cast<String, dynamic>())
+        : <String, dynamic>{};
+    return WhatsAppFlowDto.fromJson(map.isNotEmpty ? map : {'name': name, 'status': status.toUpperCase()}, 0);
   }
 
-  /// Update WhatsApp Flow Status (e.g., DRAFT -> PUBLISHED -> DEPRECATED)
+  /// Update WhatsApp Flow Status (e.g., DRAFT -> PUBLISHED -> DEPRECATED).
   Future<void> updateFlowStatus(String flowId, String newStatus) async {
-    try {
-      await client.patch('/whatsapp-flows/$flowId', body: {'status': newStatus.toUpperCase()});
-    } catch (_) {}
-
-    final idx = _mockFlows.indexWhere((f) => f.id == flowId);
-    if (idx != -1) {
-      final existing = _mockFlows[idx];
-      _mockFlows[idx] = WhatsAppFlowDto(
-        id: existing.id,
-        sNo: existing.sNo,
-        name: existing.name,
-        status: newStatus.toUpperCase(),
-        responsesCount: existing.responsesCount,
-        createdAt: existing.createdAt,
-      );
-    }
+    await client.patch('/whatsapp-flows/${Uri.encodeComponent(flowId)}', body: {'status': newStatus.toUpperCase()});
   }
 
-  /// Delete or deprecate WhatsApp Flow
+  /// Delete or deprecate WhatsApp Flow.
   Future<void> deleteFlow(String flowId) async {
-    try {
-      await client.delete('/whatsapp-flows/$flowId');
-    } catch (_) {}
-    _mockFlows.removeWhere((f) => f.id == flowId);
+    await client.delete('/whatsapp-flows/${Uri.encodeComponent(flowId)}');
   }
 }

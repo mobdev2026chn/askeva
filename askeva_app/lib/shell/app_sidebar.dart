@@ -65,8 +65,10 @@ class AppSidebar extends StatelessWidget {
       return false;
     }
 
-    // Always allow Dashboard & Profile for any logged-in user
-    if (route == AppRoute.dashboard || route == AppRoute.profile) {
+    // Profile is always reachable. Dashboard is its own permission module on
+    // the web ('dashboard' key), so for restricted users it is resolved below
+    // against their grants like any other module.
+    if (route == AppRoute.profile) {
       return true;
     }
 
@@ -114,7 +116,12 @@ class AppSidebar extends StatelessWidget {
     }
 
     if (types.isNotEmpty) {
-      final hasChat = types.any((t) => t.contains('chat') || t.contains('compose') || t.contains('inbox'));
+      // Each sidebar entry maps 1:1 to its own web permission module —
+      // a 'chat' grant must not surface Compose or Contacts, matching the
+      // web sidebar (my.askeva.io) for restricted agents.
+      final hasDashboard = types.any((t) => t.contains('dashboard'));
+      final hasChat = types.any((t) => t.contains('chat') || t.contains('inbox'));
+      final hasCompose = types.any((t) => t.contains('compose'));
       final hasLeads = types.any((t) => t.contains('lead'));
       final hasAppointments = types.any((t) => t.contains('appointment') || t.contains('booking') || t.contains('calendar'));
       final hasTicketing = types.any((t) => t.contains('ticket'));
@@ -122,14 +129,17 @@ class AppSidebar extends StatelessWidget {
       final hasFlows = types.any((t) => t.contains('flow'));
       final hasReports = types.any((t) => t.contains('report') || t.contains('log') || t.contains('analytics'));
       final hasPayments = types.any((t) => t.contains('payment') || t.contains('billing') || t.contains('fund'));
-      final hasContacts = types.any((t) => t.contains('contact') || t.contains('chat') || t.contains('lead'));
+      final hasContacts = types.any((t) => t.contains('contact'));
 
       switch (route) {
+        case AppRoute.dashboard:
+          return hasDashboard;
         case AppRoute.chats:
-        case AppRoute.compose:
           return hasChat;
+        case AppRoute.compose:
+          return hasCompose;
         case AppRoute.contacts:
-          return hasContacts || hasChat || hasLeads;
+          return hasContacts;
         case AppRoute.leads:
           return hasLeads;
         case AppRoute.appointments:
@@ -183,52 +193,46 @@ class AppSidebar extends StatelessWidget {
     if (perms.isNotEmpty) {
       switch (route) {
         case AppRoute.dashboard:
-          return true;
+          return checkKey(['dashboard']);
         case AppRoute.whatsappFlows:
           return checkKey(['whatsappFlows', 'whatsapp_flows', 'flows', 'flow']);
         case AppRoute.compose:
-          return checkKey(['compose', 'chat', 'chats']);
+          return checkKey(['compose']);
         case AppRoute.contacts:
-          return checkKey(['contacts', 'uiContacts', 'chat', 'leads']);
+          return checkKey(['contacts', 'uiContacts']);
         case AppRoute.chats:
           return checkKey(['chat', 'chats']);
         case AppRoute.catalog:
-          return checkKey(['catalogs', 'orders', 'catalog']);
+          return checkKey(['catalogs', 'orders', 'coupons', 'catalog']);
         case AppRoute.payments:
-          return checkKey(['payments', 'payment', 'orders']);
+          return checkKey(['transactions', 'paymentConfiguration', 'paymentNotification', 'payments', 'payment']);
         case AppRoute.leads:
-          return checkKey(['leadsMain', 'leadsDashboard', 'leads', 'lead']);
+          return checkKey(['leadsMain', 'leadsDashboard', 'leadsConfigurations', 'leads', 'lead']);
         case AppRoute.appointments:
-          return checkKey(['appointments', 'calendar', 'appointment', 'bookings']);
+          return checkKey(['appointmentsDashboard', 'bookings', 'appointmentsConfiguration', 'appointmentsPayments', 'appointments', 'appointment', 'calendar']);
         case AppRoute.ticketing:
-          return checkKey(['tickets', 'ticketing', 'ticket']);
+          return checkKey(['ticketsDashboard', 'ticketsMain', 'ticketSettings', 'tickets', 'ticketing', 'ticket']);
         case AppRoute.reports:
           return checkKey(['broadcastLogs', 'apiLogs', 'scheduleLogs', 'reports', 'report']);
         case AppRoute.settings:
-          return checkKey(['settings', 'agentRoles', 'roleAccess']);
+          return checkKey(['agentSetting', 'apiSettings', 'qrCode', 'userAttributes', 'settings', 'agentRoles', 'roleAccess']);
         case AppRoute.profile:
           return true;
       }
     }
 
-    // 3. Fallback agent module matching (matches Chat, Leads, Appointments, Ticketing)
+    // 3. Fallback for agent accounts whose profile carries no permission data:
+    // mirror the web's default agent sidebar (Chat, Leads, Appointments,
+    // Ticketing only — no Dashboard, Compose or Contacts).
     if (role == 'agent' || role == 'subagent' || role == 'staff' || role == 'agentrole' || email.contains('madhan001')) {
       switch (route) {
         case AppRoute.chats:
-        case AppRoute.compose:
-        case AppRoute.contacts:
         case AppRoute.leads:
         case AppRoute.appointments:
         case AppRoute.ticketing:
           return true;
-        case AppRoute.catalog:
-        case AppRoute.payments:
-        case AppRoute.whatsappFlows:
-        case AppRoute.reports:
-        case AppRoute.settings:
-          return false;
         default:
-          return true;
+          return false;
       }
     }
 

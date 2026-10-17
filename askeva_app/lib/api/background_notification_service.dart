@@ -128,6 +128,7 @@ class BackgroundNotificationService with WidgetsBindingObserver {
             final body = (item['body'] ?? item['message'] ?? 'New notification received').toString().trim();
 
             await LocalNotificationService.showNotification(
+              id: id.hashCode.abs() % 2147483647,
               title: title.isNotEmpty ? title : 'Lead Notification',
               body: body.isNotEmpty ? body : 'New notification received',
               email: email,

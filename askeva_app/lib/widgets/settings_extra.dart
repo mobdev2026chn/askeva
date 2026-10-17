@@ -92,6 +92,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
     String role,
     String mobile,
     bool active,
+    bool locked,
     bool chatAgent,
     bool leads,
     bool appointment,
@@ -130,6 +131,9 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
           final hasAppt = typeList.any((t) => t.contains('appointment') || t.contains('booking')) || agentType['appointment'] == true || agentType['appointment'] == 'true';
           final hasTicket = typeList.any((t) => t.contains('ticket')) || agentType['ticketing'] == true || agentType['ticketing'] == 'true';
 
+          final lockRaw = m['lock'] ?? m['locked'] ?? m['isLocked'] ?? m['loginRestricted'] ?? m['lockUser'];
+          final isLocked = lockRaw == true || lockRaw == 1 || lockRaw.toString().toLowerCase() == 'true' || lockRaw.toString().toLowerCase() == 'locked';
+
           return (
             id: (m['_id'] ?? m['id'] ?? '').toString(),
             name: (m['username'] ?? m['name'] ?? 'Agent').toString(),
@@ -137,6 +141,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
             role: (m['role'] ?? 'agent').toString(),
             mobile: (m['mobilenumber'] ?? m['mobile'] ?? '').toString(),
             active: (m['status'] ?? m['active'] ?? true) != false,
+            locked: isLocked,
             chatAgent: hasChat,
             leads: hasLeads,
             appointment: hasAppt,
@@ -253,10 +258,34 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                       ),
                       const SizedBox(width: 4),
                       Expanded(
-                        child: Text(
-                          _agents[i].name,
-                          style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
-                          overflow: TextOverflow.ellipsis,
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                _agents[i].name,
+                                style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (_agents[i].locked) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEE2E2),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.lock_rounded, size: 11, color: AppColors.danger),
+                                    const SizedBox(width: 3),
+                                    Text('Locked', style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.danger)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                       _toggle(_agents[i].active, () {
@@ -269,6 +298,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                             role: a.role,
                             mobile: a.mobile,
                             active: !a.active,
+                            locked: a.locked,
                             chatAgent: a.chatAgent,
                             leads: a.leads,
                             appointment: a.appointment,
@@ -462,6 +492,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                 Navigator.of(ctx).pop();
                 _showChangePassword(agent);
               }),
+              _actionRow(
+                agent.locked ? Icons.lock_open_rounded : Icons.lock_person_outlined,
+                agent.locked ? 'Unlock User' : 'Lock User',
+                () {
+                  Navigator.of(ctx).pop();
+                  _confirmLockToggle(agent);
+                },
+              ),
               _actionRow(Icons.delete_outline_rounded, 'Delete', () {
                 Navigator.of(ctx).pop();
                 _confirmDelete(agent);
@@ -610,6 +648,69 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
               }
             },
             child: Text('Delete', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Web parity: "Lock User" / "Unlock User" confirmation. A locked agent
+  /// cannot log in ("Account login restricted by Admin").
+  void _confirmLockToggle(dynamic agent) {
+    final bool lock = !(agent.locked as bool);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Icon(lock ? Icons.lock_person_outlined : Icons.lock_open_rounded, size: 20, color: lock ? AppColors.danger : AppColors.evaGreenDeep),
+            const SizedBox(width: 8),
+            Text(lock ? 'Lock User' : 'Unlock User', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Are you sure you want to ${lock ? 'lock' : 'unlock'} ${agent.name}?',
+              style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              lock
+                  ? 'Locking this user will prevent them from logging in to the system.'
+                  : 'Unlocking this user will restore their access to the system.',
+              style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.of(ctx).pop();
+              setState(() => _loading = true);
+              try {
+                await AppScope.of(context).agents.setAgentLock(agent.id, lock);
+                _snack(context, lock ? 'Agent locked — login restricted' : 'Agent unlocked — access restored');
+                _load();
+              } catch (e) {
+                _snack(context, 'Failed to ${lock ? 'lock' : 'unlock'} agent: $e', isError: true);
+                setState(() => _loading = false);
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: lock ? AppColors.danger : AppColors.evaGreen,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text(lock ? 'Lock' : 'Unlock', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
           ),
         ],
       ),

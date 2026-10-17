@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'api_client.dart';
 import 'dto.dart';
 import 'session.dart';
@@ -72,11 +73,20 @@ class AppointmentsRepository {
   /// POST /v1/booking-configuration/appointments
   Future<void> createAppointment(Map<String, dynamic> body) async {
     await client.post('/booking-configuration/appointments', body: body);
+    triggerAppointmentAlert('newBooking', body);
   }
 
   /// PATCH /v1/booking-configuration/appointments/{id} (status / reschedule / complete)
   Future<void> updateAppointment(String id, Map<String, dynamic> body) async {
     await client.patch('/booking-configuration/appointments/$id', body: body);
+    final status = (body['status'] ?? '').toString().toLowerCase();
+    if (status.contains('reschedule')) {
+      triggerAppointmentAlert('reschedule', {'id': id, ...body});
+    } else if (status.contains('cancel')) {
+      triggerAppointmentAlert('cancellation', {'id': id, ...body});
+    } else if (status.contains('complete')) {
+      triggerAppointmentAlert('completion', {'id': id, ...body});
+    }
   }
 
   /// GET /v1/booking-configuration/
@@ -309,6 +319,132 @@ class AppointmentsRepository {
       try {
         await client.post('/booking-configuration/template-config', body: body);
       } catch (_) {}
+    }
+  }
+
+  /// Triggers automated Business Alert (and User Alert) for an appointment event
+  Future<void> triggerAppointmentAlert(String alertKey, Map<String, dynamic> apptData) async {
+    try {
+      // 1. Business Alerts -> sends to assigned agent / manager
+      final bizAlerts = await fetchNotificationConfigurations('business');
+      final bizConfig = bizAlerts[alertKey] ?? bizAlerts['businessAlert'];
+      if (bizConfig is Map && (bizConfig['enabled'] != false && bizConfig['active'] != false)) {
+        final tname = (bizConfig['templateName'] ?? bizConfig['name'] ?? bizConfig['template']?['name'] ?? '').toString();
+        final rawMap = bizConfig['variableMappings'] ?? bizConfig['mappings'] ?? bizConfig['formData']?['variableMappings'];
+        Map<String, String> mappings = {};
+        if (rawMap is Map) {
+          mappings = Map<String, String>.from(rawMap.map((k, v) => MapEntry(k.toString(), v.toString())));
+        }
+
+        // Resolve agent mobile dynamically
+        String rawAgentMobile = (bizConfig['recipientNumber'] ?? bizConfig['recipient'] ?? '').toString();
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          rawAgentMobile = (apptData['managerPhone'] ?? apptData['agentMobile'] ?? apptData['agentPhone'] ?? '').toString();
+        }
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          final manager = (apptData['manager'] ?? apptData['agent'] ?? apptData['assignedTo'] ?? '').toString().trim();
+          if (manager.replaceAll(RegExp(r'\D'), '').length >= 10) {
+            rawAgentMobile = manager;
+          } else if (manager.isNotEmpty) {
+            try {
+              final agentsRes = await client.get('/agents/agents', query: {'activeOnly': 'true'});
+              List rawList = [];
+              if (agentsRes is Map && agentsRes['data'] is List) rawList = agentsRes['data'];
+              else if (agentsRes is List) rawList = agentsRes;
+              final match = rawList.firstWhere(
+                (a) => a is Map && (
+                  (a['name']?.toString().toLowerCase() == manager.toLowerCase()) ||
+                  (a['email']?.toString().toLowerCase() == manager.toLowerCase()) ||
+                  (a['id']?.toString() == manager) ||
+                  (a['_id']?.toString() == manager)
+                ),
+                orElse: () => null,
+              );
+              if (match != null && match is Map) {
+                rawAgentMobile = (match['mobile'] ?? match['phone'] ?? match['contactNumber'] ?? '').toString();
+              }
+            } catch (_) {}
+          }
+        }
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          try {
+            final userRes = await client.get('/users/profile');
+            if (userRes is Map) {
+              final u = (userRes['data'] is Map) ? userRes['data'] : userRes;
+              rawAgentMobile = (u['mobile'] ?? u['phone'] ?? u['contactNumber'] ?? '').toString();
+            }
+          } catch (_) {}
+        }
+
+        var cleanDigits = rawAgentMobile.replaceAll(RegExp(r'\D'), '');
+        if (cleanDigits.startsWith('9191') && cleanDigits.length >= 12) {
+          cleanDigits = cleanDigits.substring(4);
+        } else if (cleanDigits.startsWith('91') && cleanDigits.length >= 11 && cleanDigits.length <= 13) {
+          cleanDigits = cleanDigits.substring(2);
+        }
+        if (cleanDigits.length == 10) {
+          cleanDigits = '91$cleanDigits';
+        }
+        final agentPhone = cleanDigits.isNotEmpty ? '+$cleanDigits' : '';
+
+        if (tname.isNotEmpty && agentPhone.length > 5) {
+          final variables = <String, dynamic>{};
+          mappings.forEach((varKey, fieldKey) {
+            variables[varKey] = (apptData[fieldKey] ?? '').toString();
+          });
+
+          await client.post('/lead-configuration/send-template', body: {
+            'templateName': tname,
+            'recipient': agentPhone,
+            'variables': variables,
+            'language': 'en',
+          });
+          if (kDebugMode) {
+            debugPrint('[AppointmentsRepository] Business Alert template sent to agent $agentPhone for event $alertKey');
+          }
+        }
+      }
+
+      // 2. User Alerts -> sends to customer
+      final userAlerts = await fetchNotificationConfigurations('user');
+      final userConfig = userAlerts[alertKey] ?? userAlerts['userAlert'];
+      if (userConfig is Map && (userConfig['enabled'] != false && userConfig['active'] != false)) {
+        final tname = (userConfig['templateName'] ?? userConfig['name'] ?? userConfig['template']?['name'] ?? '').toString();
+        final rawMap = userConfig['variableMappings'] ?? userConfig['mappings'] ?? userConfig['formData']?['variableMappings'];
+        Map<String, String> mappings = {};
+        if (rawMap is Map) {
+          mappings = Map<String, String>.from(rawMap.map((k, v) => MapEntry(k.toString(), v.toString())));
+        }
+
+        var rawUserMobile = (apptData['mobile'] ?? apptData['phone'] ?? '').toString().replaceAll(RegExp(r'\D'), '');
+        if (rawUserMobile.startsWith('9191') && rawUserMobile.length >= 12) {
+          rawUserMobile = rawUserMobile.substring(4);
+        } else if (rawUserMobile.startsWith('91') && rawUserMobile.length >= 11 && rawUserMobile.length <= 13) {
+          rawUserMobile = rawUserMobile.substring(2);
+        }
+        if (rawUserMobile.length == 10) {
+          rawUserMobile = '91$rawUserMobile';
+        }
+        final userPhone = rawUserMobile.isNotEmpty ? '+$rawUserMobile' : '';
+
+        if (tname.isNotEmpty && userPhone.length > 5) {
+          final variables = <String, dynamic>{};
+          mappings.forEach((varKey, fieldKey) {
+            variables[varKey] = (apptData[fieldKey] ?? '').toString();
+          });
+
+          await client.post('/lead-configuration/send-template', body: {
+            'templateName': tname,
+            'recipient': userPhone,
+            'variables': variables,
+            'language': 'en',
+          });
+        }
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AppointmentsRepository] triggerAppointmentAlert error: $e');
+      }
     }
   }
 }

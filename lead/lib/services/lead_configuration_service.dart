@@ -400,10 +400,70 @@ class LeadConfigurationService {
 
       // 2. Business Alert -> sends to business / agent contact number
       final businessAlert = alerts['businessAlert'] as Map<String, dynamic>?;
-      if (businessAlert != null && businessAlert['active'] == true) {
+      if (businessAlert != null && (businessAlert['active'] == true || businessAlert['enabled'] == true)) {
         final template = businessAlert['template'] as Map<String, dynamic>?;
-        final mappings = businessAlert['formData']?['variableMappings'] as Map<String, dynamic>?;
-        final rawAgentMobile = (businessAlert['recipientNumber'] ?? businessAlert['formData']?['recipientNumber'] ?? '').toString();
+        final mappings = (businessAlert['formData']?['variableMappings'] ?? businessAlert['variableMappings']) as Map<String, dynamic>?;
+
+        // Resolve agent mobile from multiple candidate sources
+        String rawAgentMobile = (businessAlert['recipientNumber'] ?? businessAlert['formData']?['recipientNumber'] ?? '').toString();
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          rawAgentMobile = (leadData['agentMobile'] ??
+                  leadData['agentPhone'] ??
+                  leadData['agentNumber'] ??
+                  leadData['assignedAgentMobile'] ??
+                  leadData['assignedAgentPhone'] ??
+                  '')
+              .toString();
+        }
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          final assignedTo = (leadData['assignedTo'] ?? leadData['assigned'] ?? '').toString().trim();
+          if (assignedTo.replaceAll(RegExp(r'\D'), '').length >= 10) {
+            rawAgentMobile = assignedTo;
+          } else if (assignedTo.isNotEmpty) {
+            try {
+              final resp = await http.get(
+                Uri.parse('$baseUrl/v1/agents/agents?activeOnly=true'),
+                headers: headers,
+              );
+              if (resp.statusCode == 200) {
+                final d = jsonDecode(resp.body);
+                List rawList = [];
+                if (d is Map && d['data'] is List) {
+                  rawList = d['data'];
+                } else if (d is List) {
+                  rawList = d;
+                }
+                final match = rawList.firstWhere(
+                  (a) => a is Map && (
+                    (a['name']?.toString().toLowerCase() == assignedTo.toLowerCase()) ||
+                    (a['email']?.toString().toLowerCase() == assignedTo.toLowerCase()) ||
+                    (a['displayName']?.toString().toLowerCase() == assignedTo.toLowerCase()) ||
+                    (a['id']?.toString() == assignedTo) ||
+                    (a['_id']?.toString() == assignedTo)
+                  ),
+                  orElse: () => null,
+                );
+                if (match != null && match is Map) {
+                  rawAgentMobile = (match['mobile'] ?? match['phone'] ?? match['contactNumber'] ?? '').toString();
+                }
+              }
+            } catch (_) {}
+          }
+        }
+        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
+          try {
+            final resp = await http.get(
+              Uri.parse('$baseUrl/v1/users/profile'),
+              headers: headers,
+            );
+            if (resp.statusCode == 200) {
+              final d = jsonDecode(resp.body);
+              final u = (d is Map && d['data'] is Map) ? d['data'] : d;
+              rawAgentMobile = (u['mobile'] ?? u['phone'] ?? u['contactNumber'] ?? '').toString();
+            }
+          } catch (_) {}
+        }
+
         var cleanAgentMobile = rawAgentMobile.replaceAll(RegExp(r'[^\d]'), '');
         if (cleanAgentMobile.startsWith('9191') && cleanAgentMobile.length >= 12) {
           cleanAgentMobile = cleanAgentMobile.substring(4);
@@ -432,15 +492,21 @@ class LeadConfigurationService {
             'language': template['language'] ?? 'en',
           };
 
-          await http.post(
+          final res = await http.post(
             Uri.parse('$baseUrl/v1/lead-configuration/send-template'),
             headers: headers,
             body: jsonEncode(payload),
           );
+          if (kDebugMode) {
+            debugPrint('[LeadConfigurationService] Business Alert sent to $agentMobile: status ${res.statusCode}');
+          }
+        } else {
+          if (kDebugMode) {
+            debugPrint('[LeadConfigurationService] Business Alert skipped: template=$template, agentMobile=$agentMobile');
+          }
         }
       }
     } catch (e) {
-      // Log silently to avoid breaking lead creation flow
       if (kDebugMode) {
         debugPrint('[LeadConfigurationService] triggerAlertsOnLeadCreation error: $e');
       }

@@ -274,6 +274,34 @@ class AgentsRepository {
     await client.post('/agents/agent-password', body: body);
   }
 
+  /// POST /v1/agents/lock — the web's "Lock User" action. A locked agent
+  /// cannot log in ("Account login restricted by Admin"); unlocking restores
+  /// access. Tries the route variants the backend may expose.
+  Future<void> setAgentLock(String id, bool lock) async {
+    final body = {
+      'id': id,
+      'agentId': id,
+      '_id': id,
+      'lock': lock,
+      'locked': lock,
+    };
+    Object? lastErr;
+    for (final attempt in [
+      () => client.post('/agents/lock', body: body),
+      () => client.patch('/agents/agents/$id/lock', body: {'lock': lock}),
+      () => client.post('/agents/agents/$id/lock', body: {'lock': lock}),
+      () => client.post('/agents/agent-lock', body: body),
+    ]) {
+      try {
+        await attempt();
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr!;
+  }
+
   /// GET /v1/users/agentroles -> { data:[ { _id, role_name, status, permissions } ] }
   Future<List<Map<String, dynamic>>> fetchRoles() async {
     final res = await client.get('/users/agentroles');

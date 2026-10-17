@@ -28,13 +28,33 @@ class ChatRepository {
     if (tag != null && tag.isNotEmpty) {
       query['tag'] = tag;
     }
+    if (filter.isNotEmpty && filter != 'live' && filter != 'all') {
+      query['filter'] = filter;
+    }
 
-    List<ChatRoomDto> parseRooms(List<dynamic> rawList) {
+    List<ChatRoomDto> parseRooms(List<dynamic> rawList, {bool isUnreadEndpoint = false}) {
       final List<ChatRoomDto> result = [];
       for (final item in rawList) {
         if (item is Map) {
           try {
-            result.add(ChatRoomDto.fromJson(item.cast<String, dynamic>()));
+            final parsed = ChatRoomDto.fromJson(item.cast<String, dynamic>());
+            if (isUnreadEndpoint && parsed.unread <= 0) {
+              result.add(ChatRoomDto(
+                userNumber: parsed.userNumber,
+                userName: parsed.userName,
+                lastMsg: parsed.lastMsg,
+                unread: 1,
+                updatedAt: parsed.updatedAt,
+                intervene: parsed.intervene,
+                lastMessageRead: false,
+                tags: parsed.tags,
+                labels: parsed.labels,
+                isProspect: parsed.isProspect,
+                isHistory: parsed.isHistory,
+              ));
+            } else {
+              result.add(parsed);
+            }
           } catch (e) {
             dev.log('[Rooms] Error parsing room item: $e');
           }
@@ -45,7 +65,8 @@ class ChatRepository {
 
     final endpoints = <String>[
       '/chat/session/$offset/$limit/$filter/$s',
-      '/chat/session/$offset/$limit/live/$s',
+      if (filter != 'live') '/chat/session/$offset/$limit/live/$s',
+      '/chat/session/$offset/$limit/all/$s',
     ];
 
     for (final ep in endpoints) {
@@ -67,7 +88,8 @@ class ChatRepository {
             (res is List ? res : const []);
         dev.log('[Rooms] $ep -> ${rooms.length} rooms');
         if (rooms.isNotEmpty) {
-          return parseRooms(rooms);
+          final isUnreadEndpoint = ep.contains('/unread/');
+          return parseRooms(rooms, isUnreadEndpoint: isUnreadEndpoint);
         }
       } catch (e) {
         dev.log('[Rooms] $ep error: $e');
@@ -75,6 +97,98 @@ class ChatRepository {
     }
 
     return const [];
+  }
+
+  // ---------------------------------------------------------------------
+  // Chat labels (mirrors my.askeva.io Live Chat labels: /v1/chat/labels)
+  // ---------------------------------------------------------------------
+
+  List<ChatLabelDto> _parseLabels(dynamic res) {
+    dynamic list = res;
+    if (res is Map) {
+      list = res['data'] ?? res['labels'] ?? res['result'] ?? res['list'];
+      if (list is Map) list = list['labels'] ?? list['data'];
+    }
+    if (list is List) {
+      return list
+          .map((e) => e is Map
+              ? ChatLabelDto.fromJson(e.cast<String, dynamic>())
+              : ChatLabelDto(id: e.toString(), name: e.toString(), color: ''))
+          .where((l) => l.name.isNotEmpty)
+          .toList();
+    }
+    return const [];
+  }
+
+  /// GET /v1/chat/labels -> the account's label list (name + color).
+  Future<List<ChatLabelDto>> fetchChatLabels() async {
+    Object? lastErr;
+    for (final ep in ['/chat/labels', '/chat/label']) {
+      try {
+        final res = await client.get(ep);
+        return _parseLabels(res);
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr!;
+  }
+
+  /// POST /v1/chat/labels { name, color } -> creates a label.
+  Future<void> createChatLabel({required String name, required String color}) async {
+    final body = {'name': name, 'label': name, 'color': color};
+    Object? lastErr;
+    for (final ep in ['/chat/labels', '/chat/label']) {
+      try {
+        await client.post(ep, body: body);
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr!;
+  }
+
+  /// DELETE /v1/chat/labels/{id} -> removes a label from the account.
+  Future<void> deleteChatLabel(String id) async {
+    final enc = Uri.encodeComponent(id);
+    Object? lastErr;
+    for (final ep in ['/chat/labels/$enc', '/chat/label/$enc']) {
+      try {
+        await client.delete(ep);
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr!;
+  }
+
+  /// Assigns (replaces) the labels on one contact. The web caps this at
+  /// 5 labels per contact; callers enforce that before calling.
+  Future<void> assignChatLabels({required String userNumber, required List<ChatLabelDto> labels}) async {
+    final body = {
+      'userNumber': userNumber,
+      'number': userNumber,
+      'labels': labels.map((l) => l.name).toList(),
+      'labelIds': labels.map((l) => l.id).toList(),
+    };
+    Object? lastErr;
+    for (final attempt in [
+      () => client.post('/chat/labels/assign', body: body),
+      () => client.put('/chat/labels/assign', body: body),
+      () => client.post('/chat/label/assign', body: body),
+      () => client.post('/chat/assign-label', body: body),
+      () => client.patch('/chat/labels', body: body),
+    ]) {
+      try {
+        await attempt();
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr!;
   }
 
   /// GET /v1/chat/history/{offset}/{limit}/{filter}/{search}
@@ -189,6 +303,39 @@ class ChatRepository {
       'type': 'text',
       'data': {'body': text},
     });
+  }
+
+  /// POST /v1/chat/sendchat  { toNumber, type: 'reaction', data: { message_id, emoji } }
+  Future<void> sendReaction({
+    required String toNumber,
+    required String messageId,
+    required String emoji,
+  }) async {
+    final body = {
+      'toNumber': toNumber,
+      'type': 'reaction',
+      'data': {
+        'message_id': messageId,
+        'messageId': messageId,
+        'emoji': emoji,
+      },
+      'message_id': messageId,
+      'messageId': messageId,
+      'emoji': emoji,
+    };
+
+    Object? lastErr;
+    for (final ep in ['/chat/sendchat', '/chat/reaction', '/chat/send-reaction']) {
+      try {
+        await client.post(ep, body: body);
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (lastErr != null) {
+      dev.log('[ChatRepository] sendReaction note: $lastErr');
+    }
   }
 
   /// GET /v1/chat/customer-journey -> { data:[ events ] }
@@ -418,11 +565,64 @@ class ChatRepository {
     return const [];
   }
 
-  /// GET /v1/templates/approved -> approved WhatsApp templates.
+  DateTime? _parseTemplateDate(Map<String, dynamic> t) {
+    for (final key in const ['createdAt', 'created_at', 'updatedAt', 'updated_at', 'timestamp', 'date', 'time', 'createdDate']) {
+      final val = t[key];
+      if (val != null) {
+        if (val is DateTime) return val;
+        final parsed = DateTime.tryParse(val.toString());
+        if (parsed != null) return parsed;
+        final numVal = int.tryParse(val.toString());
+        if (numVal != null) {
+          if (numVal > 1000000000000) {
+            return DateTime.fromMillisecondsSinceEpoch(numVal);
+          } else if (numVal > 1000000000) {
+            return DateTime.fromMillisecondsSinceEpoch(numVal * 1000);
+          }
+        }
+      }
+    }
+    final id = (t['_id'] ?? t['id'] ?? '').toString();
+    if (id.length == 24 && RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(id)) {
+      try {
+        final seconds = int.parse(id.substring(0, 8), radix: 16);
+        return DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// GET /v1/templates/approved -> approved WhatsApp templates (recently added first).
   Future<List<Map<String, dynamic>>> fetchApprovedTemplates() async {
     final res = await client.get('/templates/approved');
     final list = (res is Map && res['data'] is List) ? res['data'] as List : (res is List ? res : const []);
-    return list.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+    final maps = list.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+
+    final indexed = maps.asMap().entries.toList();
+    indexed.sort((entryA, entryB) {
+      final a = entryA.value;
+      final b = entryB.value;
+      final dateA = _parseTemplateDate(a);
+      final dateB = _parseTemplateDate(b);
+      if (dateA != null && dateB != null && !dateA.isAtSameMomentAs(dateB)) {
+        return dateB.compareTo(dateA);
+      }
+      if (dateA != null && dateB == null) return -1;
+      if (dateA == null && dateB != null) return 1;
+
+      final idA = (a['_id'] ?? a['id'] ?? '').toString();
+      final idB = (b['_id'] ?? b['id'] ?? '').toString();
+      if (idA.length == 24 && idB.length == 24 &&
+          RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(idA) &&
+          RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(idB)) {
+        final cmp = idB.compareTo(idA);
+        if (cmp != 0) return cmp;
+      }
+
+      return entryB.key.compareTo(entryA.key);
+    });
+
+    return indexed.map((e) => e.value).toList();
   }
 
   /// POST /v1/templates/send/{templateId}/{method}  { toNumber, ... }

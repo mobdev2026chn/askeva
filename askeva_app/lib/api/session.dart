@@ -12,8 +12,19 @@ class Session extends ChangeNotifier {
   String? email;
   String? role;
   Map<String, dynamic>? profile;
+  DateTime? loginAt;
 
-  bool get isAuthenticated => token != null && token!.isNotEmpty;
+  /// Matches the web app's (my.askeva.io) session length: a saved login is
+  /// valid for 7 days, after which the user must sign in again even if the
+  /// server hasn't yet rejected the token.
+  static const Duration sessionTtl = Duration(days: 7);
+
+  bool get isAuthenticated => token != null && token!.isNotEmpty && !isSessionExpired;
+
+  bool get isSessionExpired {
+    if (loginAt == null) return false; // unknown age (e.g. pre-upgrade session) — let the server decide
+    return DateTime.now().difference(loginAt!) > sessionTtl;
+  }
 
   static const _kToken = 'auth_token';
   static const _kRoom = 'auth_room_id';
@@ -22,6 +33,7 @@ class Session extends ChangeNotifier {
   static const _kEmail = 'auth_email';
   static const _kRole = 'auth_role';
   static const _kProfile = 'auth_profile_json';
+  static const _kLoginAt = 'auth_login_at';
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -31,11 +43,17 @@ class Session extends ChangeNotifier {
     username = p.getString(_kUser);
     email = p.getString(_kEmail);
     role = p.getString(_kRole);
+    final rawLoginAt = p.getInt(_kLoginAt);
+    loginAt = rawLoginAt != null ? DateTime.fromMillisecondsSinceEpoch(rawLoginAt) : null;
     final rawProf = p.getString(_kProfile);
     if (rawProf != null && rawProf.isNotEmpty) {
       try {
         profile = (jsonDecode(rawProf) as Map).cast<String, dynamic>();
       } catch (_) {}
+    }
+    if (isSessionExpired) {
+      await clear();
+      return;
     }
     notifyListeners();
   }
@@ -54,9 +72,11 @@ class Session extends ChangeNotifier {
     this.username = username;
     this.email = email;
     this.role = role;
+    loginAt = DateTime.now();
 
     final p = await SharedPreferences.getInstance();
     await p.setString(_kToken, token);
+    await p.setInt(_kLoginAt, loginAt!.millisecondsSinceEpoch);
     if (roomId != null && roomId.isNotEmpty) {
       await p.setString(_kRoom, roomId);
     } else {
@@ -155,6 +175,7 @@ class Session extends ChangeNotifier {
   Future<void> clear() async {
     token = roomId = userId = username = email = role = null;
     profile = null;
+    loginAt = null;
     final p = await SharedPreferences.getInstance();
     await p.remove(_kToken);
     await p.remove(_kRoom);
@@ -163,6 +184,7 @@ class Session extends ChangeNotifier {
     await p.remove(_kEmail);
     await p.remove(_kRole);
     await p.remove(_kProfile);
+    await p.remove(_kLoginAt);
     notifyListeners();
   }
 }

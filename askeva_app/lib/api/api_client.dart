@@ -54,6 +54,8 @@ class ApiClient {
     final t = session.token;
     return {
       if (json) 'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      'Pragma': 'no-cache',
       if (auth && t != null && t.isNotEmpty) ...{
         'Authorization': 'Bearer $t',
         'x-access-token': t,
@@ -139,6 +141,10 @@ class ApiClient {
     Map<String, dynamic>? query,
     bool auth = true,
   }) async {
+    if (auth && session.token != null && session.token!.isNotEmpty && session.isSessionExpired) {
+      handleSessionExpired();
+      throw ApiException('Session expired. Please sign in again.', statusCode: 401);
+    }
     final uri = _uri(path, query);
     try {
       final headers = _headers(auth: auth);

@@ -121,7 +121,7 @@ class _LeadDetailsPageState extends State<LeadDetailsPage> {
             return TabBarView(
               children: [
                 _buildCallTab(lead),
-                _RemindersTab(leadId: widget.leadId),
+                _RemindersTab(leadId: widget.leadId, lead: lead),
                 _buildProfileTab(lead),
                 _SendTemplateTab(lead: lead),
                 Padding(
@@ -952,8 +952,9 @@ class _CallLogsView extends StatelessWidget {
 
 class _RemindersTab extends StatefulWidget {
   final String? leadId;
+  final Map<String, dynamic>? lead;
 
-  const _RemindersTab({this.leadId});
+  const _RemindersTab({this.leadId, this.lead});
 
   @override
   State<_RemindersTab> createState() => _RemindersTabState();
@@ -961,11 +962,22 @@ class _RemindersTab extends StatefulWidget {
 
 class _RemindersTabState extends State<_RemindersTab> {
   late Future<List<dynamic>> _future;
+  List<dynamic> _agents = [];
 
   @override
   void initState() {
     super.initState();
     _future = LeadsService.getLeadReminders(widget.leadId ?? '');
+    _loadAgents();
+  }
+
+  Future<void> _loadAgents() async {
+    try {
+      final list = await LeadsService.getAgents();
+      if (mounted) {
+        setState(() => _agents = list);
+      }
+    } catch (_) {}
   }
 
   Future<void> _refresh() async {
@@ -975,27 +987,62 @@ class _RemindersTabState extends State<_RemindersTab> {
     await _future;
   }
 
+  String? _resolveInitialAgent() {
+    final leadAssigned = (widget.lead?['assigned'] ??
+            widget.lead?['assignedTo'] ??
+            widget.lead?['assigned_to'] ??
+            widget.lead?['agentName'] ??
+            '')
+        .toString()
+        .trim();
+    if (leadAssigned.isNotEmpty) {
+      for (final a in _agents) {
+        final name = (a['name'] ?? a['username'] ?? a['email'] ?? '').toString();
+        if (name == leadAssigned) return name;
+      }
+      return leadAssigned;
+    }
+    if (_agents.isNotEmpty) {
+      final first = _agents.first;
+      return (first['name'] ?? first['username'] ?? first['email'] ?? '').toString();
+    }
+    return null;
+  }
+
   Future<void> _showAddReminder() async {
     if (widget.leadId == null) return;
     final dateController = TextEditingController();
     final descController = TextEditingController();
     DateTime? pickedDate;
+    String? selectedAgent = _resolveInitialAgent();
+
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
+          final agentItems = <String>{};
+          for (final a in _agents) {
+            final n = (a['name'] ?? a['username'] ?? a['email'] ?? '').toString().trim();
+            if (n.isNotEmpty) agentItems.add(n);
+          }
+          if (selectedAgent != null && selectedAgent!.isNotEmpty) {
+            agentItems.add(selectedAgent!);
+          }
+
           return AlertDialog(
             title: const Text('Add Reminder'),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   TextField(
                     controller: dateController,
                     readOnly: true,
                     decoration: const InputDecoration(
-                      labelText: 'Date & Time',
+                      labelText: 'Date & Time *',
                       border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.event_outlined),
                     ),
                     onTap: () async {
                       final dt = await showDatePicker(
@@ -1017,12 +1064,32 @@ class _RemindersTabState extends State<_RemindersTab> {
                       }
                     },
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
+                  DropdownButtonFormField<String>(
+                    value: (selectedAgent != null && agentItems.contains(selectedAgent)) ? selectedAgent : (agentItems.isNotEmpty ? agentItems.first : null),
+                    decoration: const InputDecoration(
+                      labelText: 'Assign Agent *',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.person_outline),
+                    ),
+                    items: [
+                      for (final a in agentItems)
+                        DropdownMenuItem<String>(
+                          value: a,
+                          child: Text(a),
+                        ),
+                    ],
+                    onChanged: (val) {
+                      setDialogState(() => selectedAgent = val);
+                    },
+                  ),
+                  const SizedBox(height: 14),
                   TextField(
                     controller: descController,
                     decoration: const InputDecoration(
-                      labelText: 'Notes',
+                      labelText: 'Notes / Description *',
                       border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.note_alt_outlined),
                     ),
                     maxLines: 2,
                   ),
@@ -1042,16 +1109,43 @@ class _RemindersTabState extends State<_RemindersTab> {
                     );
                     return;
                   }
+                  final agentVal = selectedAgent?.trim() ?? '';
+                  if (agentVal.isEmpty) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      const SnackBar(content: Text('Please select an agent for the reminder')),
+                    );
+                    return;
+                  }
+                  final descVal = descController.text.trim();
+                  if (descVal.isEmpty) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      const SnackBar(content: Text('Please enter reminder notes')),
+                    );
+                    return;
+                  }
+
+                  Map<String, dynamic>? agentObj;
+                  for (final a in _agents) {
+                    final n = (a['name'] ?? a['username'] ?? a['email'] ?? '').toString();
+                    if (n == agentVal) {
+                      agentObj = a is Map<String, dynamic> ? a : Map<String, dynamic>.from(a as Map);
+                      break;
+                    }
+                  }
+                  final agentPhone = (agentObj?['mobileNumber'] ?? agentObj?['mobile'] ?? agentObj?['phone'] ?? '').toString();
+                  final agentEmail = (agentObj?['email'] ?? '').toString();
+
                   try {
-                    final assignedStr = (widget.lead?['assigned'] ?? widget.lead?['assignedTo'] ?? widget.lead?['assigned_to'] ?? '').toString().trim();
-                    final assignedVal = assignedStr.isNotEmpty ? assignedStr : 'Unassigned';
                     await LeadsService.addLeadReminder(widget.leadId!, {
                       'date': dateController.text,
-                      'description': descController.text,
-                      'assigned': assignedVal,
-                      'assignedTo': assignedVal,
-                      'agent': assignedVal,
-                      'agentName': assignedVal,
+                      'description': descVal,
+                      'assigned': agentVal,
+                      'assignedTo': agentVal,
+                      'agent': agentVal,
+                      'agentName': agentVal,
+                      'assigned_to': agentVal,
+                      if (agentPhone.isNotEmpty) 'agentMobile': agentPhone,
+                      if (agentEmail.isNotEmpty) 'agentEmail': agentEmail,
                       'type': 'general',
                     });
                     if (ctx.mounted) Navigator.of(ctx).pop();
@@ -1109,11 +1203,38 @@ class _RemindersTabState extends State<_RemindersTab> {
                         final r = list[i] as Map<String, dynamic>;
                         final date = r['date']?.toString() ?? '—';
                         final desc = r['description']?.toString() ?? r['notes']?.toString() ?? '—';
+                        final agent = (r['assigned'] ?? r['assignedTo'] ?? r['agent'] ?? r['agentName'] ?? '').toString();
+
                         return Card(
                           margin: const EdgeInsets.only(bottom: 10),
                           child: ListTile(
-                            title: Text(desc),
-                            subtitle: Text(date),
+                            title: Text(desc, style: const TextStyle(fontWeight: FontWeight.w600)),
+                            subtitle: Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.access_time, size: 14, color: Colors.grey),
+                                  const SizedBox(width: 4),
+                                  Text(date, style: const TextStyle(fontSize: 12)),
+                                  if (agent.isNotEmpty && agent != '—' && agent != 'Unassigned') ...[
+                                    const SizedBox(width: 12),
+                                    const Icon(Icons.person_outline, size: 14, color: AppColors.primary),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        agent,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppColors.primary,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
                             trailing: IconButton(
                               icon: const Icon(Icons.delete_outline),
                               onPressed: () async {

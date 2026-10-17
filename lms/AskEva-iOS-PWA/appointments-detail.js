@@ -247,23 +247,34 @@
   AX.notifyCustomer = function (a, key) {
     try {
       if (!a || !window.AskEvaApptAlerts || !window.__chat || !window.__chat.postApptAlert) return;
-      if (!AskEvaApptAlerts.enabled("user", key)) return;
-      var tpl = AskEvaApptAlerts.template("user", key);
-      if (tpl) {
-        window.__chat.postApptAlert({ name: a.name, phone: a.mobile },
-          { n: tpl.n, text: fillApptVars(tpl.p, a), cat: tpl.cat });
+      if (AskEvaApptAlerts.enabled("user", key)) {
+        var tpl = AskEvaApptAlerts.template("user", key);
+        if (tpl) {
+          window.__chat.postApptAlert({ name: a.name, phone: a.mobile },
+            { n: tpl.n, text: fillApptVars(tpl.p, a), cat: tpl.cat });
+        }
+        // configured follow-ups — delivered after their delay (compressed for the
+        // prototype: staggered a few seconds apart instead of the real hours/days)
+        var fus = (AskEvaApptAlerts.followups("user", key)) || [];
+        fus.forEach(function (f, i) {
+          setTimeout(function () {
+            try {
+              window.__chat.postApptAlert({ name: a.name, phone: a.mobile },
+                { n: f.n, text: fillApptVars(f.p, a), cat: f.cat });
+            } catch (e) {}
+          }, 3500 + i * 3000);
+        });
       }
-      // configured follow-ups — delivered after their delay (compressed for the
-      // prototype: staggered a few seconds apart instead of the real hours/days)
-      var fus = (AskEvaApptAlerts.followups("user", key)) || [];
-      fus.forEach(function (f, i) {
-        setTimeout(function () {
-          try {
-            window.__chat.postApptAlert({ name: a.name, phone: a.mobile },
-              { n: f.n, text: fillApptVars(f.p, a), cat: f.cat });
-          } catch (e) {}
-        }, 3500 + i * 3000);
-      });
+      // Business alert to manager/agent
+      if (AskEvaApptAlerts.enabled("business", key)) {
+        var btpl = AskEvaApptAlerts.template("business", key);
+        if (btpl) {
+          var agentName = a.manager || a.agent || "Business Team";
+          var agentPhone = a.managerPhone || "+91918129978459";
+          window.__chat.postApptAlert({ name: agentName, phone: agentPhone },
+            { n: btpl.n, text: fillApptVars(btpl.p, a), cat: btpl.cat });
+        }
+      }
     } catch (e) {}
   };
 

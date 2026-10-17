@@ -61,17 +61,17 @@ class _AppShellState extends State<AppShell> {
       final scope = AppScope.of(context);
       final balance = await scope.auth.fetchBalance();
       if (!mounted) return;
+      // Only alert on a balance the API actually confirmed. A null/failed
+      // fetch must not fall back to the in-memory default (0), which would
+      // show a false low-balance alert to users with sufficient funds.
       if (balance != null) {
         kWalletBalance.value = balance;
-      }
-      final currentBal = balance ?? kWalletBalance.value;
-      if (currentBal < 100.0) {
-        _showWalletBanner();
+        if (balance < 100.0) {
+          _showWalletBanner();
+        }
       }
     } catch (_) {
-      if (kWalletBalance.value < 100.0) {
-        _showWalletBanner();
-      }
+      // Balance unknown — skip the alert rather than risk a false alarm.
     }
   }
 

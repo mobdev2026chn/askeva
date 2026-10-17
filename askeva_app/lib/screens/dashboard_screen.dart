@@ -488,10 +488,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
 }
 
 /// Green gradient surface shared by the Message Limit + Current Plan cards.
-Widget _greenSurface({required Widget child}) {
+Widget _greenSurface({required Widget child, EdgeInsetsGeometry? padding}) {
   return Container(
     constraints: const BoxConstraints(minHeight: 172),
-    padding: const EdgeInsets.all(20),
+    padding: padding ?? const EdgeInsets.all(20),
     decoration: BoxDecoration(
       gradient: AppColors.evaGradient,
       borderRadius: BorderRadius.circular(24),
@@ -501,10 +501,8 @@ Widget _greenSurface({required Widget child}) {
   );
 }
 
-/// Message Limit gauge — today's business-initiated conversation count vs the
-/// account's messaging-tier limit. Loads GET /v1/users/totalConversations/0
-/// (today) and reads the tier from the login profile, mirroring the web
-/// TotalStatus card (calculatePercentage(todaysTotal, tierLimit)).
+/// Message Limit card — mirrors the web dashboard with TEMPLATE and SERVICE
+/// consumption gauges side by side.
 class _MessageLimitCard extends StatefulWidget {
   const _MessageLimitCard({super.key});
   @override
@@ -512,25 +510,85 @@ class _MessageLimitCard extends StatefulWidget {
 }
 
 class _MessageLimitCardState extends State<_MessageLimitCard> with AutomaticKeepAliveClientMixin {
-  int? _todayTotal;
+  int? _templateConsumed;
+  int? _templateLimit;
+  int? _serviceConsumed;
+  int _serviceLimit = 1000;
+
+  bool _loaded = false;
 
   @override
   bool get wantKeepAlive => true;
 
   @override
-  void initState() {
-    super.initState();
-    _load();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_loaded) {
+      _loaded = true;
+      _load();
+    }
   }
 
   Future<void> _load() async {
     try {
-      final m = await AppScope.of(context).auth.fetchTotalConversation(filter: '0');
-      if (!mounted || m.isEmpty) return;
-      final v = m['business'] ?? m['total'];
-      final n = (v is num) ? v.toInt() : int.tryParse('$v');
-      if (n != null) setState(() => _todayTotal = n);
-    } catch (_) {/* keep placeholder */}
+      final auth = AppScope.of(context).auth;
+      final session = AppScope.sessionOf(context);
+
+      final results = await Future.wait([
+        auth.fetchTierLimitConsumption().catchError((e) {
+          debugPrint('Error fetchTierLimitConsumption: $e');
+          return 0;
+        }),
+        auth.fetchUserAttr().catchError((e) {
+          debugPrint('Error fetchUserAttr: $e');
+          return <String, dynamic>{};
+        }),
+        auth.fetchTotalConversation(filter: '0').catchError((e) {
+          debugPrint('Error fetchTotalConversation: $e');
+          return <String, dynamic>{};
+        }),
+      ]);
+
+      final consumed = results[0] as int;
+      final userAttr = results[1] as Map<String, dynamic>;
+      final todayConvo = results[2] as Map<String, dynamic>;
+
+      if (!mounted) return;
+
+      // 1. Template Tier Limit (Tier 3 = 100000)
+      final profileTier = session.profile?['tier']?.toString();
+      final attrTier = userAttr['tier']?.toString();
+      final activeTier = attrTier ?? profileTier ?? 'tier_3';
+      final limit = tierMsgLimit(activeTier);
+
+      // 2. Template Consumed
+      int templateUsed = consumed;
+      if (templateUsed <= 0) {
+        final v = todayConvo['business'] ?? todayConvo['total'];
+        final n = (v is num) ? v.toInt() : int.tryParse('$v');
+        if (n != null && n > 0) templateUsed = n;
+      }
+
+      // 3. Service Consumed & Limit (Web defaults limit to 1000)
+      final rawService = userAttr['ServiceCount'] ??
+          userAttr['serviceCount'] ??
+          userAttr['service_count'] ??
+          session.profile?['ServiceCount'] ??
+          session.profile?['serviceCount'];
+      final serviceUsed = (rawService is num) ? rawService.toInt() : int.tryParse('$rawService') ?? 0;
+
+      final rawServiceLimit = userAttr['ServiceLimit'] ?? userAttr['serviceLimit'];
+      final sLimit = (rawServiceLimit is num) ? rawServiceLimit.toInt() : int.tryParse('$rawServiceLimit') ?? 1000;
+
+      setState(() {
+        _templateConsumed = templateUsed;
+        _templateLimit = limit;
+        _serviceConsumed = serviceUsed;
+        _serviceLimit = sLimit;
+      });
+    } catch (e) {
+      debugPrint('Error in _MessageLimitCardState._load: $e');
+    }
   }
 
   /// Mirrors web calculatePercentage: 1-decimal rounding, a non-zero value that
@@ -543,25 +601,128 @@ class _MessageLimitCardState extends State<_MessageLimitCard> with AutomaticKeep
     return rounded > 100 ? 100 : rounded;
   }
 
+  String _formatPct(double pct) {
+    if (pct == 0) return '0%';
+    if (pct == 0.1) return '0.1%';
+    return '${pct.toStringAsFixed(pct.truncateToDouble() == pct ? 0 : 1)}%';
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final tier = (AppScope.sessionOf(context).profile?['tier'] ?? 'tier_3').toString();
-    final limit = tierMsgLimit(tier);
-    final today = _todayTotal ?? 0;
-    final pct = limit == null ? 0.0 : _percent(today, limit);
-    final limitLabel = limit == null ? 'Unlimited' : '$limit';
+    final tUsed = _templateConsumed ?? 0;
+    final tLimit = _templateLimit;
+    final tLimitStr = tLimit == null ? 'Unlimited' : '$tLimit';
+    final tPct = tLimit == null ? 0.0 : _percent(tUsed, tLimit);
+    final tPctStr = _formatPct(tPct);
+
+    final sUsed = _serviceConsumed ?? 0;
+    final sLimit = _serviceLimit;
+    final sPct = _percent(sUsed, sLimit);
+    final sPctStr = _formatPct(sPct);
+
     return _greenSurface(
+      padding: const EdgeInsets.fromLTRB(10, 14, 10, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Message Limit', style: AppText.poppins(size: 13, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.92))),
-          const SizedBox(height: 8),
-          Center(child: SemiGauge(percent: pct / 100, centerLabel: '$pct%')),
-          const Spacer(),
-          Center(
-            child: Text('$today out of $limitLabel',
-                style: AppText.poppins(size: 12, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.9))),
+          Row(
+            children: [
+              Icon(Icons.forum_outlined, size: 14.5, color: Colors.white.withValues(alpha: 0.95)),
+              const SizedBox(width: 5),
+              Text(
+                'Message Limit',
+                style: AppText.poppins(size: 13, weight: FontWeight.w600, color: Colors.white.withValues(alpha: 0.95)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: Row(
+              children: [
+                // ── TEMPLATE ──
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        'TEMPLATE',
+                        style: AppText.poppins(
+                          size: 9.5,
+                          weight: FontWeight.w700,
+                          color: Colors.white.withValues(alpha: 0.9),
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      CircleGauge(
+                        percent: tPct,
+                        label: tPctStr,
+                        size: 46,
+                        strokeWidth: 4.5,
+                      ),
+                      const SizedBox(height: 6),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '$tUsed / $tLimitStr',
+                          style: AppText.poppins(
+                            size: 10.5,
+                            weight: FontWeight.w600,
+                            color: Colors.white.withValues(alpha: 0.92),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // ── VERTICAL DIVIDER ──
+                Container(
+                  width: 1,
+                  height: 66,
+                  margin: const EdgeInsets.symmetric(horizontal: 2),
+                  color: Colors.white.withValues(alpha: 0.28),
+                ),
+
+                // ── SERVICE ──
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        'SERVICE',
+                        style: AppText.poppins(
+                          size: 9.5,
+                          weight: FontWeight.w700,
+                          color: Colors.white.withValues(alpha: 0.9),
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      CircleGauge(
+                        percent: sPct,
+                        label: sPctStr,
+                        size: 46,
+                        strokeWidth: 4.5,
+                      ),
+                      const SizedBox(height: 6),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '$sUsed / $sLimit',
+                          style: AppText.poppins(
+                            size: 10.5,
+                            weight: FontWeight.w600,
+                            color: Colors.white.withValues(alpha: 0.92),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -597,9 +758,9 @@ Widget _dashCard({required String title, required Widget child, Widget? action})
 }
 
 /// Broadcast / API summary card, wired to the live chart endpoints
-/// (GET /v1/users/broadcastChart | /apiBroadcastChart?startDate=&endDate=).
+/// (GET /v1/combinedBroadcastScheduleChart | /apiBroadcastChart?startDate=&endDate=).
 /// The 3-dot menu (Today / Last 7 days / Last 28 days) and the date-range
-/// pill both change the queried window and refetch; the stat pills show the
+/// picker change the queried window and refetch; the stat pills show the
 /// summed Sent/Delivered/Read, the chart and axis the per-day series.
 class _SummaryCard extends StatefulWidget {
   final String title;
@@ -613,15 +774,11 @@ class _SummaryCard extends StatefulWidget {
 class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClientMixin {
   static const _periods = ['Today', 'Last 7 days', 'Last 28 days'];
 
-  // Default to "Last 7 days" to match the web dashboard (StatisticsStatus.jsx
-  // defaults dateBroad/dateApi to "7"). Defaulting to "Today" slices to a single
-  // day that often has no data yet, so the card looked empty until the user
-  // changed the period.
   String _period = 'Last 7 days';
   DateTimeRange? _range;
-  MessageChart? _all; // every bucket; the displayed view is sliced in build
-  String? _error; // surfaced when the fetch fails (e.g. 401 / no network)
-
+  MessageChart? _data;
+  bool _loading = false;
+  String? _error;
   bool _loaded = false;
 
   @override
@@ -630,29 +787,52 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // AppScope is an inherited widget, so resolve it here (not in initState).
     if (!_loaded) {
       _loaded = true;
       _load();
     }
   }
 
-  // The dataset is dated independently of the phone, so query a wide window
-  // once and treat the latest data day as "today" — periods then work no matter
-  // what the device clock says.
   Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
     try {
       final auth = AppScope.of(context).auth;
       final now = DateTime.now();
-      final past = now.subtract(const Duration(days: 90));
       final fmt = (DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-      final startStr = _range != null ? fmt(_range!.start) : fmt(past);
-      final endStr = _range != null ? fmt(_range!.end) : fmt(now);
+
+      late String startStr;
+      late String endStr;
+
+      if (_range != null) {
+        startStr = fmt(_range!.start);
+        endStr = fmt(_range!.end);
+      } else if (_period == 'Today') {
+        startStr = fmt(now);
+        endStr = fmt(now);
+      } else if (_period == 'Last 28 days') {
+        startStr = fmt(now.subtract(const Duration(days: 28)));
+        endStr = fmt(now);
+      } else {
+        // Default: Last 7 days, matching web moment().subtract(7, "days")
+        startStr = fmt(now.subtract(const Duration(days: 7)));
+        endStr = fmt(now);
+      }
 
       final data = widget.isApi
           ? await auth.fetchApiBroadcastChart(startDate: startStr, endDate: endStr)
           : await auth.fetchBroadcastChart(startDate: startStr, endDate: endStr);
-      if (mounted) setState(() { _all = data; _error = null; });
+
+      if (mounted) {
+        setState(() {
+          _data = data;
+          _loading = false;
+          _error = null;
+        });
+      }
     } catch (e) {
       final errStr = e.toString().toLowerCase();
       if (errStr.contains('expired') || errStr.contains('401') || errStr.contains('unauthorized')) {
@@ -662,44 +842,25 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
           } catch (_) {}
         }
       }
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = e.toString();
+        });
+      }
     }
   }
-
-  /// The chart limited to the selected period, relative to the latest data day.
-  MessageChart? _sliced() {
-    final all = _all;
-    if (all == null) return null;
-    final ref = all.latest ?? DateTime.now();
-    DateTime from, to;
-    if (_range != null) {
-      from = _range!.start;
-      to = _range!.end;
-    } else {
-      to = ref;
-      final days = _period == 'Today'
-          ? 0
-          : _period == 'Last 28 days'
-              ? 28
-              : 7;
-      from = ref.subtract(Duration(days: days));
-    }
-    return all.slice(
-      DateTime(from.year, from.month, from.day),
-      DateTime(to.year, to.month, to.day, 23, 59, 59),
-    );
-  }
-
-
 
   String _reportLabel() {
     if (_range != null) {
       final s = _range!.start, e = _range!.end;
       const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       final txt = '${s.day} ${m[s.month - 1]}${e != s ? ' – ${e.day} ${m[e.month - 1]}' : ''}';
-      return '$txt\nReport';
+      return '$txt Report';
     }
-    return '$_period\nReport';
+    if (_period == 'Today') return 'Today Report';
+    if (_period == 'Last 28 days') return 'Last 28 days Report';
+    return 'Last 7 days Report';
   }
 
   String _fmt(num n) {
@@ -713,26 +874,25 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
   }
 
   Future<void> _pickRange() async {
-    // Bound the picker to the data's own date range (the device clock may not
-    // match the dataset), falling back to a wide window before any data loads.
-    final all = _all;
-    final last = all?.latest ?? DateTime.now();
-    final first = (all != null && all.dates.isNotEmpty)
-        ? all.dates.reduce((a, b) => a.isBefore(b) ? a : b)
-        : DateTime(last.year - 2);
+    final now = DateTime.now();
     final r = await showAppDateRangePicker(
       context,
       initialRange: _range,
-      firstDate: first,
-      lastDate: last,
+      firstDate: DateTime(now.year - 2),
+      lastDate: now,
     );
-    if (r != null) setState(() => _range = r);
+    if (r != null) {
+      setState(() {
+        _range = r;
+      });
+      _load();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final d = _sliced();
+    final d = _data;
     return _dashCard(
       title: widget.title,
       action: PopupMenuButton<String>(
@@ -741,11 +901,11 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
         color: AppColors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         onSelected: (p) {
-          // Sliced client-side from the already-loaded data — no refetch.
           setState(() {
             _period = p;
             _range = null;
           });
+          _load();
         },
         itemBuilder: (_) => [
           for (final p in _periods)
@@ -777,24 +937,31 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
               GestureDetector(
                 onTap: _pickRange,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: AppColors.accentSoft,
-                    borderRadius: BorderRadius.circular(9),
-                    border: Border.all(color: AppColors.evaGreen200),
+                    color: const Color(0xFFE8F6F2),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFB5E4D8)),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(_range == null ? 'Start date → End date' : _reportLabel().replaceAll('\nReport', ''),
-                          style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
+                      Text(
+                        _range == null
+                            ? 'Start .. → End d...'
+                            : '${_range!.start.month}/${_range!.start.day} → ${_range!.end.month}/${_range!.end.day}',
+                        style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
+                      ),
                       const SizedBox(width: 6),
                       if (_range == null)
-                        const Icon(Icons.calendar_today_rounded, size: 13, color: AppColors.evaGreenDeep)
+                        const Icon(Icons.calendar_today_rounded, size: 13, color: Color(0xFF0E8779))
                       else
                         GestureDetector(
-                          onTap: () => setState(() => _range = null),
-                          child: const Icon(Icons.close_rounded, size: 14, color: AppColors.evaGreenDeep),
+                          onTap: () {
+                            setState(() => _range = null);
+                            _load();
+                          },
+                          child: const Icon(Icons.close_rounded, size: 14, color: Color(0xFF0E8779)),
                         ),
                     ],
                   ),
@@ -805,41 +972,39 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
           const SizedBox(height: 12),
           Row(
             children: [
-              _legend(const Color(0xFF177A36), 'Sent'),
+              _legend(const Color(0xFF0E8779), 'Sent'),
               const SizedBox(width: 15),
-              _legend(const Color(0xFF3CC23F), 'Delivered'),
+              _legend(const Color(0xFFA4F8CD), 'Delivered'),
               const SizedBox(width: 15),
-              _legend(const Color(0xFF85D653), 'Read'),
+              _legend(const Color(0xFF60F2CA), 'Read'),
             ],
           ),
-          const SizedBox(height: 6),
-          if (_all == null && _error != null) ...[
-            Builder(
-              builder: (ctx) {
-                final errStr = _error!.toLowerCase();
-                if (errStr.contains('expired') || errStr.contains('401') || errStr.contains('unauthorized')) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    try {
-                      AppScope.of(ctx).client.handleSessionExpired();
-                    } catch (_) {}
-                  });
-                }
-                return const SizedBox(height: 150, child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)));
-              },
-            ),
-          ]
-          else if (_all == null)
-            const SizedBox(height: 150, child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)))
+          const SizedBox(height: 8),
+          if (_loading && _data == null)
+            const SizedBox(height: 200, child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)))
+          else if (_data == null && _error != null)
+            SizedBox(
+              height: 200,
+              child: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text('Failed to load chart data', style: AppText.poppins(size: 12, color: AppColors.ink4)),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: _load,
+                      child: Text('Retry', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDeep)),
+                    ),
+                  ],
+                ),
+              ),
+            )
           else
             TrendChart(
               sentValues: d?.sentDaily ?? const <int>[],
               deliveredValues: d?.deliveredDaily ?? const <int>[],
               readValues: d?.readDaily ?? const <int>[],
-              dates: (d?.dates ?? [])
-                  .map((dt) => dt.year > 2000
-                      ? '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}'
-                      : '')
-                  .toList(),
+              dates: d?.labels ?? const <String>[],
               labels: d?.labels,
             ),
         ],
@@ -936,7 +1101,7 @@ class _TotalConversationCardState extends State<_TotalConversationCard> with Aut
 
   num _pick(Map<String, dynamic> m, List<String> keys) {
     for (final k in keys) {
-      final v = m[k];
+      final v = m[k] ?? (m['data'] is Map ? m['data'][k] : null);
       if (v is num) return v;
       final p = num.tryParse('$v');
       if (p != null) return p;
@@ -1176,10 +1341,6 @@ class DashboardProfileAvatar extends StatelessWidget {
             imgUrlRaw.toLowerCase().contains('logo') ||
             imgUrlRaw.toLowerCase().contains('brand'));
     final imgUrl = (imgUrlRaw != null && imgUrlRaw.isNotEmpty && imgUrlRaw.startsWith('http')) ? imgUrlRaw : null;
-    final userName = (profile?['name'] ?? profile?['username'] ?? session.username ?? '').toString();
-    final initials = userName.isNotEmpty
-        ? userName.trim().split(' ').where((s) => s.isNotEmpty).take(2).map((w) => w[0].toUpperCase()).join()
-        : 'U';
 
     return Tooltip(
       message: 'Profile',
@@ -1221,6 +1382,99 @@ class DashboardProfileAvatar extends StatelessWidget {
       ),
     );
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CircleGauge – 360-degree circular progress gauge for Message Limit (Template/Service)
+// ─────────────────────────────────────────────────────────────────────────────
+
+class CircleGauge extends StatelessWidget {
+  final double percent; // 0.0 – 100.0
+  final String label;
+  final double size;
+  final double strokeWidth;
+
+  const CircleGauge({
+    super.key,
+    required this.percent,
+    required this.label,
+    this.size = 46,
+    this.strokeWidth = 4.5,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          CustomPaint(
+            size: Size(size, size),
+            painter: _CircleGaugePainter(
+              percent: (percent / 100).clamp(0.0, 1.0),
+              strokeWidth: strokeWidth,
+            ),
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Text(
+                label,
+                style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: Colors.white),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CircleGaugePainter extends CustomPainter {
+  final double percent;
+  final double strokeWidth;
+  const _CircleGaugePainter({required this.percent, required this.strokeWidth});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (size.width - strokeWidth) / 2;
+
+    // Track
+    final trackPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.28)
+      ..strokeWidth = strokeWidth
+      ..style = PaintingStyle.stroke;
+    canvas.drawCircle(center, radius, trackPaint);
+
+    // Progress arc from 12 o'clock (-pi / 2)
+    if (percent >= 1.0) {
+      final progressPaint = Paint()
+        ..color = Colors.white
+        ..strokeWidth = strokeWidth
+        ..style = PaintingStyle.stroke;
+      canvas.drawCircle(center, radius, progressPaint);
+    } else if (percent > 0) {
+      final progressPaint = Paint()
+        ..color = Colors.white
+        ..strokeWidth = strokeWidth
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round;
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: radius),
+        -3.141592653589793 / 2,
+        2 * 3.141592653589793 * percent,
+        false,
+        progressPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CircleGaugePainter o) => o.percent != percent || o.strokeWidth != strokeWidth;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

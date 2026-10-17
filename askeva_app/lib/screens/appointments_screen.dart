@@ -4521,6 +4521,7 @@ class _SettingsTabState extends State<_SettingsTab> {
   final Map<String, TemplateDto?> _alertTemplates = {};
   final Map<String, Map<String, String>> _alertMappings = {};
   final Map<String, bool> _alertSaving = {};
+  final Map<String, TextEditingController> _alertRecipientControllers = {};
   List<TemplateDto> _approvedTemplates = [];
 
   Future<void> _selectTemplateForAlert(String alertKey) async {
@@ -4549,6 +4550,11 @@ class _SettingsTabState extends State<_SettingsTab> {
       _snack('Please select a template before saving', isError: true);
       return;
     }
+    final rec = _alertRecipientControllers[alertKey]?.text.trim() ?? '';
+    if (_userBiz == 1 && rec.isEmpty) {
+      _snack('Please enter an agent phone number for Business Alert', isError: true);
+      return;
+    }
     setState(() => _alertSaving[alertKey] = true);
     try {
       final body = {
@@ -4556,6 +4562,7 @@ class _SettingsTabState extends State<_SettingsTab> {
         'templateId': template.id,
         'templateName': template.name,
         'mappings': _alertMappings[alertKey] ?? {},
+        if (rec.isNotEmpty) 'recipientNumber': rec,
       };
       await AppScope.of(context).appointments.saveAlertTemplateConfig(body).catchError((_) {});
       _snack('Template configuration saved successfully!', isSuccess: true);
@@ -4625,6 +4632,26 @@ class _SettingsTabState extends State<_SettingsTab> {
                       ],
                     ),
                   ),
+                  if (_userBiz == 1) ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _alertRecipientControllers.putIfAbsent(alertKey, () => TextEditingController()),
+                      keyboardType: TextInputType.phone,
+                      style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                      decoration: InputDecoration(
+                        hintText: 'e.g. +91 9876543210',
+                        helperText: 'Leave empty to automatically send to the assigned agent\'s phone',
+                        helperMaxLines: 2,
+                        prefixIcon: const Icon(Icons.phone_outlined, size: 18, color: AppColors.evaGreenDeep),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
+                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
+                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.evaGreenDeep, width: 1.5)),
+                        filled: true,
+                        fillColor: Colors.white,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
