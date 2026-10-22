@@ -421,7 +421,7 @@ class _DashboardTabState extends State<_DashboardTab> {
   }
 
   /// Agent performance from filtered tickets
-  List<({String name, int total, int completed, int rate})> get _agentData {
+  List<({String name, int total, int completed, double rate})> get _agentData {
     final f = _filtered;
     final agents = <String>{};
     for (final t in f) {
@@ -436,12 +436,25 @@ class _DashboardTabState extends State<_DashboardTab> {
       final total = aTickets.length;
       final completed = aTickets.where((t) {
         final s = (t['status'] ?? '').toString().toLowerCase();
-        return s == 'completed' || s == 'complete' || s == 'resolved';
+        return s == 'completed' || s == 'complete' || s == 'resolved' || s == 'closed';
       }).length;
-      final rate = total == 0 ? 0 : ((completed / total) * 100).round();
+      // Keep one decimal of precision (matches web, e.g. 4.5%) instead of
+      // rounding to a whole number, which previously masked small rates.
+      final rate = total == 0 ? 0.0 : (completed / total) * 100;
       return (name: name, total: total, completed: completed, rate: rate);
     }).toList()
       ..sort((a, b) => b.total.compareTo(a.total));
+  }
+
+  /// Formats a completion-rate percentage the same way the web dashboard
+  /// does: one decimal place, but trimmed to a whole number when exact
+  /// (e.g. "4.5%", "75%", "100%") instead of always showing ".0".
+  static String _formatRate(double rate) {
+    final rounded = (rate * 10).round() / 10;
+    if (rounded == rounded.roundToDouble()) {
+      return rounded.toInt().toString();
+    }
+    return rounded.toStringAsFixed(1);
   }
 
   List<String> get _allAgentsList {
@@ -1564,7 +1577,7 @@ class _DashboardTabState extends State<_DashboardTab> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            '${a.rate}%',
+                            '${_formatRate(a.rate)}%',
                             style: AppText.poppins(size: 20, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
                           ),
                           Text(

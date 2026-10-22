@@ -192,25 +192,38 @@ class CommerceRepository {
         if (list.isNotEmpty) {
           orders = list.asMap().entries.map((e) => CatalogOrderDto.fromJson(e.value, e.key + 1)).toList();
           if (orders.isNotEmpty) {
-            double sumRev = 0.0;
-            int paid = 0;
-            int pending = 0;
-            int failed = 0;
-            for (final o in orders) {
-              sumRev += o.totalPrice;
-              final st = o.paymentStatus.toUpperCase();
-              if (st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED') {
-                paid++;
-              } else if (st == 'PENDING' || st == 'UNPAID' || st == 'CREATED') {
-                pending++;
-              } else if (st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED') {
-                failed++;
+            // Only derive stats from the fetched page of orders when the
+            // backend didn't already send its own aggregate totals — the
+            // order list endpoint can be paginated, so summing just the
+            // current page previously produced a revenue figure far lower
+            // than the web dashboard's true all-time total.
+            num? asNum(dynamic v) => v is num ? v : num.tryParse(v?.toString() ?? '');
+            final backendRevenue = asNum(lastOrderStats['totalRevenue'] ?? lastOrderStats['total_revenue'] ?? lastOrderStats['revenue']);
+            final backendPaid = asNum(lastOrderStats['paidCount'] ?? lastOrderStats['paid_count'] ?? lastOrderStats['paid']);
+            final hasBackendStats = (backendRevenue != null && backendRevenue > 0) || (backendPaid != null && backendPaid > 0);
+
+            if (!hasBackendStats) {
+              double sumRev = 0.0;
+              int paid = 0;
+              int pending = 0;
+              int failed = 0;
+              for (final o in orders) {
+                final st = o.paymentStatus.toUpperCase();
+                if (st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED') {
+                  paid++;
+                  final amountPaidVal = double.tryParse(o.amountPaid) ?? o.totalPrice;
+                  sumRev += amountPaidVal > 0 ? amountPaidVal : o.totalPrice;
+                } else if (st == 'PENDING' || st == 'UNPAID' || st == 'CREATED') {
+                  pending++;
+                } else if (st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED') {
+                  failed++;
+                }
               }
+              lastOrderStats['totalRevenue'] = sumRev;
+              lastOrderStats['paidCount'] = paid;
+              lastOrderStats['pendingCount'] = pending;
+              lastOrderStats['failedCount'] = failed;
             }
-            lastOrderStats['totalRevenue'] = sumRev;
-            lastOrderStats['paidCount'] = paid;
-            lastOrderStats['pendingCount'] = pending;
-            lastOrderStats['failedCount'] = failed;
             break;
           }
         }

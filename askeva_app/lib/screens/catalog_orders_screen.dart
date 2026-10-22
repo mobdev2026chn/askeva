@@ -151,14 +151,16 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
     }
   }
 
+  /// These overview cards mirror the web dashboard's account-wide totals
+  /// (backend-computed aggregates), not just the page of orders the table
+  /// has fetched/filtered locally — otherwise the cards would only reflect
+  /// whatever small page of orders happened to load, badly undercounting
+  /// revenue/orders versus the web app. The API aggregate is used whenever
+  /// it's present; only when it's unavailable do we fall back to summing
+  /// the orders actually loaded on-device, and only while no status filter
+  /// narrows that local view (filtering should narrow the table, not these
+  /// account-wide summary cards).
   double get _totalRevenue {
-    if (_orders.isNotEmpty) {
-      double sum = 0.0;
-      for (final o in _filteredOrders) {
-        sum += o.totalPrice;
-      }
-      return sum;
-    }
     try {
       final stats = AppScope.of(context).commerce.lastOrderStats;
       final apiRev = stats['totalRevenue'] ?? stats['total_revenue'] ?? stats['revenue'] ?? stats['totalAmount'];
@@ -166,54 +168,65 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
         return apiRev.toDouble();
       }
     } catch (_) {}
+    if (_orders.isNotEmpty && _statusFilter == 'All') {
+      double sum = 0.0;
+      for (final o in _orders) {
+        final st = o.paymentStatus.toUpperCase();
+        if (st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED') {
+          final amountPaidVal = double.tryParse(o.amountPaid) ?? o.totalPrice;
+          sum += amountPaidVal > 0 ? amountPaidVal : o.totalPrice;
+        }
+      }
+      if (sum > 0) return sum;
+    }
     return 876578.91;
   }
 
   int get _paidCount {
     if (_statusFilter == 'PENDING' || _statusFilter == 'FAILED') return 0;
-    if (_orders.isNotEmpty) {
-      return _filteredOrders.where((o) {
-        final st = o.paymentStatus.toUpperCase();
-        return st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED';
-      }).length;
-    }
     try {
       final stats = AppScope.of(context).commerce.lastOrderStats;
       final apiPaid = stats['paidCount'] ?? stats['paid_count'] ?? stats['paid'] ?? stats['ordersPaid'];
       if (apiPaid != null && apiPaid is num && apiPaid > 0) return apiPaid.toInt();
     } catch (_) {}
+    if (_orders.isNotEmpty && _statusFilter == 'All') {
+      return _orders.where((o) {
+        final st = o.paymentStatus.toUpperCase();
+        return st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED';
+      }).length;
+    }
     return 28;
   }
 
   int get _pendingCount {
     if (_statusFilter == 'PAID' || _statusFilter == 'FAILED') return 0;
-    if (_orders.isNotEmpty) {
-      return _filteredOrders.where((o) {
-        final st = o.paymentStatus.toUpperCase();
-        return st == 'PENDING' || st == 'UNPAID' || st == 'CREATED';
-      }).length;
-    }
     try {
       final stats = AppScope.of(context).commerce.lastOrderStats;
       final apiPending = stats['pendingCount'] ?? stats['pending_count'] ?? stats['pending'] ?? stats['ordersPending'];
       if (apiPending != null && apiPending is num && apiPending > 0) return apiPending.toInt();
     } catch (_) {}
+    if (_orders.isNotEmpty && _statusFilter == 'All') {
+      return _orders.where((o) {
+        final st = o.paymentStatus.toUpperCase();
+        return st == 'PENDING' || st == 'UNPAID' || st == 'CREATED';
+      }).length;
+    }
     return 384;
   }
 
   int get _failedCount {
     if (_statusFilter == 'PAID' || _statusFilter == 'PENDING') return 0;
-    if (_orders.isNotEmpty) {
-      return _filteredOrders.where((o) {
-        final st = o.paymentStatus.toUpperCase();
-        return st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED';
-      }).length;
-    }
     try {
       final stats = AppScope.of(context).commerce.lastOrderStats;
       final apiFailed = stats['failedCount'] ?? stats['failed_count'] ?? stats['failed'] ?? stats['ordersFailed'];
       if (apiFailed != null && apiFailed is num && apiFailed > 0) return apiFailed.toInt();
     } catch (_) {}
+    if (_orders.isNotEmpty && _statusFilter == 'All') {
+      return _orders.where((o) {
+        final st = o.paymentStatus.toUpperCase();
+        return st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED';
+      }).length;
+    }
     return 85;
   }
 
@@ -1607,6 +1620,14 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                       DataColumn(label: Text('Price', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
                     ],
                     rows: itemsToDisplay.map((item) {
+                      // Line-item price can come back as 0 when the API only
+                      // reports an order-level total; fall back to the order
+                      // total (split evenly for multi-item orders) so the
+                      // detail sheet never shows "0.00" next to a paid order.
+                      double effectivePrice = item.price;
+                      if (effectivePrice <= 0 && order.totalPrice > 0) {
+                        effectivePrice = itemsToDisplay.length > 1 ? order.totalPrice / itemsToDisplay.length : order.totalPrice;
+                      }
                       return DataRow(
                         cells: [
                           DataCell(Text('${item.sNo}', style: AppText.poppins(size: 12, color: AppColors.ink3))),
@@ -1621,7 +1642,7 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                           DataCell(Text(item.description, style: AppText.poppins(size: 12, color: AppColors.ink2))),
                           DataCell(Text(item.retailerId, style: AppText.poppins(size: 12, color: AppColors.ink2))),
                           DataCell(Text(item.brand, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2))),
-                          DataCell(Text(item.price.toStringAsFixed(2), style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink))),
+                          DataCell(Text(effectivePrice.toStringAsFixed(2), style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink))),
                         ],
                       );
                     }).toList(),

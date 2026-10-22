@@ -1008,7 +1008,7 @@ class _LeadFormState extends State<_LeadForm> {
                   flex: 5,
                   child: formInput(
                     _controllers['mobile']!,
-                    hint: '7904532349',
+                    hint: 'Enter mobile number',
                     keyboard: TextInputType.phone,
                     formatters: [FilteringTextInputFormatter.digitsOnly],
                   ),
@@ -1018,7 +1018,7 @@ class _LeadFormState extends State<_LeadForm> {
           else
             formInput(
               _controllers['mobile']!,
-              hint: '7904532349',
+              hint: 'Enter mobile number',
               keyboard: TextInputType.phone,
               formatters: [FilteringTextInputFormatter.digitsOnly],
             ),
@@ -1491,7 +1491,13 @@ class _ReminderSheetState extends State<_ReminderSheet> {
     setState(() => _when = DateTime(d.year, d.month, d.day, t?.hour ?? 9, t?.minute ?? 0));
   }
 
+  bool get _hasAssignee => (widget.lead.assignedTo ?? '').trim().isNotEmpty;
+
   Future<void> _add() async {
+    if (!_hasAssignee) {
+      appToast(context, 'Please assign an agent to this lead before setting a reminder', isError: true);
+      return;
+    }
     final description = _desc.text.trim();
     if (description.isEmpty) {
       appToast(context, 'Enter a reminder description');
@@ -1504,13 +1510,7 @@ class _ReminderSheetState extends State<_ReminderSheet> {
     final dateStr = '${_when!.year}-${_when!.month.toString().padLeft(2, '0')}-${_when!.day.toString().padLeft(2, '0')} ${_when!.hour.toString().padLeft(2, '0')}:${_when!.minute.toString().padLeft(2, '0')}:00';
     final chosenAgent = (_agent != null && _agent!.trim().isNotEmpty)
         ? _agent!.trim()
-        : ((widget.lead.assignedTo ?? '').trim().isNotEmpty
-            ? widget.lead.assignedTo!.trim()
-            : '');
-    if (chosenAgent.isEmpty) {
-      appToast(context, 'Please select an agent for the reminder', isError: true);
-      return;
-    }
+        : widget.lead.assignedTo!.trim();
 
     setState(() => _loading = true);
     try {
@@ -1587,6 +1587,20 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                 ),
               )
             : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (!_hasAssignee)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(
+                      'Please assign a person to this lead before setting a reminder',
+                      style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: Colors.red.shade700),
+                    ),
+                  ),
+                AnimatedOpacity(
+                  opacity: _hasAssignee ? 1.0 : 0.5,
+                  duration: const Duration(milliseconds: 150),
+                  child: IgnorePointer(
+                    ignoring: !_hasAssignee,
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 formLabel('Description *'),
                 formInput(_desc, hint: 'Follow up with ${widget.lead.name}…', maxLines: 4),
                 const SizedBox(height: 10),
@@ -1669,6 +1683,9 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                       ),
                     ),
                   ],
+                ),
+                    ]),
+                  ),
                 ),
                 const SizedBox(height: 18),
                 Text('Reminders', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),

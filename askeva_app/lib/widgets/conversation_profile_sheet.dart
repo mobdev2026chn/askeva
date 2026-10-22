@@ -876,124 +876,125 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
     }
   }
 
+  static const List<(String, Color)> _labelColorPalette = [
+    ('#22C55E', Color(0xFF22C55E)),
+    ('#EAB308', Color(0xFFEAB308)),
+    ('#6B7280', Color(0xFF6B7280)),
+    ('#111827', Color(0xFF111827)),
+    ('#F97316', Color(0xFFF97316)),
+    ('#3B82F6', Color(0xFF3B82F6)),
+    ('#A855F7', Color(0xFFA855F7)),
+    ('#EF4444', Color(0xFFEF4444)),
+  ];
+
+  Future<void> _addLabelWithColor(String name, String color, List<String> tagsList) async {
+    try {
+      await AppScope.of(context).chat.createChatLabel(name: name, color: color);
+    } catch (_) {
+      // Label may already exist in the account's label list — still tag the contact below.
+    }
+    if (!tagsList.contains(name)) {
+      await _updateTags([...tagsList, name]);
+    }
+  }
+
   Future<void> _showAddLabelDialog() async {
     final textCtrl = TextEditingController();
     final tagsList = _currentTagsList;
-    const suggestedLabels = [
-      'New Lead',
-      'Follow-up',
-      'VIP',
-      'Customer',
-      'Important',
-      'Wholesale',
-      'Retail',
-      'Order Placed',
-      'Payment Pending',
-    ];
-    final unselectedSuggestions = suggestedLabels.where((s) => !tagsList.contains(s)).toList();
+    String selectedColor = _labelColorPalette.first.$1;
 
     if (!mounted) return;
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            const Icon(Icons.label_outline_rounded, color: AppColors.evaGreen, size: 22),
-            const SizedBox(width: 8),
-            Text('Add Label', style: AppText.poppins(size: 17, weight: FontWeight.w700, color: AppColors.ink)),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Row(
             children: [
-              TextField(
-                controller: textCtrl,
-                autofocus: true,
-                style: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink),
-                decoration: InputDecoration(
-                  labelText: 'Label Name',
-                  hintText: 'Type label name...',
-                  labelStyle: AppText.poppins(size: 13, color: AppColors.ink3),
-                  hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                  filled: true,
-                  fillColor: AppColors.surface2,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none,
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                ),
-                onSubmitted: (val) async {
-                  final newLabel = val.trim();
-                  Navigator.of(ctx).pop();
-                  if (newLabel.isNotEmpty && !tagsList.contains(newLabel)) {
-                    await _updateTags([...tagsList, newLabel]);
-                  }
-                },
-              ),
-              if (unselectedSuggestions.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Text('Suggested Labels:', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: unselectedSuggestions.map((sug) => InkWell(
-                    onTap: () async {
-                      Navigator.of(ctx).pop();
-                      if (!tagsList.contains(sug)) {
-                        await _updateTags([...tagsList, sug]);
-                      }
-                    },
-                    borderRadius: BorderRadius.circular(16),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface2,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.add, size: 12, color: AppColors.evaGreen),
-                          const SizedBox(width: 4),
-                          Text(sug, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink2)),
-                        ],
-                      ),
-                    ),
-                  )).toList(),
-                ),
-              ],
+              const Icon(Icons.label_outline_rounded, color: AppColors.evaGreen, size: 22),
+              const SizedBox(width: 8),
+              Text('Add Label', style: AppText.poppins(size: 17, weight: FontWeight.w700, color: AppColors.ink)),
             ],
           ),
-        ),
-        actionsPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.evaGreen,
-              elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Label Name', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: textCtrl,
+                  autofocus: true,
+                  style: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                  decoration: InputDecoration(
+                    hintText: 'Type label name...',
+                    hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
+                    isDense: true,
+                    filled: true,
+                    fillColor: AppColors.surface2,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  ),
+                  onSubmitted: (val) async {
+                    final newLabel = val.trim();
+                    if (newLabel.isEmpty) return;
+                    Navigator.of(ctx).pop();
+                    await _addLabelWithColor(newLabel, selectedColor, tagsList);
+                  },
+                ),
+                const SizedBox(height: 14),
+                Text('Color', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: _labelColorPalette.map((c) {
+                    final isSel = selectedColor == c.$1;
+                    return GestureDetector(
+                      onTap: () => setDlg(() => selectedColor = c.$1),
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: c.$2,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: isSel ? AppColors.ink : Colors.transparent, width: 2.5),
+                        ),
+                        child: isSel ? const Icon(Icons.check_rounded, size: 14, color: Colors.white) : null,
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
             ),
-            onPressed: () async {
-              final newLabel = textCtrl.text.trim();
-              Navigator.of(ctx).pop();
-              if (newLabel.isNotEmpty && !tagsList.contains(newLabel)) {
-                await _updateTags([...tagsList, newLabel]);
-              }
-            },
-            child: Text('Add Label', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white)),
           ),
-        ],
+          actionsPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.evaGreen,
+                elevation: 0,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              ),
+              onPressed: () async {
+                final newLabel = textCtrl.text.trim();
+                if (newLabel.isEmpty) return;
+                Navigator.of(ctx).pop();
+                await _addLabelWithColor(newLabel, selectedColor, tagsList);
+              },
+              child: Text('Add Label', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white)),
+            ),
+          ],
+        ),
       ),
     );
   }

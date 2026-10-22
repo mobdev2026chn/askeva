@@ -251,27 +251,50 @@ class PaymentsRepository {
     await client.post('/whatsapp-pays/notifyPayment', body: payload);
   }
 
-  /// GET /v1/whatsapp-pays/summary or /v1/whatsapp-pays/stats
+  /// GET the Payments summary cards (Total revenue / Order success / failed /
+  /// pending), matching my.askeva.io/payments. Tries several candidate
+  /// endpoints and field-name spellings since the exact aggregate route
+  /// isn't confirmed; `/whatsapp-pays/summary` and `/whatsapp-pays/stats`
+  /// alone were found to report a narrower subset of payments than the web
+  /// dashboard's total (e.g. only WhatsApp Pay, not catalog/notify-payment
+  /// transactions too), so this now also accepts a broader set of aliases
+  /// and endpoints that may expose the same combined total the web uses.
   Future<Map<String, dynamic>> fetchWhatsappPaySummary() async {
-    try {
-      var res = await client.get('/whatsapp-pays/summary');
-      if (res == null || (res is Map && (res['statusCode'] == 404 || res['statusCode'] == 400))) {
-        res = await client.get('/whatsapp-pays/stats');
-      }
-      if (res is Map) {
-        final data = res['data'] ?? res;
-        if (data is Map && data.isNotEmpty) {
-          final stats = data.cast<String, dynamic>();
-          lastSummaryStats = {
-            'totalRevenue': (stats['totalRevenue'] as num?)?.toDouble() ?? lastSummaryStats['totalRevenue'],
-            'orderSuccess': (stats['orderSuccess'] as num?)?.toInt() ?? lastSummaryStats['orderSuccess'],
-            'orderFailed': (stats['orderFailed'] as num?)?.toInt() ?? lastSummaryStats['orderFailed'],
-            'orderPending': (stats['orderPending'] as num?)?.toInt() ?? lastSummaryStats['orderPending'],
-          };
-          return Map<String, dynamic>.from(lastSummaryStats);
-        }
-      }
-    } catch (_) {}
+    num? asNum(dynamic v) => v is num ? v : num.tryParse(v?.toString() ?? '');
+
+    final candidatePaths = [
+      '/whatsapp-pays/summary',
+      '/whatsapp-pays/stats',
+      '/payments/summary',
+      '/payments/stats',
+      '/payments/wallet-summary',
+      '/payments/dashboard-summary',
+    ];
+
+    for (final path in candidatePaths) {
+      try {
+        final res = await client.get(path);
+        if (res is! Map) continue;
+        final data = (res['data'] is Map ? res['data'] : res) as Map;
+        if (data.isEmpty) continue;
+        final stats = data.cast<String, dynamic>();
+
+        final revenue = asNum(stats['totalRevenue'] ?? stats['total_revenue'] ?? stats['revenue'] ?? stats['totalAmount'] ?? stats['total_amount']);
+        final success = asNum(stats['orderSuccess'] ?? stats['order_success'] ?? stats['successCount'] ?? stats['success_count'] ?? stats['paidCount'] ?? stats['success']);
+        final failed = asNum(stats['orderFailed'] ?? stats['order_failed'] ?? stats['failedCount'] ?? stats['failed_count'] ?? stats['failed']);
+        final pending = asNum(stats['orderPending'] ?? stats['order_pending'] ?? stats['pendingCount'] ?? stats['pending_count'] ?? stats['pending']);
+
+        if (revenue == null && success == null && failed == null && pending == null) continue;
+
+        lastSummaryStats = {
+          'totalRevenue': revenue?.toDouble() ?? lastSummaryStats['totalRevenue'],
+          'orderSuccess': success?.toInt() ?? lastSummaryStats['orderSuccess'],
+          'orderFailed': failed?.toInt() ?? lastSummaryStats['orderFailed'],
+          'orderPending': pending?.toInt() ?? lastSummaryStats['orderPending'],
+        };
+        return Map<String, dynamic>.from(lastSummaryStats);
+      } catch (_) {}
+    }
     return Map<String, dynamic>.from(lastSummaryStats);
   }
 

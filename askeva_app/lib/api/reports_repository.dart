@@ -1488,6 +1488,10 @@ class ScheduleLogItem {
   final String createdAt;
   final String type;
   final String status;
+  final String csvFileName;
+  final String csvFileUrl;
+  final int totalContacts;
+  final String body;
 
   ScheduleLogItem({
     required this.id,
@@ -1498,6 +1502,10 @@ class ScheduleLogItem {
     required this.createdAt,
     this.type = 'template',
     required this.status,
+    this.csvFileName = '',
+    this.csvFileUrl = '',
+    this.totalContacts = 0,
+    this.body = '',
   });
 
   factory ScheduleLogItem.fromJson(Map<String, dynamic> json, [int index = 1]) {
@@ -1596,6 +1604,38 @@ class ScheduleLogItem {
       normalizedStatus = 'Failed';
     }
 
+    final rawCsvName = (json['data'] is Map
+            ? (json['data']['csvFileName'] ?? json['data']['fileName'] ?? json['data']['csvFile'])
+            : null) ??
+        json['csvFileName'] ??
+        json['fileName'] ??
+        json['csvFile'] ??
+        json['file'];
+
+    final rawCsvUrl = (json['data'] is Map
+            ? (json['data']['csvFileUrl'] ?? json['data']['fileUrl'] ?? json['data']['csvUrl'])
+            : null) ??
+        json['csvFileUrl'] ??
+        json['fileUrl'] ??
+        json['csvUrl'] ??
+        json['url'];
+
+    final rawTotalContacts = (json['data'] is Map
+            ? (json['data']['totalContacts'] ?? json['data']['contactCount'] ?? json['data']['recipientCount'])
+            : null) ??
+        json['totalContacts'] ??
+        json['contactCount'] ??
+        json['recipientCount'] ??
+        json['totalRecipients'];
+
+    final rawBody = (json['data'] is Map
+            ? (json['data']['body'] ?? json['data']['message'] ?? json['data']['templateBody'])
+            : null) ??
+        json['body'] ??
+        json['message'] ??
+        json['templateBody'] ??
+        json['text'];
+
     return ScheduleLogItem(
       id: idStr,
       campaignName: parsedName,
@@ -1605,6 +1645,10 @@ class ScheduleLogItem {
       createdAt: fmtDate(rawCreated).isNotEmpty ? fmtDate(rawCreated) : (rawCreated?.toString() ?? '20/07/2026 10:23 AM'),
       type: (json['type'] ?? json['method'] ?? 'template').toString(),
       status: normalizedStatus,
+      csvFileName: (rawCsvName ?? '').toString().trim(),
+      csvFileUrl: (rawCsvUrl ?? '').toString().trim(),
+      totalContacts: (rawTotalContacts is num) ? rawTotalContacts.toInt() : (int.tryParse(rawTotalContacts?.toString() ?? '') ?? 0),
+      body: (rawBody ?? '').toString().trim(),
     );
   }
 }

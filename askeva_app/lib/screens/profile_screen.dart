@@ -2874,10 +2874,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
     Widget detailRow(String k, String v) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(k, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-              Text(v, style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink)),
+              Expanded(
+                child: Text(k, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  v,
+                  textAlign: TextAlign.right,
+                  softWrap: true,
+                  style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink),
+                ),
+              ),
             ],
           ),
         );

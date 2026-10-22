@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../api/app_scope.dart';
 import '../api/reports_repository.dart';
 import '../shell/app_nav.dart';
@@ -1456,21 +1457,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text('Logs for "${c.campaignName}"', style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink)),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text('${filteredDetails.length} records', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3)),
-                  ),
-                ],
-              ),
+              Text('Logs for "${c.campaignName}"', style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink)),
               const SizedBox(height: 12),
 
               // Web Table Headers
@@ -2106,6 +2093,10 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
       createdAt: widget.item.createdAt,
       type: widget.item.type,
       status: widget.item.status,
+      csvFileName: widget.item.csvFileName,
+      csvFileUrl: widget.item.csvFileUrl,
+      totalContacts: widget.item.totalContacts,
+      body: widget.item.body,
     );
 
     try {
@@ -2149,11 +2140,60 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
           _readOnlyField(widget.item.campaignName),
           const SizedBox(height: 12),
 
-          // Phone Number (Readonly)
-          _fieldLabel('Phone Number'),
-          const SizedBox(height: 4),
-          _readOnlyField(widget.item.phoneNumber),
-          const SizedBox(height: 12),
+          // CSV File (bulk/CSV-based schedules) — matches web's "CSV File" + Export row
+          if (widget.item.csvFileName.isNotEmpty) ...[
+            _fieldLabel('CSV File'),
+            const SizedBox(height: 4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: _readOnlyField(widget.item.csvFileName)),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 42,
+                  child: ElevatedButton.icon(
+                    onPressed: () async {
+                      final url = widget.item.csvFileUrl;
+                      if (url.isEmpty) {
+                        appToast(context, 'No downloadable file available for this schedule', isError: true);
+                        return;
+                      }
+                      final uri = Uri.tryParse(url);
+                      if (uri == null || !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+                        if (context.mounted) appToast(context, 'Could not open the CSV file', isError: true);
+                      }
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.evaGreen,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    icon: const Icon(Icons.download_rounded, size: 15, color: Colors.white),
+                    label: Text('Export', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // Total Contacts (CSV/bulk schedules)
+          if (widget.item.csvFileName.isNotEmpty) ...[
+            _fieldLabel('Total Contacts'),
+            const SizedBox(height: 4),
+            _readOnlyField('${widget.item.totalContacts}'),
+            const SizedBox(height: 12),
+          ],
+
+          // Phone Number (single-recipient schedules only)
+          if (widget.item.csvFileName.isEmpty) ...[
+            _fieldLabel('Phone Number'),
+            const SizedBox(height: 4),
+            _readOnlyField(widget.item.phoneNumber),
+            const SizedBox(height: 12),
+          ],
 
           // * Timezone (dropdown when editing, read-only when viewing)
           if (widget.readOnly) ...[
@@ -2229,6 +2269,14 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
           const SizedBox(height: 4),
           _readOnlyField(widget.item.type),
           const SizedBox(height: 12),
+
+          // Body (Readonly)
+          if (widget.item.body.isNotEmpty) ...[
+            _fieldLabel('Body'),
+            const SizedBox(height: 4),
+            _readOnlyField(widget.item.body),
+            const SizedBox(height: 12),
+          ],
 
           // Status (Readonly)
           _fieldLabel('Status'),
