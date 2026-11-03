@@ -13,7 +13,12 @@ class LocalNotificationService {
         await Permission.notification.request();
       } catch (_) {}
 
-      const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
+      // A full-color launcher icon can't be used for the status bar icon —
+      // Android ignores its colors and renders only the alpha channel,
+      // which turns a non-silhouette icon into an indistinct white blob.
+      // `ic_stat_notify` is a generated white-on-transparent silhouette of
+      // the AskEva logo made specifically for this.
+      const androidSettings = AndroidInitializationSettings('@drawable/ic_stat_notify');
       const iosSettings = DarwinInitializationSettings(
         requestAlertPermission: true,
         requestBadgePermission: true,
@@ -123,7 +128,7 @@ class LocalNotificationService {
         priority: priority,
         playSound: playSound,
         enableVibration: enableVibration,
-        icon: '@mipmap/launcher_icon',
+        icon: '@drawable/ic_stat_notify',
         visibility: NotificationVisibility.public,
       );
 

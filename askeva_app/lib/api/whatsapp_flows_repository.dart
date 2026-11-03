@@ -175,9 +175,17 @@ class WhatsAppFlowResponseDto {
       }
     }
 
+    // Web contract (GET /whatsapp-flows/responses):
+    //   { response: { userNumber, ...answers }, flowToken, responsedTime }
+    // The web's Flow Name column is `flowToken` and Response Time is
+    // `responsedTime` (sic); the other keys below are fallbacks only.
+    final webShape = json.containsKey('flowToken') || json.containsKey('responsedTime');
+
     // Extract Flow Name with comprehensive key & nested Map fallbacks matching Web API
     String extractedFlowName = '';
-    if (json['flowName'] != null && json['flowName'].toString().trim().isNotEmpty) {
+    if (json['flowToken'] != null && json['flowToken'].toString().trim().isNotEmpty) {
+      extractedFlowName = json['flowToken'].toString().trim();
+    } else if (json['flowName'] != null && json['flowName'].toString().trim().isNotEmpty) {
       extractedFlowName = json['flowName'].toString().trim();
     } else if (json['flow_name'] != null && json['flow_name'].toString().trim().isNotEmpty) {
       extractedFlowName = json['flow_name'].toString().trim();
@@ -228,7 +236,11 @@ class WhatsAppFlowResponseDto {
 
     // Extract Response Time with comprehensive key fallbacks and date parsing
     // (ISO, epoch, Mongo {$date}, DD/MM/YYYY..., 'DD MMM YYYY, hh:mm AM').
-    final rawTime = json['responseTime'] ??
+    // In the web shape only `responsedTime` counts — when it's empty the web
+    // shows "No Response Time" rather than the record's created/updated date.
+    final rawTime = webShape
+        ? json['responsedTime']
+        : json['responseTime'] ??
         json['response_time'] ??
         json['respondedAt'] ??
         json['submittedAt'] ??
@@ -255,8 +267,8 @@ class WhatsAppFlowResponseDto {
       extractedResponseTime = _formatResponseDate(parsedTime);
     } else {
       final str = (rawTime ?? '').toString().trim();
-      // Never fabricate a timestamp — show the raw value or a dash.
-      extractedResponseTime = (str.isNotEmpty && str != 'No Response Time' && !str.startsWith('{')) ? str : '—';
+      // Never fabricate a timestamp — show the raw value, else the web's label.
+      extractedResponseTime = (str.isNotEmpty && str != 'null' && !str.startsWith('{')) ? str : 'No Response Time';
     }
 
     // The response details table must show only the contact's answers, not
@@ -265,8 +277,9 @@ class WhatsAppFlowResponseDto {
     const metaKeys = {
       '_id', 'id', '__v', 'sNo', 's_no',
       'flowName', 'flow_name', 'flowname', 'FlowName', 'flowId', 'flow_id', 'flowTitle', 'flow_title',
+      'flowToken', 'flow_token',
       'userNumber', 'user_number', 'phoneNumber',
-      'responseTime', 'response_time', 'respondedAt', 'submittedAt', 'submitted_at',
+      'responseTime', 'response_time', 'responsedTime', 'respondedAt', 'submittedAt', 'submitted_at',
       'createdAt', 'created_at', 'updatedAt', 'updated_at', 'timestamp',
       'roomId', 'userId', 'user_id', 'tenantId',
     };
@@ -275,7 +288,10 @@ class WhatsAppFlowResponseDto {
     return WhatsAppFlowResponseDto(
       id: (json['id'] ?? json['_id'] ?? 'resp_$index').toString(),
       sNo: (json['sNo'] ?? json['s_no'] ?? (index + 1)) is int ? (json['sNo'] ?? json['s_no'] ?? (index + 1)) : int.tryParse((json['sNo'] ?? json['s_no'] ?? '').toString()) ?? (index + 1),
-      userNumber: (json['userNumber'] ?? json['user_number'] ?? json['phoneNumber'] ?? json['mobile'] ?? rawData['userNumber'] ?? rawData['User Number'] ?? rawData['mobile'] ?? '').toString(),
+      userNumber: ((json['response'] is Map ? (json['response'] as Map)['userNumber'] : null) ??
+              json['userNumber'] ?? json['user_number'] ?? json['phoneNumber'] ?? json['mobile'] ??
+              rawData['userNumber'] ?? rawData['User Number'] ?? rawData['mobile'] ?? '')
+          .toString(),
       flowName: extractedFlowName,
       responseTime: extractedResponseTime,
       name: (json['name'] ?? rawData['name'] ?? rawData['Name'])?.toString(),
@@ -404,11 +420,12 @@ class WhatsAppFlowsRepository {
     if (hasFlow) {
       final idEnc = (flowId != null && flowId.isNotEmpty) ? Uri.encodeComponent(flowId) : null;
       final nameEnc = (flowName != null && flowName.isNotEmpty) ? Uri.encodeComponent(flowName) : null;
+      // The web asks for a flow's responses by its name.
       final flowPaths = <String>[
-        if (idEnc != null) '/whatsapp-flows/$idEnc/responses',
-        if (nameEnc != null && nameEnc != idEnc) '/whatsapp-flows/$nameEnc/responses',
-        if (idEnc != null) '/whatsapp-flows/responses/$idEnc',
+        if (nameEnc != null) '/whatsapp-flows/$nameEnc/responses',
+        if (idEnc != null && idEnc != nameEnc) '/whatsapp-flows/$idEnc/responses',
         if (nameEnc != null) '/whatsapp-flows/responses/$nameEnc',
+        if (idEnc != null) '/whatsapp-flows/responses/$idEnc',
       ];
       for (final p in flowPaths) {
         try {
@@ -442,7 +459,8 @@ class WhatsAppFlowsRepository {
       if (!parsed && lastErr != null) throw lastErr;
     } else {
       final res = await client.get('/whatsapp-flows/responses', query: q);
-      results = _parseResponses(res);
+      // Web's All Responses skips rows that carry no user number.
+      results = _parseResponses(res).where((r) => r.userNumber.trim().isNotEmpty).toList();
     }
 
     if (query != null && query.trim().isNotEmpty) {
@@ -455,19 +473,10 @@ class WhatsAppFlowsRepository {
           (r.contactNumber != null && r.contactNumber!.toLowerCase().contains(q))).toList();
     }
 
-    // Newest responses first (web order); rows without a parseable time sink
-    // to the bottom in their original order. S.No is resequenced to match.
-    final indexed = results.asMap().entries.toList();
-    indexed.sort((a, b) {
-      final ta = a.value.parsedTime;
-      final tb = b.value.parsedTime;
-      if (ta == null && tb == null) return a.key.compareTo(b.key);
-      if (ta == null) return 1;
-      if (tb == null) return -1;
-      final cmp = tb.compareTo(ta);
-      return cmp != 0 ? cmp : a.key.compareTo(b.key);
-    });
-    return indexed.asMap().entries.map((e) => e.value.value.copyWithSNo(e.key + 1)).toList();
+    // Keep the server's order, as the web does — re-sorting by a guessed
+    // timestamp put re-submitted (updated) responses in the wrong place.
+    // S.No is resequenced to match.
+    return results.asMap().entries.map((e) => e.value.copyWithSNo(e.key + 1)).toList();
   }
 
   /// Create a new WhatsApp Flow. Throws when the backend rejects it, so the

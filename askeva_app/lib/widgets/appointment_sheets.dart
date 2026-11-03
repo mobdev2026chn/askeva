@@ -1078,18 +1078,21 @@ class _NewAppointmentSheetState extends State<_NewAppointmentSheet> {
                   onTap: _pickDepartment,
                   child: _selectRow(Icons.home_outlined, _selectedDept ?? 'Select Department'),
                 ),
-                _label('Select User', mandatory: true),
-                GestureDetector(
-                  onTap: _pickAgent,
-                  child: _selectRow(
-                    null,
-                    _selectedAgentObj?['username'] ?? _selectedAgentObj?['name'] ?? 'Select User',
-                    sub: _selectedAgentObj?['role']?.toString(),
-                    avatar: _selectedAgentObj != null
-                        ? _ini((_selectedAgentObj!['username'] ?? _selectedAgentObj!['name'] ?? '?').toString())
-                        : null,
+                // "Select User" (Agent) only appears once a Department is chosen, matching web.
+                if (_selectedDept != null) ...[
+                  _label('Select User', mandatory: true),
+                  GestureDetector(
+                    onTap: _pickAgent,
+                    child: _selectRow(
+                      null,
+                      _selectedAgentObj?['username'] ?? _selectedAgentObj?['name'] ?? 'Select User',
+                      sub: _selectedAgentObj?['role']?.toString(),
+                      avatar: _selectedAgentObj != null
+                          ? _ini((_selectedAgentObj!['username'] ?? _selectedAgentObj!['name'] ?? '?').toString())
+                          : null,
+                    ),
                   ),
-                ),
+                ],
                 _label('Appointment Date', mandatory: true),
                 SizedBox(
                   height: 64,

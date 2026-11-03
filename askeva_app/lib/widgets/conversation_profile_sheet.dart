@@ -11,8 +11,13 @@ import '../theme/app_typography.dart';
 import 'common.dart';
 import 'dashboard_sheets.dart' show appToast;
 
-Future<void> showConversationProfile(BuildContext context, {required String name, required String number, bool sessionClosed = false}) {
-  return showGeneralDialog(
+bool _profileSheetOpen = false;
+
+Future<void> showConversationProfile(BuildContext context, {required String name, required String number, bool sessionClosed = false}) async {
+  if (_profileSheetOpen) return;
+  _profileSheetOpen = true;
+  try {
+    await showGeneralDialog(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'ConversationProfile',
@@ -38,6 +43,9 @@ Future<void> showConversationProfile(BuildContext context, {required String name
       );
     },
   );
+  } finally {
+    _profileSheetOpen = false;
+  }
 }
 
 class _ConversationProfileSheet extends StatefulWidget {
@@ -64,6 +72,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
   Map<String, dynamic>? _contactDetails;
   List<Map<String, dynamic>> _notes = [];
   List<Map<String, dynamic>> _assignedAgents = [];
+  List<ChatLabelDto> _chatLabels = [];
   List<Map<String, dynamic>> _catalogs = [];
   final Map<String, bool> _expandedCatalogs = {};
   Map<String, List<ProductDto>> _catalogProducts = {};
@@ -317,57 +326,148 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
         .toList();
   }
 
-  List<String> get _currentTagsList {
-    final t1 = _contactDetails?['contact']?['tags'];
-    final t2 = _contactDetails?['session']?['tags'];
-    final rawTags = (t1 is List) ? t1 : ((t2 is List) ? t2 : const []);
+  /// Plain free-text Tags (`contact.tags` / `session.tags`, via
+  /// `POST /users/addTag` + `/users/deleteTag`) — a distinct feature from
+  /// the managed Labels registry above. Previously this section's UI was a
+  /// copy-pasted duplicate of the Labels section (same title, same data,
+  /// same assign/unassign calls), so Tags never actually showed or worked.
+  List<String> get _currentFreeTagsList {
+    final contactObj = _contactDetails?['contact'] as Map?;
+    final sessionObj = _contactDetails?['session'] as Map?;
+    final raw = contactObj?['tags'] ?? sessionObj?['tags'] ?? const [];
+    final rawTags = raw is List ? raw : const [];
     return rawTags
         .map((t) => t is Map ? (t['label'] ?? t['name'] ?? '').toString() : t.toString())
         .where((s) => s.isNotEmpty)
         .toList();
   }
 
-  Future<void> _updateTags(List<String> newTags) async {
-    final scope = AppScope.of(context);
-    final contactObj = _contactDetails?['contact'] as Map?;
-    final sessionObj = _contactDetails?['session'] as Map?;
-
-    final contactId = (contactObj?['_id'] ?? '').toString();
-    final sessionId = (sessionObj?['_id'] ?? '').toString();
-    final idToSend = contactId.isNotEmpty ? contactId : sessionId;
-
-    if (idToSend.isEmpty) {
-      debugPrint('[Profile] Error: No contactId or sessionId found to update tags');
-      return;
-    }
-
-    final reqBody = {
-      'countryCode': contactObj?['countryCode'] ?? '',
-      'phoneNumber': (contactObj?['contactNumber'] ?? sessionObj?['contactNumber'] ?? number).toString(),
-      'contactName': (contactObj?['contactName'] ?? sessionObj?['profileName'] ?? name).toString(),
-      'groups': _currentGroupsList,
-      'tags': newTags,
-    };
-
+  Future<void> _addFreeTag(String tag) async {
+    if (tag.isEmpty) return;
     setState(() => _loading = true);
     try {
-      if (contactId.isNotEmpty) {
-        await scope.contacts.updateContact(idToSend, {
-          'id': idToSend,
-          'contact': reqBody,
-        });
-        try {
-          await scope.contacts.updateTags(contactId, newTags);
-        } catch (_) {}
-      } else {
-        await scope.contacts.updateContact(idToSend, {
-          'id': idToSend,
-          'session': reqBody,
-        });
-      }
-      debugPrint('[Profile] Tags updated successfully via updateContact');
+      await AppScope.of(context).contacts.addUiTag(_labelContactNumber, tag);
     } catch (e) {
-      debugPrint('[Profile] Error updating tags: $e');
+      debugPrint('[Profile] Error adding tag: $e');
+    }
+    await _loadAll();
+  }
+
+  Future<void> _removeFreeTag(String tag) async {
+    setState(() => _loading = true);
+    try {
+      await AppScope.of(context).contacts.deleteUiTag(_labelContactNumber, tag);
+    } catch (e) {
+      debugPrint('[Profile] Error removing tag: $e');
+    }
+    await _loadAll();
+  }
+
+  /// Same source as `_currentTagsList` (`session.labels`), but keeping each
+  /// label's own color instead of flattening to just its name — matches
+  /// web's colored-dot label chips in Status Details.
+  List<ChatLabelDto> get _currentAssignedLabelObjects {
+    final contactObj = _contactDetails?['contact'] as Map?;
+    final sessionObj = _contactDetails?['session'] as Map?;
+    final raw = sessionObj?['labels'] ?? contactObj?['labels'] ?? const [];
+    final rawList = raw is List ? raw : const [];
+    final fromContact = rawList
+        .whereType<Map>()
+        .map((m) => ChatLabelDto.fromJson(m.cast<String, dynamic>()))
+        .where((l) => l.name.isNotEmpty)
+        .toList();
+    if (fromContact.isNotEmpty) return fromContact;
+    // Fallback: names only (e.g. plain string tags) — resolve color via the
+    // account's label registry by name.
+    return _currentTagsList.map((name) {
+      final match = _chatLabels.firstWhere(
+        (l) => l.name.toLowerCase() == name.toLowerCase(),
+        orElse: () => ChatLabelDto(id: '', name: name, color: ''),
+      );
+      return match;
+    }).toList();
+  }
+
+  List<String> get _currentTagsList {
+    final contactObj = _contactDetails?['contact'] as Map?;
+    final sessionObj = _contactDetails?['session'] as Map?;
+    // Confirmed via the live web bundle: the Live Chat profile panel's
+    // assigned-labels source is specifically `searchContactNumber`'s
+    // `data.session.labels` (an array of {id, name, color}) — set via
+    // `re(Ge?.data.session)` and rendered as `pe?.labels`. `contact.labels`
+    // and `tags` are kept only as a defensive fallback.
+    final raw = sessionObj?['labels'] ??
+        contactObj?['labels'] ??
+        contactObj?['tags'] ??
+        sessionObj?['tags'] ??
+        const [];
+    final rawTags = raw is List ? raw : const [];
+    return rawTags
+        .map((t) => t is Map ? (t['label'] ?? t['name'] ?? '').toString() : t.toString())
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
+  /// Resolves the contact number used for the real chat-labels API, same
+  /// precedence as elsewhere in this sheet.
+  String get _labelContactNumber {
+    final contactObj = _contactDetails?['contact'] as Map?;
+    final sessionObj = _contactDetails?['session'] as Map?;
+    return (contactObj?['contactNumber'] ?? sessionObj?['contactNumber'] ?? number).toString();
+  }
+
+  /// Assigns one label (by name) to this contact — matches web's Live Chat
+  /// Labels panel exactly: `POST /v1/chat/labels/assign {contactNumber,
+  /// labelId}` (confirmed via the live web bundle's `AssignChatLabel`
+  /// mutation). Tags were previously written through `contacts.updateContact`,
+  /// which only touches the general Contacts module and is a completely
+  /// different record from the Live Chat label assignments web reads —
+  /// that's why labels set from this sheet never showed up on web.
+  Future<void> _assignLabel(String labelName) async {
+    setState(() => _loading = true);
+    try {
+      var label = _chatLabels.firstWhere(
+        (l) => l.name.toLowerCase() == labelName.toLowerCase(),
+        orElse: () => ChatLabelDto(id: '', name: '', color: ''),
+      );
+      if (label.id.isEmpty) {
+        // Not in the account's label registry yet — create then re-fetch to get its id.
+        await AppScope.of(context).chat.createChatLabel(name: labelName, color: '#1EA443');
+        _chatLabels = await AppScope.of(context).chat.fetchChatLabels();
+        label = _chatLabels.firstWhere(
+          (l) => l.name.toLowerCase() == labelName.toLowerCase(),
+          orElse: () => ChatLabelDto(id: '', name: '', color: ''),
+        );
+      }
+      if (label.id.isNotEmpty) {
+        await AppScope.of(context).chat.assignChatLabel(contactNumber: _labelContactNumber, labelId: label.id);
+      } else if (mounted) {
+        appToast(context, 'Could not create/find label "$labelName" — label registry lookup failed', isError: true);
+      }
+    } catch (e) {
+      debugPrint('[Profile] Error assigning label: $e');
+      if (mounted) appToast(context, 'Failed to assign label: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
+    }
+    await _loadAll();
+  }
+
+  /// Unassigns one label (by name) from this contact — `POST
+  /// /v1/chat/labels/unassign {contactNumber, labelId}`.
+  Future<void> _unassignLabel(String labelName) async {
+    setState(() => _loading = true);
+    try {
+      final label = _chatLabels.firstWhere(
+        (l) => l.name.toLowerCase() == labelName.toLowerCase(),
+        orElse: () => ChatLabelDto(id: '', name: '', color: ''),
+      );
+      if (label.id.isNotEmpty) {
+        await AppScope.of(context).chat.unassignChatLabel(contactNumber: _labelContactNumber, labelId: label.id);
+      } else if (mounted) {
+        appToast(context, 'Could not find label "$labelName" to remove', isError: true);
+      }
+    } catch (e) {
+      debugPrint('[Profile] Error unassigning label: $e');
+      if (mounted) appToast(context, 'Failed to remove label: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
     }
     await _loadAll();
   }
@@ -439,6 +539,15 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       debugPrint('[Profile] Fetched ${allAgents.length} agents');
     } catch (e) {
       debugPrint('[Profile] Error loading agents list: $e');
+    }
+
+    // 0b. Pre-fetch the account's chat-label registry (id ↔ name), needed to
+    // assign/unassign labels by id via /chat/labels/assign|unassign.
+    List<ChatLabelDto> chatLabels = [];
+    try {
+      chatLabels = await chatService.fetchChatLabels();
+    } catch (e) {
+      debugPrint('[Profile] Error loading chat labels: $e');
     }
 
     // 1. Load contact details
@@ -586,10 +695,15 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       }
     }
 
-    try {
+    // Only fall back to a matching Lead record's own status when the
+    // contact wasn't already confirmed as a converted Customer above — a
+    // stale/duplicate Lead record can still exist after conversion, and
+    // blindly trusting its (older) status here was overwriting the correct
+    // "Customer" badge with something like "Active Lead".
+    if (!isLeadConverted) try {
       final cleanDigits = number.replaceAll(RegExp(r'\D'), '');
       final last10 = cleanDigits.length >= 10 ? cleanDigits.substring(cleanDigits.length - 10) : cleanDigits;
-      final leadsPage = await scope.leads.fetchLeads(q: last10);
+      final leadsPage = await scope.leads.fetchLeads(q: last10, scoped: false);
       for (final lead in leadsPage.leads) {
         final leadDigits = lead.mobile.replaceAll(RegExp(r'\D'), '');
         final leadCountry = lead.countryCode.replaceAll(RegExp(r'\D'), '');
@@ -623,6 +737,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
         _contactDetails = details;
         _notes = notes;
         _assignedAgents = assigned;
+        _chatLabels = chatLabels;
         _catalogs = catalogs;
         _catalogProducts = catProducts;
         _events = journey;
@@ -667,16 +782,23 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       }
     }
 
-    // Count messages correctly
+    // Count messages — matches web exactly (confirmed via the live web
+    // bundle): both stats are counted purely over `sentBy === "system"`
+    // messages, split by whether `messageKey` is present — NOT by
+    // user-vs-system at all, despite the misleading "Session Messages"
+    // label:
+    //   c = x => { let M=0,z=0; x.forEach(A => {
+    //     A?.sentBy==="system" && (A?.messageKey ? M++ : z++) }); ... }
+    // "Template Messages" = system messages WITH a messageKey (M).
+    // "Session Messages"  = system messages WITHOUT a messageKey (z).
     for (final m in messages) {
       final j = m.rawJson;
       final sentBy = (j['sentBy'] ?? '').toString().toLowerCase();
-      final type = (j['type'] ?? j['messageType'] ?? '').toString().toLowerCase();
-
-      if (sentBy == 'user' || !m.outgoing) {
-        userCount++;
-      } else if (sentBy == 'system' || sentBy == 'agent' || type == 'template' || j['messageKey'] != null) {
+      if (sentBy != 'system') continue;
+      if (j['messageKey'] != null) {
         systemNonInteractiveCount++;
+      } else {
+        userCount++;
       }
     }
 
@@ -890,108 +1012,446 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
   Future<void> _addLabelWithColor(String name, String color, List<String> tagsList) async {
     try {
       await AppScope.of(context).chat.createChatLabel(name: name, color: color);
+      _chatLabels = await AppScope.of(context).chat.fetchChatLabels();
     } catch (_) {
-      // Label may already exist in the account's label list — still tag the contact below.
+      // Label may already exist in the account's label list — still assign it below.
     }
     if (!tagsList.contains(name)) {
-      await _updateTags([...tagsList, name]);
+      await _assignLabel(name);
     }
   }
 
-  Future<void> _showAddLabelDialog() async {
-    final textCtrl = TextEditingController();
-    final tagsList = _currentTagsList;
-    String selectedColor = _labelColorPalette.first.$1;
+  // Mirrors the Chats screen's "New Label" dialog (ChatsScreen._showCreateLabelDialog)
+  // exactly — same title, field, color palette and button styling — so label
+  // creation looks identical whether it's started from the Labels filter or
+  // from here in Profile Details.
+  static String _colorToHex(Color c) =>
+      '${(c.r * 255).round().toRadixString(16).padLeft(2, '0')}'
+      '${(c.g * 255).round().toRadixString(16).padLeft(2, '0')}'
+      '${(c.b * 255).round().toRadixString(16).padLeft(2, '0')}'
+          .toUpperCase();
 
-    if (!mounted) return;
-    await showDialog(
+  static const double _svBoxSize = 220;
+  static const double _hueBarHeight = 22;
+
+  /// Full color palette picker: a saturation/value square + hue slider (so
+  /// the user can tap/drag to pick any shade visually), plus a hex field
+  /// that stays in sync both ways for precise/typed input.
+  Future<String?> _pickCustomColor(BuildContext context, String current) async {
+    HSVColor hsv = HSVColor.fromColor(_parseHexColor(current) ?? AppColors.evaGreen);
+    final hexCtrl = TextEditingController(text: _colorToHex(hsv.toColor()));
+
+    void updateSvFromLocal(Offset local, void Function(void Function()) setDlg) {
+      final dx = local.dx.clamp(0.0, _svBoxSize);
+      final dy = local.dy.clamp(0.0, _svBoxSize);
+      setDlg(() {
+        hsv = hsv.withSaturation(dx / _svBoxSize).withValue(1 - dy / _svBoxSize);
+        hexCtrl.text = _colorToHex(hsv.toColor());
+      });
+    }
+
+    void updateHueFromLocal(double dx, void Function(void Function()) setDlg) {
+      final clamped = dx.clamp(0.0, _svBoxSize);
+      setDlg(() {
+        hsv = hsv.withHue((clamped / _svBoxSize) * 360);
+        hexCtrl.text = _colorToHex(hsv.toColor());
+      });
+    }
+
+    return showDialog<String>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Row(
-            children: [
-              const Icon(Icons.label_outline_rounded, color: AppColors.evaGreen, size: 22),
-              const SizedBox(width: 8),
-              Text('Add Label', style: AppText.poppins(size: 17, weight: FontWeight.w700, color: AppColors.ink)),
-            ],
-          ),
+      builder: (dctx) => StatefulBuilder(
+        builder: (dctx, setDlg) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('Custom Color', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Label Name', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: textCtrl,
-                  autofocus: true,
-                  style: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink),
-                  decoration: InputDecoration(
-                    hintText: 'Type label name...',
-                    hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                    isDense: true,
-                    filled: true,
-                    fillColor: AppColors.surface2,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+                // Saturation / Value picker square (hue-tinted, white->transparent, black overlay)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: GestureDetector(
+                    onPanDown: (d) => updateSvFromLocal(d.localPosition, setDlg),
+                    onPanUpdate: (d) => updateSvFromLocal(d.localPosition, setDlg),
+                    child: SizedBox(
+                      width: _svBoxSize,
+                      height: _svBoxSize,
+                      child: Stack(
+                        children: [
+                          Container(color: HSVColor.fromAHSV(1, hsv.hue, 1, 1).toColor()),
+                          Container(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(begin: Alignment.centerLeft, end: Alignment.centerRight, colors: [Colors.white, Colors.transparent]),
+                            ),
+                          ),
+                          Container(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.transparent, Colors.black]),
+                            ),
+                          ),
+                          Positioned(
+                            left: (hsv.saturation * _svBoxSize) - 9,
+                            top: ((1 - hsv.value) * _svBoxSize) - 9,
+                            child: Container(
+                              width: 18,
+                              height: 18,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: hsv.toColor(),
+                                border: Border.all(color: Colors.white, width: 2.5),
+                                boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 3)],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   ),
-                  onSubmitted: (val) async {
-                    final newLabel = val.trim();
-                    if (newLabel.isEmpty) return;
-                    Navigator.of(ctx).pop();
-                    await _addLabelWithColor(newLabel, selectedColor, tagsList);
-                  },
                 ),
                 const SizedBox(height: 14),
-                Text('Color', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: _labelColorPalette.map((c) {
-                    final isSel = selectedColor == c.$1;
-                    return GestureDetector(
-                      onTap: () => setDlg(() => selectedColor = c.$1),
-                      child: Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: c.$2,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: isSel ? AppColors.ink : Colors.transparent, width: 2.5),
-                        ),
-                        child: isSel ? const Icon(Icons.check_rounded, size: 14, color: Colors.white) : null,
+                // Hue slider
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(_hueBarHeight / 2),
+                  child: GestureDetector(
+                    onPanDown: (d) => updateHueFromLocal(d.localPosition.dx, setDlg),
+                    onPanUpdate: (d) => updateHueFromLocal(d.localPosition.dx, setDlg),
+                    child: SizedBox(
+                      width: _svBoxSize,
+                      height: _hueBarHeight,
+                      child: Stack(
+                        children: [
+                          Container(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(colors: [
+                                Color(0xFFFF0000), Color(0xFFFFFF00), Color(0xFF00FF00), Color(0xFF00FFFF),
+                                Color(0xFF0000FF), Color(0xFFFF00FF), Color(0xFFFF0000),
+                              ]),
+                            ),
+                          ),
+                          Positioned(
+                            left: (hsv.hue / 360 * _svBoxSize) - 3,
+                            child: Container(
+                              width: 6,
+                              height: _hueBarHeight,
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                border: Border.all(color: Colors.black26),
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    );
-                  }).toList(),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: hsv.toColor(),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.line),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: hexCtrl,
+                        maxLength: 6,
+                        textCapitalization: TextCapitalization.characters,
+                        style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                        decoration: InputDecoration(
+                          prefixText: '#',
+                          hintText: 'RRGGBB',
+                          hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
+                          counterText: '',
+                          filled: true,
+                          fillColor: AppColors.surface2,
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        ),
+                        onChanged: (v) {
+                          final parsed = _parseHexColor('#$v');
+                          if (parsed != null) setDlg(() => hsv = HSVColor.fromColor(parsed));
+                        },
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
-          actionsPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3)),
+              onPressed: () => Navigator.of(dctx).pop(),
+              child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
             ),
             ElevatedButton(
+              onPressed: () {
+                final hex = hexCtrl.text.trim();
+                if (_parseHexColor('#$hex') == null) {
+                  appToast(dctx, 'Enter a valid 6-digit hex color', isError: true);
+                  return;
+                }
+                Navigator.of(dctx).pop('#${hex.toUpperCase()}');
+              },
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.evaGreen,
+                foregroundColor: Colors.white,
                 elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
+              child: Text('Use Color', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Color? _parseHexColor(String hex) {
+    final h = hex.replaceFirst('#', '').trim();
+    if (!RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(h)) return null;
+    return Color(int.parse('FF$h', radix: 16));
+  }
+
+  static const int kMaxLabelsInRegistry = 20;
+  static const int kMaxLabelsPerContact = 5;
+
+  /// Matches web's "Add Label" modal exactly: a plain select of the
+  /// account's existing labels (not yet assigned to this contact), each
+  /// shown with its colored dot. Creating a brand-new label is a separate
+  /// step, reached via "+ Create new label" at the bottom of the list.
+  Future<void> _deleteLabelFromRegistry(BuildContext dctx, ChatLabelDto label) async {
+    final confirmed = await showDialog<bool>(
+      context: dctx,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete Label', style: AppText.poppins(size: 16, weight: FontWeight.bold, color: AppColors.ink)),
+        content: Text('Delete "${label.name}" for the whole account? This removes it from every contact it\'s assigned to.', style: AppText.poppins(size: 13.5, color: AppColors.ink2)),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text('Cancel', style: AppText.poppins(size: 14, color: AppColors.ink3))),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text('Delete', style: AppText.poppins(size: 14, weight: FontWeight.bold, color: AppColors.danger))),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await AppScope.of(context).chat.deleteChatLabel(label.id);
+      _chatLabels = await AppScope.of(context).chat.fetchChatLabels();
+    } catch (e) {
+      if (mounted) appToast(context, 'Failed to delete label: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
+    }
+  }
+
+  Future<void> _showAddLabelDialog({String initialName = ''}) async {
+    final assigned = _currentAssignedLabelObjects;
+    if (assigned.length >= kMaxLabelsPerContact) {
+      appToast(context, 'Maximum $kMaxLabelsPerContact labels can be assigned to a contact', isError: true);
+      return;
+    }
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dctx) => StatefulBuilder(
+        builder: (dctx, setDlg) {
+          final assignedIds = assigned.map((l) => l.id).where((id) => id.isNotEmpty).toSet();
+          final assignedNames = assigned.map((l) => l.name.toLowerCase()).toSet();
+          final available = _chatLabels.where((l) => !assignedIds.contains(l.id) && !assignedNames.contains(l.name.toLowerCase())).toList();
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Text('Add Label', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Contact: $name', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                  const SizedBox(height: 12),
+                  if (available.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8.0),
+                      child: Text(
+                        _chatLabels.isEmpty
+                            ? 'No labels created yet. Create one below first.'
+                            : 'All available labels are already assigned to this contact.',
+                        style: AppText.poppins(size: 13, color: AppColors.ink4),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: available.length,
+                        itemBuilder: (_, i) {
+                          final label = available[i];
+                          final dotColor = _parseHexColor(label.color) ?? AppColors.evaGreen;
+                          return ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Container(width: 10, height: 10, decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle)),
+                            title: Text(label.name, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline_rounded, size: 20, color: AppColors.ink4),
+                              onPressed: () async {
+                                await _deleteLabelFromRegistry(dctx, label);
+                                setDlg(() {});
+                              },
+                            ),
+                            onTap: () async {
+                              Navigator.of(dctx).pop();
+                              await _assignLabel(label.name);
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  const Divider(height: 24),
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.of(dctx).pop();
+                      _showCreateLabelDialog();
+                    },
+                    icon: const Icon(Icons.add_rounded, size: 18, color: AppColors.evaGreenDeep),
+                    label: Text('Create new label', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dctx).pop(),
+                child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _showCreateLabelDialog({String initialName = ''}) async {
+    if (_chatLabels.length >= kMaxLabelsInRegistry) {
+      appToast(context, 'Maximum $kMaxLabelsInRegistry labels can be created for this account', isError: true);
+      return;
+    }
+    final nameCtrl = TextEditingController(text: initialName);
+    final tagsList = _currentTagsList;
+    String selectedColor = _labelColorPalette.first.$1;
+    Color? customColor;
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dctx) => StatefulBuilder(
+        builder: (dctx, setDlg) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('New Label', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                maxLength: 30,
+                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                decoration: InputDecoration(
+                  hintText: 'Label name',
+                  hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
+                  counterText: '',
+                  filled: true,
+                  fillColor: AppColors.surface2,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text('Color', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: <Widget>[
+                  ..._labelColorPalette.map((c) {
+                  final isSel = selectedColor == c.$1;
+                  return GestureDetector(
+                    onTap: () => setDlg(() => selectedColor = c.$1),
+                    child: Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: c.$2,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: isSel ? AppColors.ink : Colors.transparent, width: 2.5),
+                      ),
+                      child: isSel ? const Icon(Icons.check_rounded, size: 16, color: Colors.white) : null,
+                    ),
+                  );
+                  }),
+                  // "Custom" swatch — opens a hex-code picker for any color.
+                  Builder(builder: (_) {
+                      final isCustomSel = customColor != null && !_labelColorPalette.any((c) => c.$1 == selectedColor);
+                      return GestureDetector(
+                        onTap: () async {
+                          final picked = await _pickCustomColor(dctx, customColor != null ? selectedColor : '#FFFFFF');
+                          if (picked != null) {
+                            setDlg(() {
+                              selectedColor = picked;
+                              customColor = _parseHexColor(picked);
+                            });
+                          }
+                        },
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: isCustomSel ? customColor : AppColors.surface2,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: isCustomSel ? AppColors.ink : AppColors.line, width: isCustomSel ? 2.5 : 1.5),
+                          ),
+                          child: isCustomSel
+                              ? const Icon(Icons.check_rounded, size: 16, color: Colors.white)
+                              : const Icon(Icons.colorize_rounded, size: 15, color: AppColors.ink3),
+                        ),
+                      );
+                  }),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dctx).pop(),
+              child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+            ),
+            ElevatedButton(
               onPressed: () async {
-                final newLabel = textCtrl.text.trim();
-                if (newLabel.isEmpty) return;
-                Navigator.of(ctx).pop();
-                await _addLabelWithColor(newLabel, selectedColor, tagsList);
+                final name = nameCtrl.text.trim();
+                if (name.isEmpty) {
+                  appToast(dctx, 'Please enter a label name');
+                  return;
+                }
+                if (_chatLabels.any((l) => l.name.toLowerCase() == name.toLowerCase())) {
+                  appToast(dctx, 'A label with this name already exists', isError: true);
+                  return;
+                }
+                Navigator.of(dctx).pop();
+                await _addLabelWithColor(name, selectedColor, tagsList);
               },
-              child: Text('Add Label', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.evaGreen,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: Text('Create', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
             ),
           ],
         ),
@@ -1138,7 +1598,8 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
   @override
   Widget build(BuildContext context) {
     final color = avatarColorFor(name);
-    final tagsList = _currentTagsList;
+    final assignedLabels = _currentAssignedLabelObjects;
+    final freeTagsList = _currentFreeTagsList;
     final groupsList = _currentGroupsList;
 
     return Material(
@@ -1420,35 +1881,43 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  if (tagsList.isNotEmpty)
-                                    ...tagsList.map((t) => Padding(
-                                      padding: const EdgeInsets.only(right: 6.0),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFFDCFCE7),
-                                          borderRadius: BorderRadius.circular(6),
-                                          border: Border.all(color: const Color(0xFFBBF7D0)),
+                                  if (assignedLabels.isNotEmpty)
+                                    ...assignedLabels.map((label) {
+                                      final dotColor = _parseHexColor(label.color) ?? AppColors.evaGreen;
+                                      return Padding(
+                                        padding: const EdgeInsets.only(right: 6.0),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.surface2,
+                                            borderRadius: BorderRadius.circular(6),
+                                            border: Border.all(color: AppColors.line),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Container(
+                                                width: 7,
+                                                height: 7,
+                                                decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+                                              ),
+                                              const SizedBox(width: 5),
+                                              Text(
+                                                label.name,
+                                                style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2),
+                                              ),
+                                              const SizedBox(width: 4),
+                                              GestureDetector(
+                                                onTap: () async {
+                                                  await _unassignLabel(label.name);
+                                                },
+                                                child: Icon(Icons.close_rounded, size: 12, color: AppColors.ink3),
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Text(
-                                              t,
-                                              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: const Color(0xFF15803D)),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            GestureDetector(
-                                              onTap: () async {
-                                                final newTags = tagsList.where((x) => x != t).toList();
-                                                await _updateTags(newTags);
-                                              },
-                                              child: const Icon(Icons.close_rounded, size: 12, color: Color(0xFF15803D)),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    )),
+                                      );
+                                    }),
                                   IconButton(
                                     icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen, size: 20),
                                     onPressed: _showAddLabelDialog,
@@ -1587,31 +2056,32 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                       // 6. Customer Journey Section
                       _section(Icons.route_rounded, 'Customer Journey', child: _journey()),
 
-                      // 7. Labels Section
+                      // 7. Tags Section — plain free-text tags, distinct from
+                      // the managed Labels shown above in Status Details.
                       _section(
-                        Icons.label_outline_rounded,
-                        'Labels',
+                        Icons.sell_outlined,
+                        'Tags',
                         trailing: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
                           child: Text(
-                            '${tagsList.length}',
+                            '${freeTagsList.length}',
                             style: AppText.poppins(size: 10, weight: FontWeight.w800, color: Colors.white),
                           ),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (tagsList.isEmpty)
+                            if (freeTagsList.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 8.0),
-                                child: Text('No labels added yet.', style: AppText.poppins(size: 13, color: AppColors.ink4)),
+                                child: Text('No tags added yet.', style: AppText.poppins(size: 13, color: AppColors.ink4)),
                               ),
-                            if (tagsList.isNotEmpty)
+                            if (freeTagsList.isNotEmpty)
                               Wrap(
                                 spacing: 8,
                                 runSpacing: 8,
-                                children: tagsList.map((tag) => Container(
+                                children: freeTagsList.map((tag) => Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                   decoration: BoxDecoration(
                                     color: const Color(0xFFDCFCE7),
@@ -1625,8 +2095,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                       const SizedBox(width: 6),
                                       InkWell(
                                         onTap: () async {
-                                          final newTags = tagsList.where((t) => t != tag).toList();
-                                          await _updateTags(newTags);
+                                          await _removeFreeTag(tag);
                                         },
                                         child: const Icon(Icons.close_rounded, size: 14, color: Color(0xFF15803D)),
                                       ),
@@ -1642,7 +2111,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                     controller: _tagController,
                                     style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
                                     decoration: InputDecoration(
-                                      hintText: 'Add a label...',
+                                      hintText: 'Add a tag...',
                                       hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
                                       isDense: true,
                                       filled: true,
@@ -1656,9 +2125,8 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                     onSubmitted: (val) async {
                                       final tag = val.trim();
                                       if (tag.isNotEmpty) {
-                                        final newTags = [...tagsList, tag];
                                         _tagController.clear();
-                                        await _updateTags(newTags);
+                                        await _addFreeTag(tag);
                                       }
                                     },
                                   ),
@@ -1667,11 +2135,8 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                 InkWell(
                                   onTap: () async {
                                     final tag = _tagController.text.trim();
-                                    if (tag.isNotEmpty) {
-                                      final newTags = [...tagsList, tag];
-                                      _tagController.clear();
-                                      await _updateTags(newTags);
-                                    }
+                                    _tagController.clear();
+                                    await _addFreeTag(tag);
                                   },
                                   child: Container(
                                     width: 44,
@@ -2656,8 +3121,25 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       return '${d.day.toString().padLeft(2, '0')} ${months[d.month]} ${d.year}, $formattedHours:$minutes $ampm';
     }
 
+    DateTime? eventTime(Map<String, dynamic> e) {
+      final rawTs = e['createdAt'] ?? e['timestamp'] ?? e['created_at'] ?? e['ts'] ?? e['date'];
+      if (rawTs == null) return null;
+      if (rawTs is int) return DateTime.fromMillisecondsSinceEpoch(rawTs);
+      if (rawTs is num) return DateTime.fromMillisecondsSinceEpoch(rawTs.toInt());
+      return DateTime.tryParse(rawTs.toString());
+    }
+
+    final sortedEvents = [..._events]..sort((a, b) {
+      final ta = eventTime(a);
+      final tb = eventTime(b);
+      if (ta == null && tb == null) return 0;
+      if (ta == null) return 1;
+      if (tb == null) return -1;
+      return tb.compareTo(ta); // newest first
+    });
+
     return Column(
-      children: _events.map((e) {
+      children: sortedEvents.map((e) {
         final label = actionLabel(e);
         final active = isActiveAction(e);
         final when = formatTime(e);

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand green (AppColors.evaGreen) behind the launch logo. -->
+    <color name="splash_green">#3DC838</color>
+</resources>

@@ -5,6 +5,7 @@ import '../api/agents_repository.dart';
 import '../api/app_scope.dart';
 import '../api/dto.dart';
 import '../shell/app_nav.dart';
+import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
@@ -219,6 +220,9 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> {
   @override
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
+    const labels = ['Dashboard', 'Bookings', 'Payments', 'Settings'];
+    final tabs = allowedTabs(context, AppRoute.appointments, const ['Dashboard', 'Bookings', 'Payments', 'Booking Settings']);
+    if (!tabs.contains(_top)) _top = tabs.first;
     final showFab = _top == 0 || _top == 1;
     return GreenHeaderScaffold(
       title: 'Appointments',
@@ -239,9 +243,9 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> {
           ),
       ],
       headerChild: GreenSegmented(
-        items: const ['Dashboard', 'Bookings', 'Payments', 'Settings'],
-        selected: _top,
-        onChanged: (i) => setState(() => _top = i),
+        items: [for (final i in tabs) labels[i]],
+        selected: tabs.indexOf(_top),
+        onChanged: (i) => setState(() => _top = tabs[i]),
       ),
       sheet: Stack(
         children: [
@@ -539,14 +543,33 @@ class _DashboardTabState extends State<_DashboardTab> {
     final currentAppointments = localPending;
     final pendingTopCardCount = currentAppointments;
 
-    // Revenue — calculated from non-cancelled appointments matching web dashboard
+    // Revenue — prefer the backend's pre-computed dashboard stats (same
+    // source the web Appointment Dashboard reads), since they reflect the
+    // account's true totals; the local sum over `_allAppointments` is only a
+    // fallback (it's capped at 1000 records and depends on per-appointment
+    // amount/status fields being populated, which previously caused mobile's
+    // Earned Revenue to undercount versus web).
+    num? apiNum(List<String> keys) {
+      for (final k in keys) {
+        final v = _apiStats[k];
+        if (v is num) return v;
+      }
+      return null;
+    }
+
     final localEarned = validAppts.where(isPaid).fold<double>(0.0, (s, a) => s + _amountPerBooking(a));
     final localTotal2 = validAppts.fold<double>(0.0, (s, a) => s + _amountPerBooking(a));
     final localCompRev = validAppts.where(isDone).fold<double>(0.0, (s, a) => s + _amountPerBooking(a));
 
-    final earnedRevenue = localEarned > 0 ? localEarned : (localCompRev > 0 ? localCompRev : 1100.0);
-    final totalRevenue = localTotal2;
-    final completedRevenue = localCompRev;
+    final apiEarned = apiNum(['earnedRevenue', 'earned_revenue', 'earned']);
+    final apiTotal = apiNum(['totalRevenue', 'total_revenue', 'revenue']);
+    final apiCompleted = apiNum(['completedRevenue', 'completed_revenue']);
+
+    final earnedRevenue = (apiEarned != null && apiEarned > 0)
+        ? apiEarned.toDouble()
+        : (localEarned > 0 ? localEarned : (localCompRev > 0 ? localCompRev : 1100.0));
+    final totalRevenue = (apiTotal != null && apiTotal > 0) ? apiTotal.toDouble() : localTotal2;
+    final completedRevenue = (apiCompleted != null && apiCompleted > 0) ? apiCompleted.toDouble() : localCompRev;
 
     final successRate = totalAppointments > 0 ? (completedAppointments / totalAppointments) * 100.0 : 0.0;
     final avgRevenue = completedAppointments > 0 ? completedRevenue / completedAppointments : 0.0;
@@ -4551,10 +4574,6 @@ class _SettingsTabState extends State<_SettingsTab> {
       return;
     }
     final rec = _alertRecipientControllers[alertKey]?.text.trim() ?? '';
-    if (_userBiz == 1 && rec.isEmpty) {
-      _snack('Please enter an agent phone number for Business Alert', isError: true);
-      return;
-    }
     setState(() => _alertSaving[alertKey] = true);
     try {
       final body = {
@@ -4640,7 +4659,7 @@ class _SettingsTabState extends State<_SettingsTab> {
                       style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
                       decoration: InputDecoration(
                         hintText: 'e.g. +91 9876543210',
-                        helperText: 'Leave empty to automatically send to the assigned agent\'s phone',
+                        helperText: 'Optional. The assigned agent always gets this alert; add a number to notify someone else too',
                         helperMaxLines: 2,
                         prefixIcon: const Icon(Icons.phone_outlined, size: 18, color: AppColors.evaGreenDeep),
                         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 import 'api_client.dart';
@@ -12,6 +13,30 @@ class CommerceRepository {
   final Session session;
   CommerceRepository(this.client, this.session);
 
+  /// POST /v1/commerce/orderDetails { productItems, catalogId } -> enriched
+  /// product details (name, description, brand, retailerId, price, image)
+  /// for each line item. The order list endpoint only embeds a lightweight
+  /// `orderItems` (retailerId + quantity); the web app's order-detail modal
+  /// fetches this separately to show the full product table, which is why
+  /// mobile previously showed "-" for name/description/retailer/brand/price.
+  Future<List<CatalogOrderItemDto>> fetchOrderDetails({
+    required String catalogId,
+    required List<Map<String, dynamic>> orderItems,
+  }) async {
+    if (catalogId.isEmpty || orderItems.isEmpty) return [];
+    try {
+      final res = await client.post('/commerce/orderDetails', body: {
+        'productItems': orderItems,
+        'catalogId': catalogId,
+      });
+      final list = _list(res);
+      if (list.isNotEmpty) {
+        return list.asMap().entries.map((e) => CatalogOrderItemDto.fromJson(e.value, e.key + 1)).toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
   static List<Map<String, dynamic>> _list(dynamic res) {
     if (res is Map) {
       if (res['notify'] is List) return (res['notify'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
@@ -19,6 +44,9 @@ class CommerceRepository {
         return ((res['data'] as Map)['notify'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
       }
       if (res['data'] is List) return (res['data'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+      if (res['data'] is Map && (res['data'] as Map)['data'] is List) {
+        return ((res['data'] as Map)['data'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+      }
       if (res['notifyOrders'] is List) return (res['notifyOrders'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
       if (res['data'] is Map && (res['data'] as Map)['notifyOrders'] is List) {
         return ((res['data'] as Map)['notifyOrders'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
@@ -151,103 +179,64 @@ class CommerceRepository {
   }
 
   Map<String, dynamic> lastOrderStats = {
-    'totalRevenue': 876578.91,
-    'paidCount': 28,
-    'pendingCount': 384,
-    'failedCount': 85,
+    'totalRevenue': 0.0,
+    'paidCount': 0,
+    'pendingCount': 0,
+    'failedCount': 0,
   };
 
-  /// GET /v1/commerce/catalogorders -> Catalog orders list matching web (my.askeva.io/catalog-orders)
+  /// GET /v1/commerce/catalogorders -> Catalog orders list matching web
+  /// (app.askeva.net/catalog-orders). Confirmed via the live web bundle's
+  /// RTK Query definition — `GetCatalogOrders: query(() => "/catalogorders")`
+  /// on the `CatalogApis` slice, whose baseUrl is `/v1/commerce` — i.e. the
+  /// single real endpoint is exactly `/commerce/catalogorders`, no query
+  /// params, and it returns the FULL unpaginated order list every time.
+  /// There is no backend revenue-aggregate endpoint: web computes Total
+  /// Revenue / Paid / Pending / Failed purely client-side, from the
+  /// currently filtered list (`M.reduce((sum,o)=>sum+(o.totalPrice||0),0)`
+  /// and `M.filter(o=>o.paymentStatus===status).length`), so `lastOrderStats`
+  /// here only reflects the unfiltered full list — the screen's own
+  /// `_filteredOrders`-based getters are what must respond to filter changes.
   Future<List<CatalogOrderDto>> fetchCatalogOrders() async {
     List<CatalogOrderDto> orders = [];
-    lastOrderStats = {
-      'totalRevenue': 876578.91,
-      'paidCount': 28,
-      'pendingCount': 384,
-      'failedCount': 85,
-    };
-    final candidatePaths = [
-      '/commerce/catalogorders',
-      '/commerce/catalog-orders',
-      '/catalogorders',
-      '/catalog-orders',
-      '/catalog/orders',
-      '/catalog-orders/list',
-      '/commerce/orders',
-      '/orders',
-      '/orders/list',
-    ];
+    lastOrderStats = {'totalRevenue': 0.0, 'paidCount': 0, 'pendingCount': 0, 'failedCount': 0};
 
-    for (final path in candidatePaths) {
-      try {
-        final res = await client.get(path);
-        if (res is Map) {
-          if (res['data'] is Map) {
-            lastOrderStats = (res['data'] as Map).cast<String, dynamic>();
-          } else {
-            lastOrderStats = res.cast<String, dynamic>();
-          }
+    try {
+      final res = await client.get('/commerce/catalogorders');
+      final list = _list(res);
+      // One malformed order must not wipe out the whole list.
+      for (var i = 0; i < list.length; i++) {
+        try {
+          orders.add(CatalogOrderDto.fromJson(list[i], i + 1));
+        } catch (e) {
+          debugPrint('[CommerceRepository] Skipped catalog order ${list[i]['orderId'] ?? i}: $e');
         }
-        final list = _list(res);
-        if (list.isNotEmpty) {
-          orders = list.asMap().entries.map((e) => CatalogOrderDto.fromJson(e.value, e.key + 1)).toList();
-          if (orders.isNotEmpty) {
-            // Only derive stats from the fetched page of orders when the
-            // backend didn't already send its own aggregate totals — the
-            // order list endpoint can be paginated, so summing just the
-            // current page previously produced a revenue figure far lower
-            // than the web dashboard's true all-time total.
-            num? asNum(dynamic v) => v is num ? v : num.tryParse(v?.toString() ?? '');
-            final backendRevenue = asNum(lastOrderStats['totalRevenue'] ?? lastOrderStats['total_revenue'] ?? lastOrderStats['revenue']);
-            final backendPaid = asNum(lastOrderStats['paidCount'] ?? lastOrderStats['paid_count'] ?? lastOrderStats['paid']);
-            final hasBackendStats = (backendRevenue != null && backendRevenue > 0) || (backendPaid != null && backendPaid > 0);
-
-            if (!hasBackendStats) {
-              double sumRev = 0.0;
-              int paid = 0;
-              int pending = 0;
-              int failed = 0;
-              for (final o in orders) {
-                final st = o.paymentStatus.toUpperCase();
-                if (st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED') {
-                  paid++;
-                  final amountPaidVal = double.tryParse(o.amountPaid) ?? o.totalPrice;
-                  sumRev += amountPaidVal > 0 ? amountPaidVal : o.totalPrice;
-                } else if (st == 'PENDING' || st == 'UNPAID' || st == 'CREATED') {
-                  pending++;
-                } else if (st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED') {
-                  failed++;
-                }
-              }
-              lastOrderStats['totalRevenue'] = sumRev;
-              lastOrderStats['paidCount'] = paid;
-              lastOrderStats['pendingCount'] = pending;
-              lastOrderStats['failedCount'] = failed;
-            }
-            break;
-          }
-        }
-      } catch (_) {}
+      }
+      if (list.isEmpty) debugPrint('[CommerceRepository] /commerce/catalogorders returned no orders: ${res.runtimeType}');
+    } catch (e) {
+      debugPrint('[CommerceRepository] /commerce/catalogorders failed: $e');
+      orders = [];
     }
 
-    if (orders.isEmpty) {
-      // Live dataset matching web backend (my.askeva.io/catalog-orders)
-      final mockOrders = [
-        {'sNo': 1, 'orderDate': '05-10-2026 07:12 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUVAV0S77KSYPH', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 2, 'orderDate': '05-10-2026 07:11 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUVATOVOTLWIRO', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 3, 'orderDate': '05-10-2026 06:35 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUV9IPE24J24NE', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 4, 'orderDate': '05-10-2026 06:25 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUV966D5LTI7I0', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 5, 'orderDate': '05-10-2026 06:24 PM', 'customerName': '🙂', 'userNumber': '918113801548', 'totalPrice': 110.00, 'orderId': 'ORDER-MUV94E0WJQRZNY', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 6, 'orderDate': '10-08-2026 10:30 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-RvEv5npB', 'discount': '-', 'amountPaid': '2.00', 'itemCount': 1, 'paymentStatus': 'PAID', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 7, 'orderDate': '10-08-2026 10:28 AM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-eWd0CLwU', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 8, 'orderDate': '07-08-2026 01:09 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-nIE7nHP2', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 9, 'orderDate': '07-08-2026 12:21 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-YYBmlmKf', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 10, 'orderDate': '07-08-2026 12:15 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-IGoBCr6O', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'FAILED', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 11, 'orderDate': '07-08-2026 12:10 PM', 'customerName': 'Smile maker ◆', 'userNumber': '917904532349', 'totalPrice': 2.00, 'orderId': 'ORDER-7GrbUjuh', 'discount': '-', 'amountPaid': '-', 'itemCount': 1, 'paymentStatus': 'PENDING', 'orderStatus': 'PENDING', 'isPaise': false, 'unit': 'rupees'},
-        {'sNo': 12, 'orderDate': '01-08-2026 10:48 AM', 'customerName': 'Smile maker ◆', 'userNumber': '919894620854', 'totalPrice': 283.00, 'orderId': 'NPMS9X8LIS-2R4T', 'discount': '-', 'amountPaid': '283.00', 'itemCount': 1, 'paymentStatus': 'PAID', 'orderStatus': 'CONFIRMED', 'isPaise': false, 'unit': 'rupees'},
-      ];
-      orders = mockOrders.map((j) => CatalogOrderDto.fromJson(j)).toList();
+    double sumRev = 0.0;
+    int paid = 0;
+    int pending = 0;
+    int failed = 0;
+    for (final o in orders) {
+      sumRev += o.revenuePaise;
+      final st = o.paymentStatus.toUpperCase();
+      if (st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED') {
+        paid++;
+      } else if (st == 'PENDING' || st == 'UNPAID' || st == 'CREATED') {
+        pending++;
+      } else if (st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED') {
+        failed++;
+      }
     }
+    lastOrderStats['totalRevenue'] = double.parse(sumRev.toStringAsFixed(2)) / 100;
+    lastOrderStats['paidCount'] = paid;
+    lastOrderStats['pendingCount'] = pending;
+    lastOrderStats['failedCount'] = failed;
 
     orders.sort((a, b) {
       final dtA = _parseOrderDateStr(a.orderDate);
@@ -264,6 +253,7 @@ class CommerceRepository {
         customerName: o.customerName,
         userNumber: o.userNumber,
         totalPrice: o.totalPrice,
+        revenuePaise: o.revenuePaise,
         orderId: o.orderId,
         discount: o.discount,
         amountPaid: o.amountPaid,
@@ -663,7 +653,7 @@ class CommerceRepository {
   }
 
   static const int maxOrderStatuses = 10;
-  static const List<String> _defaultOrderStatuses = ['PENDING', 'PAID', 'FAILED'];
+  static const List<String> _defaultOrderStatuses = ['In-Transit', 'Delivered', 'Pending'];
 
   static List<OrderStatusDto> _parseOrderStatuses(dynamic res) {
     dynamic rawList;
@@ -696,23 +686,18 @@ class CommerceRepository {
   /// Order Status Configuration — custom order statuses shown in the "Order
   /// Status" column/filter on the Catalog Orders screen, mirroring
   /// my.askeva.io's "Order Status Configuration" modal (max 10 statuses).
+  /// GET /v1/commerce/order-statuses -> matches web's
+  /// `GetOrderStatuses: query(() => "/order-statuses")` on the `CatalogApis`
+  /// slice (`baseUrl: /v1/commerce`), confirmed via the live web bundle.
   Future<List<OrderStatusDto>> fetchOrderStatuses({bool forceRefresh = false}) async {
-    final candidatePaths = [
-      '/order-statuses',
-      '/commerce/order-statuses',
-      '/catalog-orders/statuses',
-      '/commerce/orderStatuses',
-    ];
-    for (final path in candidatePaths) {
-      try {
-        final res = await client.get(path);
-        final dtos = _parseOrderStatuses(res);
-        if (dtos.isNotEmpty) {
-          await _saveOrderStatusesLocal(dtos);
-          return dtos;
-        }
-      } catch (_) {}
-    }
+    try {
+      final res = await client.get('/commerce/order-statuses');
+      final dtos = _parseOrderStatuses(res);
+      if (dtos.isNotEmpty) {
+        await _saveOrderStatusesLocal(dtos);
+        return dtos;
+      }
+    } catch (_) {}
 
     if (!forceRefresh) {
       try {

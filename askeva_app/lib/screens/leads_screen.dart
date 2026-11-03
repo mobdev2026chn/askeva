@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -12,12 +13,14 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 
+import '../api/api_config.dart';
 import '../api/app_scope.dart';
 import '../api/dto.dart';
 import '../api/gemini_config.dart';
 import '../data/models.dart';
 import '../shell/app_nav.dart';
 import '../shell/app_sidebar.dart';
+import '../shell/nav_access.dart';
 import 'lead_detail_screen.dart';
 import 'detail_screens.dart';
 import '../theme/app_colors.dart';
@@ -201,6 +204,8 @@ class _LeadsScreenState extends State<LeadsScreen> {
   @override
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
+    final tabs = allowedTabs(context, AppRoute.leads, const ['Dashboard', 'Leads', 'Lead Settings']);
+    if (!tabs.contains(_top)) _top = tabs.first;
     return GreenHeaderScaffold(
       title: 'Leads',
       onMenu: nav.openDrawer,
@@ -247,12 +252,12 @@ class _LeadsScreenState extends State<LeadsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           GreenSegmented(
-            items: const ['Dashboard', 'Leads', 'Settings'],
-            selected: _top,
-            onChanged: (i) => setState(() => _top = i),
+            items: [for (final i in tabs) const ['Dashboard', 'Leads', 'Settings'][i]],
+            selected: tabs.indexOf(_top),
+            onChanged: (i) => setState(() => _top = tabs[i]),
           ),
           if (_top == 1) ...[
-            const SizedBox(height: 14),
+            if (tabs.length > 1) const SizedBox(height: 14),
             GreenChipTabs(
               items: const ['Leads', 'Companies', 'Customers'],
               selected: _sub,
@@ -260,7 +265,7 @@ class _LeadsScreenState extends State<LeadsScreen> {
             ),
           ],
           if (_top == 0) ...[
-            const SizedBox(height: 14),
+            if (tabs.length > 1) const SizedBox(height: 14),
             GreenChipTabs(
               items: const ['Overview', 'Performance'],
               selected: _dashboardSub,
@@ -268,7 +273,7 @@ class _LeadsScreenState extends State<LeadsScreen> {
             ),
           ],
           if (_top == 2) ...[
-            const SizedBox(height: 14),
+            if (tabs.length > 1) const SizedBox(height: 14),
             GreenChipTabs(
               items: const ['Reminders', 'Configuration', 'Webhook', 'Quick Reply', 'Assignment Mode'],
               icons: const [Icons.notifications_none_rounded, Icons.settings_outlined, Icons.link_rounded, Icons.chat_outlined, Icons.manage_accounts_outlined],
@@ -2910,7 +2915,7 @@ class GeminiCardParser {
         }
       }
     } catch (e) {
-      print('⚠️ Error encoding image for Gemini Vision: $e');
+      if (kDebugMode) debugPrint('⚠️ Error encoding image for Gemini Vision: $e');
     }
 
     try {
@@ -2940,7 +2945,7 @@ $rawText
 
       // 1. Try Backend API first if running
       try {
-        final backendUrl = Uri.parse('https://api.askeva.net/v1/gemini/parse-card');
+        final backendUrl = Uri.parse('${ApiConfig.apiV1}/gemini/parse-card');
         final response = await http.post(
           backendUrl,
           headers: {'Content-Type': 'application/json'},
@@ -3034,11 +3039,11 @@ $rawText
             createdAt: DateTime.now(),
           );
         } else {
-          print('⚠️ Gemini API HTTP ${res.statusCode} Error: ${res.body}');
+          if (kDebugMode) debugPrint('⚠️ Gemini API HTTP ${res.statusCode} Error: ${res.body}');
         }
       }
     } catch (e) {
-      print('⚠️ Gemini AI Vision card parser exception: $e');
+      if (kDebugMode) debugPrint('⚠️ Gemini AI Vision card parser exception: $e');
     }
     return null;
   }
@@ -3079,7 +3084,7 @@ Future<LeadDto> _ocrToLead(String imagePath) async {
   lines.sort((a, b) => a.top.compareTo(b.top));
 
   if (lines.isEmpty) {
-    print('⚠️ OCR Result: No text detected on card image.');
+    if (kDebugMode) debugPrint('⚠️ OCR Result: No text detected on card image.');
     return LeadDto(id: '', name: 'Scanned Contact', email: '', mobile: '',
         countryCode: '+91', company: '', position: '', address: '', city: '',
         country: '', website: '', statusRaw: 'New Lead', source: 'Business Card',
@@ -3090,22 +3095,24 @@ Future<LeadDto> _ocrToLead(String imagePath) async {
   final rawLinesList = lines.map((l) => l.text).toList();
   final aiLead = await GeminiCardParser.parseWithGeminiVision(imagePath, rawLinesList);
   if (aiLead != null && (aiLead.name.isNotEmpty || aiLead.company.isNotEmpty)) {
-    print('====================================================');
-    print('🤖 GOOGLE GEMINI AI VISION CARD PARSER RESULTS');
-    print('====================================================');
-    print('📄 RAW OCR LINES (${lines.length}):');
-    for (int i = 0; i < lines.length; i++) {
-      print('   [$i] ${lines[i].text}');
+    if (kDebugMode) {
+      debugPrint('====================================================');
+      debugPrint('🤖 GOOGLE GEMINI AI VISION CARD PARSER RESULTS');
+      debugPrint('====================================================');
+      debugPrint('📄 RAW OCR LINES (${lines.length}):');
+      for (int i = 0; i < lines.length; i++) {
+        debugPrint('   [$i] ${lines[i].text}');
+      }
+      debugPrint('----------------------------------------------------');
+      debugPrint('👤 LOADED NAME      : "${aiLead.name}"');
+      debugPrint('🏢 LOADED COMPANY   : "${aiLead.company}"');
+      debugPrint('💼 LOADED POSITION  : "${aiLead.position}"');
+      debugPrint('📧 LOADED EMAIL     : "${aiLead.email}"');
+      debugPrint('📱 LOADED MOBILE    : "${aiLead.mobile}"');
+      debugPrint('🌐 LOADED WEBSITE   : "${aiLead.website}"');
+      debugPrint('📍 LOADED ADDRESS   : "${aiLead.address}"');
+      debugPrint('====================================================');
     }
-    print('----------------------------------------------------');
-    print('👤 LOADED NAME      : "${aiLead.name}"');
-    print('🏢 LOADED COMPANY   : "${aiLead.company}"');
-    print('💼 LOADED POSITION  : "${aiLead.position}"');
-    print('📧 LOADED EMAIL     : "${aiLead.email}"');
-    print('📱 LOADED MOBILE    : "${aiLead.mobile}"');
-    print('🌐 LOADED WEBSITE   : "${aiLead.website}"');
-    print('📍 LOADED ADDRESS   : "${aiLead.address}"');
-    print('====================================================');
     return aiLead;
   }
 
@@ -3477,22 +3484,24 @@ Future<LeadDto> _ocrToLead(String imagePath) async {
   website = website.toLowerCase();
 
   // ── Print debug log of loaded fields ──────────────────────────────────────
-  print('====================================================');
-  print('🎴 BUSINESS CARD OCR EXTRACTION RESULTS');
-  print('====================================================');
-  print('📄 RAW OCR LINES (${lines.length}):');
-  for (int i = 0; i < lines.length; i++) {
-    print('   [$i] ${lines[i].text} (height: ${lines[i].fontHeight.toStringAsFixed(1)})');
+  if (kDebugMode) {
+    debugPrint('====================================================');
+    debugPrint('🎴 BUSINESS CARD OCR EXTRACTION RESULTS');
+    debugPrint('====================================================');
+    debugPrint('📄 RAW OCR LINES (${lines.length}):');
+    for (int i = 0; i < lines.length; i++) {
+      debugPrint('   [$i] ${lines[i].text} (height: ${lines[i].fontHeight.toStringAsFixed(1)})');
+    }
+    debugPrint('----------------------------------------------------');
+    debugPrint('👤 LOADED NAME      : "${name.isNotEmpty ? name : 'Scanned Contact'}"');
+    debugPrint('🏢 LOADED COMPANY   : "$company"');
+    debugPrint('💼 LOADED POSITION  : "$role"');
+    debugPrint('📧 LOADED EMAIL     : "$email"');
+    debugPrint('📱 LOADED MOBILE    : "$countryCode $mobile"');
+    debugPrint('🌐 LOADED WEBSITE   : "$website"');
+    debugPrint('📍 LOADED ADDRESS   : "$address"');
+    debugPrint('====================================================');
   }
-  print('----------------------------------------------------');
-  print('👤 LOADED NAME      : "${name.isNotEmpty ? name : 'Scanned Contact'}"');
-  print('🏢 LOADED COMPANY   : "$company"');
-  print('💼 LOADED POSITION  : "$role"');
-  print('📧 LOADED EMAIL     : "$email"');
-  print('📱 LOADED MOBILE    : "$countryCode $mobile"');
-  print('🌐 LOADED WEBSITE   : "$website"');
-  print('📍 LOADED ADDRESS   : "$address"');
-  print('====================================================');
 
   return LeadDto(
     id: '',

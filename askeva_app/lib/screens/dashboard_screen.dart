@@ -415,9 +415,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final rawName = (_userPlan?.name ?? profilePlan['name'] ?? 'ecommerce').toString();
     final planName = rawName.toUpperCase();
     final rawValidity = (_userPlan?.validity ?? profilePlan['validity'] ?? '').toString();
-    final isEcommerce = rawName.toLowerCase().contains('ecommerce') || rawName.toLowerCase() == 'ecommerce' || sess.planName.contains('ecommerce');
-    final isUnlimited = rawValidity.toLowerCase() == 'unlimited' || rawName.toLowerCase().contains('unlimited') || sess.isEcommerceUnlimited || isEcommerce;
-    final isHighestUnlimited = isEcommerce || sess.isEcommerceUnlimited;
+    // An Ecommerce plan bought on a finite term (monthly/quarterly/half-
+    // yearly) must still show its real expiry date, same as Enterprises —
+    // only the actual "unlimited" validity value means no expiry date.
+    final isUnlimited = rawValidity.toLowerCase() == 'unlimited' || rawName.toLowerCase().contains('unlimited') || sess.isEcommerceUnlimited;
+    final isHighestUnlimited = isUnlimited;
 
     String formattedValidity = rawValidity;
     if (rawValidity.isNotEmpty && !rawValidity.contains('/')) {

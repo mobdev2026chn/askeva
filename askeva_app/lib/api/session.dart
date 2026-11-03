@@ -12,19 +12,24 @@ class Session extends ChangeNotifier {
   String? email;
   String? role;
   Map<String, dynamic>? profile;
+
+  /// `data` of GET /v1/users/userrole — { role, permissions, agentType,
+  /// crmAccess } — which decides the sidebar modules and sub-menus.
+  Map<String, dynamic>? userRole;
   DateTime? loginAt;
 
-  /// Matches the web app's (my.askeva.io) session length: a saved login is
-  /// valid for 7 days, after which the user must sign in again even if the
-  /// server hasn't yet rejected the token.
-  static const Duration sessionTtl = Duration(days: 7);
+  /// `expirationTime` (epoch seconds) from the login response — the web app
+  /// (my.askeva.io) signs the user out once it has passed. Without one, the
+  /// session lasts until the server rejects the token, as on web.
+  DateTime? expiresAt;
+
+  /// Signed in through the forgot-password OTP: a new password must be set
+  /// before the app can be used (the web app's `isForgetPassword`).
+  bool isForgetPassword = false;
 
   bool get isAuthenticated => token != null && token!.isNotEmpty && !isSessionExpired;
 
-  bool get isSessionExpired {
-    if (loginAt == null) return false; // unknown age (e.g. pre-upgrade session) — let the server decide
-    return DateTime.now().difference(loginAt!) > sessionTtl;
-  }
+  bool get isSessionExpired => expiresAt != null && DateTime.now().isAfter(expiresAt!);
 
   static const _kToken = 'auth_token';
   static const _kRoom = 'auth_room_id';
@@ -33,7 +38,10 @@ class Session extends ChangeNotifier {
   static const _kEmail = 'auth_email';
   static const _kRole = 'auth_role';
   static const _kProfile = 'auth_profile_json';
+  static const _kUserRole = 'auth_user_role_json';
   static const _kLoginAt = 'auth_login_at';
+  static const _kExpiresAt = 'auth_expires_at';
+  static const _kForgetPassword = 'auth_is_forget_password';
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -45,10 +53,19 @@ class Session extends ChangeNotifier {
     role = p.getString(_kRole);
     final rawLoginAt = p.getInt(_kLoginAt);
     loginAt = rawLoginAt != null ? DateTime.fromMillisecondsSinceEpoch(rawLoginAt) : null;
+    final rawExpiresAt = p.getInt(_kExpiresAt);
+    expiresAt = rawExpiresAt != null ? DateTime.fromMillisecondsSinceEpoch(rawExpiresAt) : null;
+    isForgetPassword = p.getBool(_kForgetPassword) ?? false;
     final rawProf = p.getString(_kProfile);
     if (rawProf != null && rawProf.isNotEmpty) {
       try {
         profile = (jsonDecode(rawProf) as Map).cast<String, dynamic>();
+      } catch (_) {}
+    }
+    final rawRole = p.getString(_kUserRole);
+    if (rawRole != null && rawRole.isNotEmpty) {
+      try {
+        userRole = (jsonDecode(rawRole) as Map).cast<String, dynamic>();
       } catch (_) {}
     }
     if (isSessionExpired) {
@@ -65,6 +82,7 @@ class Session extends ChangeNotifier {
     String? username,
     String? email,
     String? role,
+    DateTime? expiresAt,
   }) async {
     this.token = token;
     this.roomId = roomId;
@@ -72,11 +90,19 @@ class Session extends ChangeNotifier {
     this.username = username;
     this.email = email;
     this.role = role;
+    this.expiresAt = expiresAt;
+    userRole = null; // a fresh login re-fetches its own role
     loginAt = DateTime.now();
 
     final p = await SharedPreferences.getInstance();
     await p.setString(_kToken, token);
+    await p.remove(_kUserRole);
     await p.setInt(_kLoginAt, loginAt!.millisecondsSinceEpoch);
+    if (expiresAt != null) {
+      await p.setInt(_kExpiresAt, expiresAt.millisecondsSinceEpoch);
+    } else {
+      await p.remove(_kExpiresAt);
+    }
     if (roomId != null && roomId.isNotEmpty) {
       await p.setString(_kRoom, roomId);
     } else {
@@ -122,6 +148,21 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setForgetPassword(bool value) async {
+    isForgetPassword = value;
+    final p = await SharedPreferences.getInstance();
+    await p.setBool(_kForgetPassword, value);
+    notifyListeners();
+  }
+
+  void setUserRole(Map<String, dynamic> data) {
+    userRole = data;
+    SharedPreferences.getInstance().then((pref) {
+      pref.setString(_kUserRole, jsonEncode(data));
+    });
+    notifyListeners();
+  }
+
   /// Returns the lowercase name of the current subscription plan (e.g. 'standard', 'enterprises', 'ecommerce').
   String get planName {
     final p = profile ?? {};
@@ -157,13 +198,35 @@ class Session extends ChangeNotifier {
     return pName == 'standard' || pName.contains('standard') || pName == 'basic';
   }
 
+  /// Returns true if the user's active subscription plan is Enterprises.
+  bool get isEnterprisesPlan {
+    final pName = planName;
+    if (pName.isEmpty) return false;
+    return pName == 'enterprises' || pName == 'enterprise' || pName.contains('enterprise');
+  }
+
+  /// Module access gating, matching app.askeva.net's sidebar disable logic
+  /// exactly (`mainUserPlan.name`/`plan.name` checks, confirmed via the live
+  /// web bundle): free/standard block Whatsapp Flows, Payments, Catalog,
+  /// Integration (+ Chatbot Builder for free); enterprises blocks only
+  /// Payments and Catalog. Schedule Campaign (Compose Message) is likewise
+  /// standard-only — it's a listed Workflow Standards feature with
+  /// `standard:false, enterprises:true`.
+  bool get isPaymentsBlocked => isStandardPlan || isEnterprisesPlan;
+  bool get isCatalogBlocked => isStandardPlan || isEnterprisesPlan;
+  bool get isWhatsappFlowsBlocked => isStandardPlan;
+  bool get isScheduleCampaignBlocked => isStandardPlan;
+
   /// Returns true if the user's active plan is Ecommerce Unlimited.
+  /// An Ecommerce plan on a finite term (monthly/quarterly/half-yearly) is
+  /// NOT unlimited — only `validity == 'unlimited'` (or the plan name
+  /// itself saying "unlimited") counts.
   bool get isEcommerceUnlimited {
     final pName = planName;
     final val = planValidity;
     final isEcommerce = pName.contains('ecommerce');
-    final isUnlimited = val == 'unlimited' || pName.contains('unlimited') || true;
-    return isEcommerce;
+    final isUnlimited = val == 'unlimited' || pName.contains('unlimited');
+    return isEcommerce && isUnlimited;
   }
 
   /// Returns true if the user's plan is below Ecommerce Unlimited.
@@ -175,9 +238,15 @@ class Session extends ChangeNotifier {
   Future<void> clear() async {
     token = roomId = userId = username = email = role = null;
     profile = null;
+    userRole = null;
     loginAt = null;
+    expiresAt = null;
+    isForgetPassword = false;
     final p = await SharedPreferences.getInstance();
     await p.remove(_kToken);
+    await p.remove(_kExpiresAt);
+    await p.remove(_kForgetPassword);
+    await p.remove(_kUserRole);
     await p.remove(_kRoom);
     await p.remove(_kUserId);
     await p.remove(_kUser);

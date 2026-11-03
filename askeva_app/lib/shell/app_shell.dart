@@ -4,6 +4,8 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 
 import '../api/app_scope.dart';
+import '../api/chat_notifier.dart';
+import '../api/session.dart';
 import '../theme/app_theme.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/leads_screen.dart';
@@ -21,7 +23,10 @@ import '../screens/whatsapp_flows_screen.dart';
 import '../screens/login_screen.dart';
 import 'app_nav.dart';
 import 'app_sidebar.dart';
+import 'nav_access.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, showLogoutDialog;
+import '../widgets/password_dialogs.dart' show showSetNewPasswordDialog;
+import '../widgets/settings_extra.dart' show SecurityScreen, consumeLegacyLocal2fa;
 
 /// Root authenticated shell: a drawer + a body that swaps per route.
 class AppShell extends StatefulWidget {
@@ -53,8 +58,60 @@ class _AppShellState extends State<AppShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _checkAndShowWalletBanner();
+      // Pick up role / permission changes made on the web since last open.
+      AppScope.of(context).auth.fetchUserRole().catchError((_) => <String, dynamic>{});
+      // Phone notifications for incoming chat messages, on every screen.
+      ChatNotifier.start(AppScope.of(context).session);
+      _checkPasswordAndSecurity();
     });
   }
+
+  /// After a forgot-password OTP sign-in, the web app's blocking "Set a New
+  /// Password" dialog. Otherwise, once: tell a user whose 2FA lived only on
+  /// this phone (older app versions) to set it up again on the account.
+  Future<void> _checkPasswordAndSecurity() async {
+    final session = AppScope.of(context).session;
+    // The web app exempts this one account from the prompt.
+    if (session.isForgetPassword && '${session.profile?['business_whatsapp']}' != '919810765443') {
+      await showSetNewPasswordDialog(context);
+      return;
+    }
+    final auth = AppScope.of(context).auth;
+    if (!await consumeLegacyLocal2fa(session.email)) return;
+    final authenticators = await auth.fetchAuthenticators().catchError((_) => <Map<String, dynamic>>[]);
+    if (authenticators.any((a) => a['enabled'] == true) || !mounted) return; // already set up on the account
+    final setUp = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text('Set up two-factor authentication again',
+            style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+        content: Text(
+          'Two-factor authentication now works with your AskEva account, the same as on the web. '
+          'The 2FA you set up earlier was stored only on this phone and is no longer used — '
+          'set it up again to keep your account protected.',
+          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Later', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text('Set up now', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
+          ),
+        ],
+      ),
+    );
+    if (setUp == true && mounted) {
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SecurityScreen()));
+    }
+  }
+
+  /// Modules this user may open — what the drawer shows, minus CRM-locked ones.
+  bool _canOpen(Session session, AppRoute r) =>
+      AppSidebar.hasAccess(session, r) && !NavAccess.of(session).isCrmLocked(r);
 
   Future<void> _checkAndShowWalletBanner() async {
     try {
@@ -205,6 +262,12 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
+    // An agent without Dashboard (or any module their role drops) lands on
+    // their first allowed module instead, as on the web.
+    final session = AppScope.sessionOf(context);
+    if (!_canOpen(session, _route)) {
+      _route = AppSidebar.order.firstWhere((r) => _canOpen(session, r), orElse: () => AppRoute.profile);
+    }
     // Dashboard sheet shows a light status bar over the green header.
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: AppTheme.statusLight,

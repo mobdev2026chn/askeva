@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'api_client.dart';
+import 'business_alert_recipients.dart';
 import 'dto.dart';
+import 'record_scope.dart';
 import 'session.dart';
 
 /// Appointments / bookings — against apiv2.askeva.io/v1/booking-configuration/*
@@ -21,7 +23,10 @@ class AppointmentsRepository {
   }
 
   /// GET /v1/booking-configuration/appointments?status=&startDate=&endDate=&agentId=&mobile=&limit=
-  Future<List<AppointmentDto>> fetchAppointments({String? status, String? startDate, String? endDate, String? agentId, String? mobile, int? limit}) async {
+  ///
+  /// Agent logins get only their own bookings ([RecordScope]); pass
+  /// `scoped: false` for workspace-wide lookups.
+  Future<List<AppointmentDto>> fetchAppointments({String? status, String? startDate, String? endDate, String? agentId, String? mobile, int? limit, bool scoped = true}) async {
     final res = await client.get('/booking-configuration/appointments', query: {
       'status': (status != null && status.isNotEmpty) ? status : 'all',
       if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
@@ -30,7 +35,8 @@ class AppointmentsRepository {
       if (mobile != null && mobile.isNotEmpty) 'mobile': mobile,
       if (limit != null) 'limit': limit.toString(),
     });
-    return _list(res).map(AppointmentDto.fromJson).toList();
+    final scope = scoped ? RecordScope.of(session) : null;
+    return _list(res).where((a) => scope == null || scope.ownsAppointment(a)).map(AppointmentDto.fromJson).toList();
   }
 
   /// GET /v1/booking-configuration/appointments/status-all?startDate=&endDate=&agentId=
@@ -336,71 +342,34 @@ class AppointmentsRepository {
           mappings = Map<String, String>.from(rawMap.map((k, v) => MapEntry(k.toString(), v.toString())));
         }
 
-        // Resolve agent mobile dynamically
-        String rawAgentMobile = (bizConfig['recipientNumber'] ?? bizConfig['recipient'] ?? '').toString();
-        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
-          rawAgentMobile = (apptData['managerPhone'] ?? apptData['agentMobile'] ?? apptData['agentPhone'] ?? '').toString();
-        }
-        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
-          final manager = (apptData['manager'] ?? apptData['agent'] ?? apptData['assignedTo'] ?? '').toString().trim();
-          if (manager.replaceAll(RegExp(r'\D'), '').length >= 10) {
-            rawAgentMobile = manager;
-          } else if (manager.isNotEmpty) {
-            try {
-              final agentsRes = await client.get('/agents/agents', query: {'activeOnly': 'true'});
-              List rawList = [];
-              if (agentsRes is Map && agentsRes['data'] is List) rawList = agentsRes['data'];
-              else if (agentsRes is List) rawList = agentsRes;
-              final match = rawList.firstWhere(
-                (a) => a is Map && (
-                  (a['name']?.toString().toLowerCase() == manager.toLowerCase()) ||
-                  (a['email']?.toString().toLowerCase() == manager.toLowerCase()) ||
-                  (a['id']?.toString() == manager) ||
-                  (a['_id']?.toString() == manager)
-                ),
-                orElse: () => null,
-              );
-              if (match != null && match is Map) {
-                rawAgentMobile = (match['mobile'] ?? match['phone'] ?? match['contactNumber'] ?? '').toString();
-              }
-            } catch (_) {}
-          }
-        }
-        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
-          try {
-            final userRes = await client.get('/users/profile');
-            if (userRes is Map) {
-              final u = (userRes['data'] is Map) ? userRes['data'] : userRes;
-              rawAgentMobile = (u['mobile'] ?? u['phone'] ?? u['contactNumber'] ?? '').toString();
-            }
-          } catch (_) {}
-        }
+        // Configured number plus the appointment's agent (sheet sends `agentNumber`)
+        final recipients = await resolveBusinessAlertRecipients(
+          client,
+          configured: (bizConfig['recipientNumber'] ?? bizConfig['recipient'] ?? '').toString(),
+          agentMobile: (apptData['agentNumber'] ?? apptData['managerPhone'] ?? apptData['agentMobile'] ?? apptData['agentPhone'] ?? '').toString(),
+          assigned: (apptData['managerId'] ?? apptData['manager'] ?? apptData['agent'] ?? apptData['assignedTo'] ?? '').toString(),
+        );
 
-        var cleanDigits = rawAgentMobile.replaceAll(RegExp(r'\D'), '');
-        if (cleanDigits.startsWith('9191') && cleanDigits.length >= 12) {
-          cleanDigits = cleanDigits.substring(4);
-        } else if (cleanDigits.startsWith('91') && cleanDigits.length >= 11 && cleanDigits.length <= 13) {
-          cleanDigits = cleanDigits.substring(2);
-        }
-        if (cleanDigits.length == 10) {
-          cleanDigits = '91$cleanDigits';
-        }
-        final agentPhone = cleanDigits.isNotEmpty ? '+$cleanDigits' : '';
-
-        if (tname.isNotEmpty && agentPhone.length > 5) {
+        if (tname.isNotEmpty) {
           final variables = <String, dynamic>{};
           mappings.forEach((varKey, fieldKey) {
             variables[varKey] = (apptData[fieldKey] ?? '').toString();
           });
 
-          await client.post('/lead-configuration/send-template', body: {
-            'templateName': tname,
-            'recipient': agentPhone,
-            'variables': variables,
-            'language': 'en',
-          });
-          if (kDebugMode) {
-            debugPrint('[AppointmentsRepository] Business Alert template sent to agent $agentPhone for event $alertKey');
+          for (final agentPhone in recipients) {
+            try {
+              await client.post('/lead-configuration/send-template', body: {
+                'templateName': tname,
+                'recipient': agentPhone,
+                'variables': variables,
+                'language': 'en',
+              });
+              if (kDebugMode) {
+                debugPrint('[AppointmentsRepository] Business Alert template sent to agent $agentPhone for event $alertKey');
+              }
+            } catch (e) {
+              if (kDebugMode) debugPrint('[AppointmentsRepository] Business Alert to $agentPhone failed: $e');
+            }
           }
         }
       }

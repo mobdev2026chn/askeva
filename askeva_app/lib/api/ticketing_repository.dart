@@ -1,7 +1,10 @@
 import 'package:flutter/foundation.dart';
+
 import 'api_client.dart';
 import 'api_config.dart';
+import 'business_alert_recipients.dart';
 import 'dto.dart';
+import 'record_scope.dart';
 import 'session.dart';
 
 /// Support tickets — against apiv2.askeva.io/v1/ticketing/*
@@ -42,6 +45,7 @@ class TicketingRepository {
     String? department,
     bool? isSpam,
     bool? isStarred,
+    bool scoped = true,
   }) async {
     final query = {
       'page': page,
@@ -56,7 +60,9 @@ class TicketingRepository {
     try {
       final res = await client.get('/ticketing/', query: query);
       _notify('GET', '/v1/ticketing/', query: query);
-      return _list(res).map(TicketDto.fromJson).toList();
+      // Agent logins see only tickets assigned to them (see RecordScope).
+      final scope = scoped ? RecordScope.of(session) : null;
+      return _list(res).where((t) => scope == null || scope.ownsTicket(t)).map(TicketDto.fromJson).toList();
     } catch (e) {
       _notify('GET', '/v1/ticketing/', query: query, isError: true);
       rethrow;
@@ -206,7 +212,7 @@ class TicketingRepository {
         'value': value,
         if (department != null && department.isNotEmpty) 'department': department,
       });
-      print('SUGGESTIONS RESPONSE FOR type=$type, value=$value, dept=$department: $res');
+      if (kDebugMode) debugPrint('SUGGESTIONS RESPONSE FOR type=$type, value=$value, dept=$department: $res');
       _notify('GET', '/v1/ticketing/customers/suggestions', query: {
         'type': type,
         'value': value,
@@ -238,6 +244,10 @@ class TicketingRepository {
   }
 
   /// POST /v1/ticketing/tickets — body: { ticketData: {...}, leadUpdate: {} }
+  ///
+  /// The backend sends the ticket's User and Business (agent) alerts itself on
+  /// create, exactly as for the web — it reaches the agent through
+  /// `agentNumber`, which the web's create form adds from the assigned agent.
   Future<void> createTicket(Map<String, dynamic> ticketData) async {
     final rawMobile = (ticketData['mobileNumber'] ?? ticketData['mobile'] ?? ticketData['phone'] ?? '').toString();
     if (rawMobile.isNotEmpty) {
@@ -246,6 +256,23 @@ class TicketingRepository {
       ticketData['mobile'] = sanitized;
     }
 
+    // Same agent fields + defaults the web's create form sends.
+    final assigned = (ticketData['assignedTo'] ?? '').toString();
+    if (_isBlank(ticketData['agentNumber']) && assigned.isNotEmpty) {
+      final agent = await findAgent(client, assigned);
+      if (agent != null) {
+        final number = agentMobileOf(agent);
+        ticketData['agentNumber'] = number.isNotEmpty ? number : null;
+        ticketData['agentEmail'] = agent['email'];
+      }
+    }
+    ticketData['assignedTo'] = assigned.isNotEmpty ? assigned : 'Unassigned';
+    ticketData.putIfAbsent('source', () => 'Manual');
+    ticketData.putIfAbsent('type', () => 'General');
+    ticketData.putIfAbsent('category', () => 'General');
+    ticketData.putIfAbsent('impact', () => 'Medium');
+    ticketData.putIfAbsent('urgency', () => 'Medium');
+
     final body = {
       'ticketData': ticketData,
       'leadUpdate': {}, // Do NOT create or save a duplicate lead entry when ticket is created
@@ -253,11 +280,80 @@ class TicketingRepository {
     try {
       await client.post('/ticketing/tickets', body: body);
       _notify('POST', '/v1/ticketing/tickets', body: body);
-      triggerTicketAlert('Ticket Assigned', ticketData);
     } catch (e) {
       _notify('POST', '/v1/ticketing/tickets', body: body, isError: true);
       rethrow;
     }
+  }
+
+  /// One-time cleanup: scans every ticket, finds any whose `assignedTo` (or
+  /// `department_field`) the backend saved as a List/Map instead of a plain
+  /// string — the corruption caused by the old generic-update reassignment
+  /// path — and re-saves it through [switchTicketAgent] so the stored value
+  /// becomes a plain string, matching the web contract. Returns the ids of
+  /// tickets it fixed.
+  Future<List<String>> repairCorruptedAssignedTo() async {
+    final res = await client.get('/ticketing/', query: {'page': 1, 'limit': 10000});
+    _notify('GET', '/v1/ticketing/', query: {'page': 1, 'limit': 10000});
+    final raw = _list(res);
+    final fixedIds = <String>[];
+    for (final t in raw) {
+      final assignedRaw = t['assignedTo'];
+      final deptRaw = t['department_field'] ?? t['department'];
+      final isBad = assignedRaw is List || assignedRaw is Map || deptRaw is List || deptRaw is Map;
+      if (!isBad) continue;
+      final tid = (t['_id'] ?? t['id'] ?? t['ticketId'] ?? '').toString();
+      if (tid.isEmpty) continue;
+      String plainAssigned(dynamic v) {
+        if (v == null) return 'Unassigned';
+        if (v is String) return v.isEmpty ? 'Unassigned' : v;
+        if (v is List) return v.isEmpty ? 'Unassigned' : plainAssigned(v.first);
+        if (v is Map) return (v['name'] ?? v['username'] ?? v['email'] ?? 'Unassigned').toString();
+        return v.toString();
+      }
+      String? plainDept(dynamic v) {
+        if (v == null) return null;
+        if (v is String) return v.isEmpty ? null : v;
+        if (v is List) return v.isEmpty ? null : plainDept(v.first);
+        if (v is Map) return (v['name'] ?? v['department'] ?? '').toString();
+        return v.toString();
+      }
+      try {
+        await switchTicketAgent(
+          tid,
+          department: plainDept(deptRaw),
+          assignedTo: plainAssigned(assignedRaw),
+          reason: 'Repaired corrupted assignedTo/department_field format',
+        );
+        fixedIds.add((t['ticketId'] ?? t['ticketNumber'] ?? tid).toString());
+      } catch (_) {}
+    }
+    return fixedIds;
+  }
+
+  /// PATCH /v1/ticketing/tickets/{id}/switch-agent — body: {department, assignedTo, reason}
+  ///
+  /// The dedicated endpoint the web app uses to reassign a ticket's agent.
+  /// The generic `updateTicket` PUT does NOT go through this path server-side
+  /// and was observed turning a plain-string `assignedTo` into a 1-element
+  /// array, so any agent reassignment must go through this method instead.
+  Future<void> switchTicketAgent(String id, {String? department, required String assignedTo, String reason = 'Agent switched', String? mongoId}) async {
+    final targetId = (mongoId != null && mongoId.isNotEmpty) ? mongoId : id;
+    final ids = [targetId, if (targetId != id) id];
+    final body = {
+      if (department != null) 'department': department,
+      'assignedTo': assignedTo,
+      'reason': reason,
+    };
+    for (final tid in ids) {
+      if (tid.isEmpty) continue;
+      try {
+        await client.patch('/ticketing/tickets/$tid/switch-agent', body: body);
+        _notify('PATCH', '/v1/ticketing/tickets/$tid/switch-agent', body: body);
+        return;
+      } catch (_) {}
+    }
+    _notify('PATCH', '/v1/ticketing/tickets/$targetId/switch-agent', body: body, isError: true);
   }
 
   /// PATCH / PUT / POST /v1/ticketing/tickets/{id}/status
@@ -310,8 +406,8 @@ class TicketingRepository {
           } else {
             await client.post(ep, body: body);
           }
+          // Status alerts are sent by the backend, as for the web.
           _notify(method, '/v1$ep', body: body);
-          triggerTicketAlert('Ticket $normStatus', {'id': targetId, ...body});
           return;
         } catch (_) {}
       }
@@ -350,7 +446,12 @@ class TicketingRepository {
     _notify('PATCH', '/v1/ticketing/tickets/$targetId/priority', body: body, isError: true);
   }
 
-  /// POST /v1/ticketing/tickets/bulk-update or per-ticket fallback
+  /// PATCH /v1/ticketing/tickets/bulk-update — body: {ticketIds, updates}
+  /// (confirmed via web bundle: `url:"/tickets/bulk-update",method:"PATCH",
+  /// body:{ticketIds:t,updates:n}`). Agent reassignment is routed through
+  /// [switchTicketAgent] per-ticket instead of inside `updates`, since the
+  /// generic update path is what was observed corrupting `assignedTo` into
+  /// an array server-side.
   Future<void> bulkUpdateTickets({
     required List<TicketDto> tickets,
     String? status,
@@ -360,52 +461,28 @@ class TicketingRepository {
     String? description,
   }) async {
     final ids = tickets.map((t) => t.dbId.isNotEmpty ? t.dbId : t.id).toList();
-    final body = <String, dynamic>{
-      'ids': ids,
-      'ticketIds': ids,
+    final updates = <String, dynamic>{
       if (status != null && status.isNotEmpty) 'status': status,
       if (priority != null && priority.isNotEmpty) 'priority': priority,
       if (department != null && department.isNotEmpty) 'department': department,
-      if (assignedTo != null && assignedTo.isNotEmpty) 'assignedTo': assignedTo,
       if (description != null && description.isNotEmpty) 'description': description,
     };
 
-    final bulkEndpoints = [
-      ('/ticketing/tickets/bulk-update', 'PATCH'),
-      ('/ticketing/tickets/bulk-update', 'POST'),
-      ('/ticketing/bulk-update', 'PATCH'),
-      ('/ticketing/bulk-update', 'POST'),
-      ('/ticketing/bulk', 'PUT'),
-    ];
-
     bool bulkSuccess = false;
-    for (final (ep, method) in bulkEndpoints) {
+    if (updates.isNotEmpty) {
+      final body = {'ticketIds': ids, 'updates': updates};
       try {
-        if (method == 'PATCH') {
-          await client.patch(ep, body: body);
-        } else if (method == 'POST') {
-          await client.post(ep, body: body);
-        } else {
-          await client.put(ep, body: body);
-        }
-        _notify(method, '/v1$ep', body: body);
+        await client.patch('/ticketing/tickets/bulk-update', body: body);
+        _notify('PATCH', '/v1/ticketing/tickets/bulk-update', body: body);
         bulkSuccess = true;
-        break;
       } catch (_) {}
     }
 
-    if (!bulkSuccess) {
-      final futures = <Future>[];
+    final futures = <Future>[];
+    if (!bulkSuccess && updates.isNotEmpty) {
       for (final ticket in tickets) {
         final tid = ticket.dbId.isNotEmpty ? ticket.dbId : ticket.id;
-        final map = <String, dynamic>{
-          if (status != null && status.isNotEmpty) 'status': status,
-          if (priority != null && priority.isNotEmpty) 'priority': priority,
-          if (department != null && department.isNotEmpty) 'department': department,
-          if (assignedTo != null && assignedTo.isNotEmpty) 'assignedTo': assignedTo,
-          if (description != null && description.isNotEmpty) 'description': description,
-        };
-        futures.add(updateTicket(tid, map));
+        futures.add(updateTicket(tid, Map<String, dynamic>.from(updates)));
         if (status != null && status.isNotEmpty) {
           futures.add(updateTicketStatus(tid, status, description: description ?? ''));
         }
@@ -416,8 +493,14 @@ class TicketingRepository {
           futures.add(addTicketNote(tid, description));
         }
       }
-      await Future.wait(futures);
     }
+    if (assignedTo != null && assignedTo.isNotEmpty) {
+      for (final ticket in tickets) {
+        final tid = ticket.dbId.isNotEmpty ? ticket.dbId : ticket.id;
+        futures.add(switchTicketAgent(tid, assignedTo: assignedTo, reason: 'Agent switched via bulk update'));
+      }
+    }
+    await Future.wait(futures);
   }
 
   /// PATCH / PUT /v1/ticketing/tickets/{id}  (star / spam / agent / priority)
@@ -1170,136 +1253,41 @@ class TicketingRepository {
     }
   }
 
-  /// Triggers automated Business Alert (and User Alert) for a ticket event
-  Future<void> triggerTicketAlert(String eventType, Map<String, dynamic> ticketData) async {
-    try {
-      final cfg = await fetchReminderConfiguration(eventType);
-      if (cfg.isEmpty) return;
+  static bool _isBlank(dynamic v) {
+    final s = (v ?? '').toString().trim();
+    return s.isEmpty || s == 'null';
+  }
 
-      // 1. Business Alert -> sends to assigned agent
-      final bizConfig = cfg['businessAlert'] ??
-          cfg['biz'] ??
-          cfg['business_alert'] ??
-          (cfg['alertType'] == 'businessAlert' ? cfg['configData'] : null);
-      if (bizConfig is Map &&
-          bizConfig['enabled'] != false &&
-          bizConfig['active'] != false &&
-          bizConfig['isAlertEnabled'] != false &&
-          bizConfig['isBusinessAlertEnabled'] != false) {
-        final tname = (bizConfig['templateName'] ?? bizConfig['name'] ?? bizConfig['template']?['name'] ?? '').toString();
-        final rawMap = bizConfig['variableMappings'] ?? bizConfig['mappings'] ?? bizConfig['formData']?['variableMappings'];
-        Map<String, String> mappings = {};
-        if (rawMap is Map) {
-          mappings = Map<String, String>.from(rawMap.map((k, v) => MapEntry(k.toString(), v.toString())));
-        }
+  /// Picks one alert's settings out of GET /ticketing/settings/reminders/{event},
+  /// whichever shape it comes back in (keyed by alert type, a single
+  /// `{alertType, configData}` record, or a list of them), with nested
+  /// `formData` / `configData` lifted so callers read flat keys.
+  static Map<String, dynamic>? resolveAlertConfig(Map<String, dynamic> cfg, String alertType) {
+    Map<String, dynamic>? flat(dynamic v) {
+      if (v is! Map || v.isEmpty) return null;
+      final m = v.cast<String, dynamic>();
+      return {
+        ...m,
+        if (m['formData'] is Map) ...(m['formData'] as Map).cast<String, dynamic>(),
+        if (m['configData'] is Map) ...(m['configData'] as Map).cast<String, dynamic>(),
+      };
+    }
 
-        // Resolve agent mobile dynamically
-        String rawAgentMobile = (bizConfig['recipientNumber'] ?? bizConfig['recipient'] ?? bizConfig['formData']?['recipientNumber'] ?? '').toString();
-        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
-          rawAgentMobile = (ticketData['agentMobile'] ?? ticketData['agentPhone'] ?? ticketData['agentNumber'] ?? '').toString();
-        }
-        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
-          final assigned = (ticketData['assignedTo'] ?? ticketData['assigned'] ?? '').toString().trim();
-          if (assigned.replaceAll(RegExp(r'\D'), '').length >= 10) {
-            rawAgentMobile = assigned;
-          } else if (assigned.isNotEmpty) {
-            try {
-              final agents = await fetchAgents();
-              final match = agents.firstWhere(
-                (a) => (a['name']?.toString().toLowerCase() == assigned.toLowerCase() ||
-                        a['email']?.toString().toLowerCase() == assigned.toLowerCase() ||
-                        a['displayName']?.toString().toLowerCase() == assigned.toLowerCase() ||
-                        a['id']?.toString() == assigned ||
-                        a['_id']?.toString() == assigned),
-                orElse: () => {},
-              );
-              rawAgentMobile = (match['mobile'] ?? match['phone'] ?? match['contactNumber'] ?? '').toString();
-            } catch (_) {}
-          }
-        }
-        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
-          try {
-            final userRes = await client.get('/users/profile');
-            if (userRes is Map) {
-              final u = (userRes['data'] is Map) ? userRes['data'] : userRes;
-              rawAgentMobile = (u['mobile'] ?? u['phone'] ?? u['contactNumber'] ?? '').toString();
-            }
-          } catch (_) {}
-        }
-
-        var cleanDigits = rawAgentMobile.replaceAll(RegExp(r'\D'), '');
-        if (cleanDigits.startsWith('9191') && cleanDigits.length >= 12) {
-          cleanDigits = cleanDigits.substring(4);
-        } else if (cleanDigits.startsWith('91') && cleanDigits.length >= 11 && cleanDigits.length <= 13) {
-          cleanDigits = cleanDigits.substring(2);
-        }
-        if (cleanDigits.length == 10) {
-          cleanDigits = '91$cleanDigits';
-        }
-        final agentPhone = cleanDigits.isNotEmpty ? '+$cleanDigits' : '';
-
-        if (tname.isNotEmpty && agentPhone.length > 5) {
-          final variables = <String, dynamic>{};
-          mappings.forEach((varKey, fieldKey) {
-            variables[varKey] = (ticketData[fieldKey] ?? '').toString();
-          });
-
-          await client.post('/lead-configuration/send-template', body: {
-            'templateName': tname,
-            'recipient': agentPhone,
-            'variables': variables,
-            'language': 'en',
-          });
-          if (kDebugMode) {
-            debugPrint('[TicketingRepository] Business Alert template sent to agent $agentPhone for event $eventType');
-          }
-        }
+    final keys = alertType == 'businessAlert'
+        ? const ['businessAlert', 'business_alert', 'biz', 'business', 'reminderConfiguration']
+        : const ['userAlert', 'user_alert', 'user'];
+    for (final source in [cfg, cfg['data'], cfg['alerts']].whereType<Map>()) {
+      for (final k in keys) {
+        final m = flat(source[k]);
+        if (m != null) return m;
       }
-
-      // 2. User Alert -> sends to customer
-      final userConfig = cfg['userAlert'] ??
-          cfg['user'] ??
-          (cfg['alertType'] == 'userAlert' ? cfg['configData'] : null);
-      if (userConfig is Map &&
-          userConfig['enabled'] != false &&
-          userConfig['active'] != false) {
-        final tname = (userConfig['templateName'] ?? userConfig['name'] ?? userConfig['template']?['name'] ?? '').toString();
-        final rawMap = userConfig['variableMappings'] ?? userConfig['mappings'] ?? userConfig['formData']?['variableMappings'];
-        Map<String, String> mappings = {};
-        if (rawMap is Map) {
-          mappings = Map<String, String>.from(rawMap.map((k, v) => MapEntry(k.toString(), v.toString())));
-        }
-
-        var rawUserMobile = (ticketData['mobileNumber'] ?? ticketData['mobile'] ?? ticketData['phone'] ?? '').toString().replaceAll(RegExp(r'\D'), '');
-        if (rawUserMobile.startsWith('9191') && rawUserMobile.length >= 12) {
-          rawUserMobile = rawUserMobile.substring(4);
-        } else if (rawUserMobile.startsWith('91') && rawUserMobile.length >= 11 && rawUserMobile.length <= 13) {
-          rawUserMobile = rawUserMobile.substring(2);
-        }
-        if (rawUserMobile.length == 10) {
-          rawUserMobile = '91$rawUserMobile';
-        }
-        final userPhone = rawUserMobile.isNotEmpty ? '+$rawUserMobile' : '';
-
-        if (tname.isNotEmpty && userPhone.length > 5) {
-          final variables = <String, dynamic>{};
-          mappings.forEach((varKey, fieldKey) {
-            variables[varKey] = (ticketData[fieldKey] ?? '').toString();
-          });
-
-          await client.post('/lead-configuration/send-template', body: {
-            'templateName': tname,
-            'recipient': userPhone,
-            'variables': variables,
-            'language': 'en',
-          });
-        }
-      }
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('[TicketingRepository] triggerTicketAlert error: $e');
+      if (source['alertType'] == alertType) return flat(source);
+    }
+    for (final list in [cfg['data'], cfg['alerts'], cfg['reminders']].whereType<List>()) {
+      for (final e in list.whereType<Map>()) {
+        if (e['alertType'] == alertType) return flat(e);
       }
     }
+    return null;
   }
 }
-

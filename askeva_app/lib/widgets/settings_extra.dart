@@ -1,11 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
-import 'dart:math' as math;
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api/app_scope.dart';
-import '../api/totp_helper.dart';
+import '../api/auth_repository.dart' show AuthRepository;
 import '../shell/app_nav.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
@@ -91,6 +92,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
     String email,
     String role,
     String mobile,
+    String password,
     bool active,
     bool locked,
     bool chatAgent,
@@ -116,7 +118,11 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
       final r = await repo.fetchRoles();
       if (!mounted) return;
       setState(() {
-        _agents = a.map((m) {
+        // Matches web's Settings > Agents table exactly: it filters out
+        // `role === "superadmin"` (confirmed via the live web bundle:
+        // `G.data.filter(Se=>Se.role!=="superadmin")`), so the account
+        // owner never appears in this list on web either.
+        _agents = a.where((m) => (m['role'] ?? '').toString().toLowerCase().trim() != 'superadmin').map((m) {
           final typeListRaw = m['type'] ?? m['types'] ?? m['agentTypes'] ?? m['moduleTypes'];
           List<String> typeList = [];
           if (typeListRaw is List) {
@@ -140,6 +146,9 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
             email: (m['email'] ?? '').toString(),
             role: (m['role'] ?? 'agent').toString(),
             mobile: (m['mobilenumber'] ?? m['mobile'] ?? '').toString(),
+            // GET /agents/agents returns each agent's password; the web shows
+            // it view-only behind an eye toggle.
+            password: (m['password'] ?? '').toString(),
             active: (m['status'] ?? m['active'] ?? true) != false,
             locked: isLocked,
             chatAgent: hasChat,
@@ -297,6 +306,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                             email: a.email,
                             role: a.role,
                             mobile: a.mobile,
+                            password: a.password,
                             active: !a.active,
                             locked: a.locked,
                             chatAgent: a.chatAgent,
@@ -547,13 +557,16 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
   }
 
   void _showUserCredentials(dynamic agent) {
+    final String password = agent.password;
+    bool showPassword = false;
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        Widget row(String label, String value) {
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+        Widget row(String label, String value, {Widget? trailing}) {
           return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 10),
+            padding: EdgeInsets.symmetric(vertical: trailing != null ? 0 : 10),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -561,9 +574,21 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                   label,
                   style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3),
                 ),
-                Text(
-                  value,
-                  style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          value,
+                          textAlign: TextAlign.right,
+                          style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                        ),
+                      ),
+                      ?trailing,
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -589,7 +614,23 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
               const SizedBox(height: 12),
               const Divider(color: AppColors.line),
               row('Email', agent.email),
-              row('Password', '••••••••'),
+              if (password.isEmpty)
+                row('Password', '—')
+              else
+                row(
+                  'Password',
+                  showPassword ? password : '••••••••',
+                  trailing: IconButton(
+                    onPressed: () => setSheet(() => showPassword = !showPassword),
+                    tooltip: showPassword ? 'Hide password' : 'Show password',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      showPassword ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                      size: 20,
+                      color: AppColors.evaGreenDeep,
+                    ),
+                  ),
+                ),
               row('Mobile', agent.mobile.isNotEmpty ? agent.mobile : '—'),
               row('Role', agent.role),
               const SizedBox(height: 20),
@@ -618,7 +659,8 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
             ],
           ),
         );
-      },
+        },
+      ),
     );
   }
 
@@ -2109,6 +2151,25 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
 // Securities / 2FA
 // ---------------------------------------------------------------------------
 
+/// Older app versions kept 2FA only on the phone (`twofa_*` prefs), which no
+/// login ever checked against the server. Drops that leftover data and
+/// reports whether this account had it switched on.
+Future<bool> consumeLegacyLocal2fa(String? email) async {
+  final prefs = await SharedPreferences.getInstance();
+  var wasEnabled = false;
+  for (final id in {email ?? 'global', 'global'}) {
+    wasEnabled = wasEnabled || (prefs.getBool('twofa_enabled_$id') ?? false);
+    for (final key in const ['enabled', 'device', 'secret', 'added', 'backups']) {
+      await prefs.remove('twofa_${key}_$id');
+    }
+  }
+  return wasEnabled;
+}
+
+/// Settings › Securities — authenticator-app 2FA kept on the server, exactly
+/// as my.askeva.io's Securities page: /2fa-status lists the authenticators
+/// (up to 2 enabled), /setup-2fa + /verify-2fa add one, and the login
+/// screen then asks for a code whenever the server says `requires2FA`.
 class SecurityScreen extends StatefulWidget {
   const SecurityScreen({super.key});
   @override
@@ -2116,22 +2177,30 @@ class SecurityScreen extends StatefulWidget {
 }
 
 class _SecurityScreenState extends State<SecurityScreen> {
-  bool _enabled = false;
+  bool _loadingStatus = true;
+  bool _busy = false;
+  List<Map<String, dynamic>> _authenticators = const [];
+  bool _adding = false; // wizard opened from the enabled view
   int _step = 0; // 0 device, 1 scan, 2 verify
   final _deviceCtrl = TextEditingController();
   final _otpControllers = List.generate(6, (_) => TextEditingController());
   final _otpNodes = List.generate(6, (_) => FocusNode());
-  
+
+  // The setup in progress, as returned by /setup-2fa.
   String _deviceName = '';
   String _secret = '';
-  String _addedDate = '';
-  List<String> _backups = [];
+  String _qrCode = '';
+  String _authenticatorId = '';
   String? _otpError;
+
+  List<Map<String, dynamic>> get _enabledAuths => _authenticators.where((a) => a['enabled'] == true).toList();
+  List<Map<String, dynamic>> get _disabledAuths => _authenticators.where((a) => a['enabled'] != true).toList();
+  bool get _enabled => _enabledAuths.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
-    _loadState();
+    _loadStatus();
     _deviceCtrl.addListener(() {
       setState(() {});
     });
@@ -2149,43 +2218,209 @@ class _SecurityScreenState extends State<SecurityScreen> {
     super.dispose();
   }
 
-  Future<void> _loadState() async {
-    final email = AppScope.of(context).session.email ?? 'global';
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> _loadStatus() async {
+    try {
+      final list = await AppScope.of(context).auth.fetchAuthenticators();
+      if (mounted) setState(() => _authenticators = list);
+    } catch (e) {
+      if (mounted) _snack(context, 'Could not load 2FA settings: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _loadingStatus = false);
+    }
+  }
+
+  /// Runs a server action with the busy flag set; failures surface as a toast.
+  Future<void> _act(Future<void> Function() action) async {
+    setState(() => _busy = true);
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) _snack(context, e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _resetWizard() {
+    _step = 0;
+    _deviceCtrl.clear();
+    _deviceName = '';
+    _secret = '';
+    _qrCode = '';
+    _authenticatorId = '';
+    _otpError = null;
+    for (final c in _otpControllers) {
+      c.clear();
+    }
+  }
+
+  void _startAdding() {
+    if (_enabledAuths.length >= 2) {
+      _snack(context, 'You can only have up to 2 authenticators enabled.');
+      return;
+    }
     setState(() {
-      _enabled = prefs.getBool('twofa_enabled_$email') ?? false;
-      _deviceName = prefs.getString('twofa_device_$email') ?? '';
-      _secret = prefs.getString('twofa_secret_$email') ?? '';
-      _addedDate = prefs.getString('twofa_added_$email') ?? '';
-      _backups = prefs.getStringList('twofa_backups_$email') ?? [];
-      
-      _deviceCtrl.text = _deviceName;
+      _adding = true;
+      _resetWizard();
     });
   }
 
-  Future<void> _saveState() async {
-    final email = AppScope.of(context).session.email ?? 'global';
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('twofa_enabled_$email', _enabled);
-    await prefs.setString('twofa_device_$email', _deviceName);
-    await prefs.setString('twofa_secret_$email', _secret);
-    await prefs.setString('twofa_added_$email', _addedDate);
-    await prefs.setStringList('twofa_backups_$email', _backups);
-  }
-
-  String _generateRandomSecret() {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-    final rand = math.Random();
-    return List.generate(16, (index) => chars[rand.nextInt(chars.length)]).join();
-  }
-
-  List<String> _generateBackupCodes() {
-    final rand = math.Random();
-    const hex = '0123456789ABCDEF';
-    return List.generate(10, (_) {
-      String block() => List.generate(4, (_) => hex[rand.nextInt(16)]).join();
-      return '${block()}-${block()}-${block()}';
+  /// Abandons the wizard; a setup already started on the server is cleaned up.
+  Future<void> _cancelSetup() async {
+    final id = _authenticatorId;
+    if (id.isNotEmpty) {
+      try {
+        await AppScope.of(context).auth.cleanupIncompleteAuth(id);
+        if (mounted) _snack(context, 'Setup cancelled successfully');
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      _adding = false;
+      _resetWizard();
     });
+    _loadStatus();
+  }
+
+  Future<void> _startSetup() async {
+    final name = _deviceCtrl.text.trim();
+    if (name.isEmpty) {
+      _snack(context, 'Please enter a device name', isError: true);
+      return;
+    }
+    await _act(() async {
+      final res = await AppScope.of(context).auth.setup2fa(name);
+      if (!mounted) return;
+      setState(() {
+        _deviceName = name;
+        _qrCode = '${res['qrCode'] ?? ''}';
+        _secret = '${res['secret'] ?? ''}';
+        _authenticatorId = '${res['authenticatorId'] ?? ''}';
+        _step = 1;
+      });
+      _snack(context, 'New authenticator setup initiated');
+    });
+  }
+
+  void _toVerifyStep() {
+    setState(() {
+      _step = 2;
+      _otpError = null;
+      for (final c in _otpControllers) {
+        c.clear();
+      }
+    });
+    Future.delayed(const Duration(milliseconds: 100), () {
+      if (mounted && _otpNodes[0].canRequestFocus) {
+        _otpNodes[0].requestFocus();
+      }
+    });
+  }
+
+  Future<void> _verifyAndEnable() async {
+    final code = _otpControllers.map((c) => c.text).join();
+    if (code.length != 6) {
+      setState(() => _otpError = 'Please enter a valid 6-digit code');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _otpError = null;
+    });
+    try {
+      final res = await AppScope.of(context).auth.verify2fa(code, _authenticatorId);
+      if (!mounted) return;
+      final name = '${res['deviceName'] ?? _deviceName}';
+      final codes = AuthRepository.backupCodeList(res['backupCodes']);
+      _snack(context, 'Authenticator "$name" enabled successfully!');
+      setState(() {
+        _adding = false;
+        _resetWizard();
+      });
+      if (codes.isNotEmpty) _showBackupCodesSheet(name, codes);
+      await _loadStatus();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _otpError = e.toString().isEmpty ? 'Invalid verification code' : e.toString();
+        for (final c in _otpControllers) {
+          c.clear();
+        }
+      });
+      _otpNodes[0].requestFocus();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<bool> _confirm(String title, String body, String action, {bool danger = false}) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(title, style: AppText.poppins(size: 16, weight: FontWeight.w800, color: danger ? AppColors.danger : AppColors.ink)),
+        content: Text(body, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Keep', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(action,
+                style: AppText.poppins(size: 14, weight: FontWeight.w800, color: danger ? AppColors.danger : AppColors.evaGreenDeep)),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _disable(Map<String, dynamic> a) async {
+    final name = '${a['deviceName'] ?? ''}';
+    if (!await _confirm('Disable Authenticator', 'Are you sure you want to disable "$name"?', 'Disable', danger: true)) return;
+    if (!mounted) return;
+    await _act(() async {
+      await AppScope.of(context).auth.disable2fa('${a['id']}');
+      if (mounted) _snack(context, 'Authenticator "$name" disabled successfully!');
+      await _loadStatus();
+    });
+  }
+
+  Future<void> _remove(Map<String, dynamic> a) async {
+    final name = '${a['deviceName'] ?? ''}';
+    if (!await _confirm('Remove Authenticator', 'Are you sure you want to remove "$name"? This cannot be undone.', 'Remove', danger: true)) {
+      return;
+    }
+    if (!mounted) return;
+    await _act(() async {
+      await AppScope.of(context).auth.removeAuthenticator('${a['id']}');
+      if (mounted) _snack(context, 'Authenticator "$name" removed successfully!');
+      await _loadStatus();
+    });
+  }
+
+  Future<void> _regenerateBackupCodes(Map<String, dynamic> a) async {
+    final name = '${a['deviceName'] ?? ''}';
+    if (!await _confirm('Generate New Backup Codes', 'This will invalidate all existing backup codes. Continue?', 'Generate')) return;
+    if (!mounted) return;
+    await _act(() async {
+      final codes = await AppScope.of(context).auth.generateBackupCodes('${a['id']}');
+      if (!mounted) return;
+      _showBackupCodesSheet(name, codes);
+      _snack(context, 'New backup codes generated for "$name"');
+      await _loadStatus();
+    });
+  }
+
+  void _viewBackupCodes(Map<String, dynamic> a) {
+    final raw = a['backupCodes'];
+    final used = <String>{
+      if (raw is List)
+        for (final e in raw)
+          if (e is Map && e['used'] == true) '${e['code']}',
+    };
+    _showBackupCodesSheet('${a['deviceName'] ?? ''}', AuthRepository.backupCodeList(raw), used: used);
   }
 
   String _formatSecret(String s) {
@@ -2198,415 +2433,62 @@ class _SecurityScreenState extends State<SecurityScreen> {
     return chunks.join(' ');
   }
 
-  String _formattedAddedDate() {
-    if (_addedDate.isEmpty) return '—';
-    try {
-      final parts = _addedDate.split('-');
-      if (parts.length < 3) return _addedDate;
-      const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-      final y = parts[0];
-      final mIdx = int.tryParse(parts[1]) ?? 1;
-      final d = int.tryParse(parts[2]) ?? 1;
-      return '${months[mIdx - 1]} $d, $y';
-    } catch (_) {
-      return _addedDate;
+  String _formatDate(dynamic raw) {
+    final d = DateTime.tryParse('${raw ?? ''}')?.toLocal();
+    if (d == null) return '—';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${months[d.month - 1]} ${d.day}, ${d.year}';
+  }
+
+  /// `qrCode` from /setup-2fa is an image URL — normally a base64 data URL.
+  Widget _qrImage() {
+    const broken = Icon(Icons.broken_image_outlined, color: AppColors.danger);
+    if (_qrCode.startsWith('data:')) {
+      try {
+        return Image.memory(base64Decode(_qrCode.substring(_qrCode.indexOf(',') + 1)), fit: BoxFit.cover);
+      } catch (_) {
+        return broken;
+      }
     }
-  }
-
-  Future<void> _disable2fa() async {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Disable 2FA?', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.danger)),
-        content: Text(
-          'Your account will no longer require an authenticator code at login.',
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Keep', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
-          ),
-          TextButton(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              setState(() {
-                _enabled = false;
-                _step = 0;
-                _deviceName = '';
-                _secret = '';
-                _addedDate = '';
-                _backups = [];
-                _deviceCtrl.clear();
-                for (final c in _otpControllers) {
-                  c.clear();
-                }
-              });
-              await _saveState();
-              _snack(context, 'Two-factor authentication disabled');
-            },
-            child: Text('Disable', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger)),
-          ),
-        ],
-      ),
+    if (_qrCode.isEmpty) return broken;
+    return Image.network(
+      _qrCode,
+      fit: BoxFit.cover,
+      loadingBuilder: (context, child, loadingProgress) {
+        if (loadingProgress == null) return child;
+        return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen, strokeWidth: 2));
+      },
+      errorBuilder: (context, error, stackTrace) => broken,
     );
   }
 
-  Future<void> _regenerateBackupCodes() async {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Generate new backup codes?', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text(
-          'Your current backup codes will stop working immediately. Save the new ones somewhere safe.',
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Keep', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
-          ),
-          TextButton(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              setState(() {
-                _backups = _generateBackupCodes();
-              });
-              await _saveState();
-              _showBackupCodesSheet(firstTime: false);
-              _snack(context, 'New backup codes generated');
-            },
-            child: Text('Generate', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showBackupCodesSheet({required bool firstTime}) {
+  void _showBackupCodesSheet(String deviceName, List<String> codes, {Set<String> used = const {}}) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setSt) => Container(
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-          ),
-          padding: EdgeInsets.fromLTRB(20, 18, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 20),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: const BoxDecoration(
-                        color: AppColors.evaGreen,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.verified_user_rounded, color: Colors.white, size: 18),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Backup Codes - $_deviceName',
-                            style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            "Keep these one-time codes safe — they're your secure fallback access.",
-                            style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        if (firstTime) {
-                          setState(() {
-                            _step = 0;
-                            _deviceCtrl.clear();
-                            for (final c in _otpControllers) {
-                              c.clear();
-                            }
-                          });
-                        }
-                      },
-                      icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink4),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFFDE7),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFFFF59D)),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.warning_amber_rounded, color: Color(0xFFFBC02D), size: 20),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Important: Save these backup codes!',
-                              style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'These codes can be used to access your account if you lose your authenticator device. Each code can only be used once.',
-                              style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3, height: 1.4),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                GridView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 3.4,
-                  ),
-                  itemCount: _backups.length,
-                  itemBuilder: (context, idx) {
-                    final code = _backups[idx];
-                    return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              code,
-                              style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink),
-                            ),
-                          ),
-                          GestureDetector(
-                            onTap: () {
-                              Clipboard.setData(ClipboardData(text: code));
-                              _snack(context, 'Code copied');
-                            },
-                            child: const Icon(Icons.copy_rounded, color: AppColors.ink4, size: 14),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  'Instructions',
-                  style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    const Icon(Icons.lock_outline_rounded, color: AppColors.evaGreenDeep, size: 16),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Store these codes in a secure location.',
-                        style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: _backups.join('\n')));
-                          _snack(context, 'Backup codes downloaded (copied to clipboard)');
-                        },
-                        icon: const Icon(Icons.download_rounded, size: 15, color: AppColors.ink2),
-                        label: Text(
-                          'Download',
-                          style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: AppColors.line),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: _backups.join('\n')));
-                          _snack(context, 'All backup codes copied');
-                        },
-                        icon: const Icon(Icons.copy_all_rounded, size: 15, color: AppColors.ink2),
-                        label: Text(
-                          'Copy All',
-                          style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: AppColors.line),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: () {
-                          Navigator.of(ctx).pop();
-                          if (firstTime) {
-                            setState(() {
-                              _step = 0;
-                              _deviceCtrl.clear();
-                              for (final c in _otpControllers) {
-                                c.clear();
-                              }
-                            });
-                            _snack(context, 'Two-factor authentication enabled');
-                          }
-                        },
-                        icon: const Icon(Icons.check_circle_outline_rounded, size: 15, color: Colors.white),
-                        label: Text(
-                          'Done',
-                          style: AppText.poppins(size: 12, weight: FontWeight.w800, color: Colors.white),
-                        ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
+      builder: (ctx) => Container(
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
         ),
-      ),
-    );
-  }
-
-  void _next() {
-    if (_step == 0) {
-      final name = _deviceCtrl.text.trim();
-      if (name.isEmpty) {
-        _snack(context, 'Name the device');
-        return;
-      }
-      setState(() {
-        _deviceName = name;
-        _secret = _generateRandomSecret();
-        _step = 1;
-      });
-    } else if (_step == 1) {
-      setState(() {
-        _step = 2;
-        _otpError = null;
-        for (final c in _otpControllers) {
-          c.clear();
-        }
-      });
-      Future.delayed(const Duration(milliseconds: 100), () {
-        if (mounted && _otpNodes[0].canRequestFocus) {
-          _otpNodes[0].requestFocus();
-        }
-      });
-    }
-  }
-
-  Future<void> _verifyAndEnable() async {
-    final code = _otpControllers.map((c) => c.text).join();
-    if (code.length < 6) {
-      setState(() {
-        _otpError = 'Enter all 6 digits.';
-      });
-      return;
-    }
-
-    final isValid = TotpHelper.verifyTotpCode(_secret, code);
-    if (!isValid) {
-      setState(() {
-        _otpError = 'Incorrect code. Open your authenticator app and enter the current 6-digit code.';
-        for (final c in _otpControllers) {
-          c.clear();
-        }
-      });
-      _otpNodes[0].requestFocus();
-      return;
-    }
-    
-    final now = DateTime.now();
-    final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    
-    setState(() {
-      _enabled = true;
-      _addedDate = dateStr;
-      _backups = _generateBackupCodes();
-    });
-    await _saveState();
-    
-    _showBackupCodesSheet(firstTime: true);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SettingsSubScaffold(
-      title: 'Securities',
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: _enabled ? const Color(0xFFE8F5E9) : const Color(0xFFFFFDE7),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: _enabled ? const Color(0xFFA5D6A7) : const Color(0xFFFFF59D)),
-              ),
-              child: Row(
+        padding: EdgeInsets.fromLTRB(20, 18, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: _enabled ? const Color(0xFFC8E6C9) : const Color(0xFFFFF9C4),
+                    width: 36,
+                    height: 36,
+                    decoration: const BoxDecoration(
+                      color: AppColors.evaGreen,
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(
-                      _enabled ? Icons.shield_rounded : Icons.shield_outlined,
-                      color: _enabled ? AppColors.evaGreenDeep : const Color(0xFFFBC02D),
-                      size: 20,
-                    ),
+                    child: const Icon(Icons.verified_user_rounded, color: Colors.white, size: 18),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -2614,44 +2496,256 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Two-Factor Authentication',
-                          style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
+                          'Backup Codes - ${deviceName.isEmpty ? 'New Authenticator' : deviceName}',
+                          style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          _enabled
-                              ? 'Your account is protected with an authenticator app.'
-                              : 'Your account is not yet protected — enable 2FA to stay secure',
-                          style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                          "Keep these one-time codes safe — they're your secure fallback access.",
+                          style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: _enabled ? const Color(0xFFC8E6C9) : const Color(0xFFFFE082),
-                      borderRadius: BorderRadius.circular(12),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink4),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFDE7),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFFFF59D)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.warning_amber_rounded, color: Color(0xFFFBC02D), size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Important: Save these backup codes!',
+                            style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'These codes can be used to access your account if you lose your authenticator device. Each code can only be used once.',
+                            style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3, height: 1.4),
+                          ),
+                        ],
+                      ),
                     ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  childAspectRatio: 3.4,
+                ),
+                itemCount: codes.length,
+                itemBuilder: (context, idx) {
+                  final code = codes[idx];
+                  final isUsed = used.contains(code);
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.line),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            code,
+                            style: AppText.poppins(size: 12, weight: FontWeight.w700, color: isUsed ? AppColors.ink4 : AppColors.ink)
+                                .copyWith(decoration: isUsed ? TextDecoration.lineThrough : null),
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: () {
+                            Clipboard.setData(ClipboardData(text: code));
+                            _snack(context, 'Code copied');
+                          },
+                          child: const Icon(Icons.copy_rounded, color: AppColors.ink4, size: 14),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 18),
+              Text(
+                'Instructions',
+                style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const Icon(Icons.lock_outline_rounded, color: AppColors.evaGreenDeep, size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
                     child: Text(
-                      _enabled ? 'Enabled' : 'Not Enabled',
-                      style: AppText.poppins(
-                        size: 10.5,
-                        weight: FontWeight.w800,
-                        color: _enabled ? AppColors.evaGreenDeep : const Color(0xFFF57F17),
+                      'Store these codes in a secure location.',
+                      style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: codes.join('\n')));
+                        _snack(context, 'Backup codes downloaded (copied to clipboard)');
+                      },
+                      icon: const Icon(Icons.download_rounded, size: 15, color: AppColors.ink2),
+                      label: Text(
+                        'Download',
+                        style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: AppColors.line),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: codes.join('\n')));
+                        _snack(context, 'All backup codes copied');
+                      },
+                      icon: const Icon(Icons.copy_all_rounded, size: 15, color: AppColors.ink2),
+                      label: Text(
+                        'Copy All',
+                        style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: AppColors.line),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      icon: const Icon(Icons.check_circle_outline_rounded, size: 15, color: Colors.white),
+                      label: Text(
+                        'Done',
+                        style: AppText.poppins(size: 12, weight: FontWeight.w800, color: Colors.white),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.evaGreen,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
                       ),
                     ),
                   ),
                 ],
               ),
-            ),
+            ],
           ),
-          Expanded(
-            child: _enabled ? _enabledView() : _wizardView(),
-          ),
-        ],
+        ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsSubScaffold(
+      title: 'Securities',
+      body: _loadingStatus
+          ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen, strokeWidth: 2.4))
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: _enabled ? const Color(0xFFE8F5E9) : const Color(0xFFFFFDE7),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: _enabled ? const Color(0xFFA5D6A7) : const Color(0xFFFFF59D)),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: _enabled ? const Color(0xFFC8E6C9) : const Color(0xFFFFF9C4),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            _enabled ? Icons.shield_rounded : Icons.shield_outlined,
+                            color: _enabled ? AppColors.evaGreenDeep : const Color(0xFFFBC02D),
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Two-Factor Authentication',
+                                style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _enabled
+                                    ? 'Add an extra layer of security to your account'
+                                    : 'Your account is not yet protected — enable 2FA to stay secure',
+                                style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: _enabled ? const Color(0xFFC8E6C9) : const Color(0xFFFFE082),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            _enabled ? 'Enabled' : 'Not Enabled',
+                            style: AppText.poppins(
+                              size: 10.5,
+                              weight: FontWeight.w800,
+                              color: _enabled ? AppColors.evaGreenDeep : const Color(0xFFF57F17),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _enabled && !_adding ? _enabledView() : _wizardView(),
+                ),
+              ],
+            ),
     );
   }
 
@@ -2663,129 +2757,180 @@ class _SecurityScreenState extends State<SecurityScreen> {
           children: [
             const Icon(Icons.verified_user_rounded, color: AppColors.evaGreenDeep, size: 18),
             const SizedBox(width: 8),
-            Text('Enabled Authenticators', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
+            Expanded(
+              child: Text('Enabled Authenticators', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
+            ),
+            if (_enabledAuths.length < 2)
+              TextButton.icon(
+                onPressed: _busy ? null : _startAdding,
+                icon: const Icon(Icons.add_rounded, size: 16, color: AppColors.evaGreenDeep),
+                label: Text('Add Authenticator', style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
+              ),
           ],
         ),
         const SizedBox(height: 10),
+        for (final a in _enabledAuths) ...[
+          _authenticatorCard(a),
+          const SizedBox(height: 12),
+        ],
+        ..._disabledSection(),
+      ],
+    );
+  }
+
+  Widget _authenticatorCard(Map<String, dynamic> a) {
+    final raw = a['backupCodes'];
+    final total = raw is List ? raw.length : 0;
+    final remaining = raw is List ? raw.where((e) => !(e is Map && e['used'] == true)).length : 0;
+    final lastUsed = a['lastUsed'];
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: const BoxDecoration(
+                  color: AppColors.surface2,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.lock_outline_rounded, color: AppColors.ink3, size: 18),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  '${a['deviceName'] ?? ''}',
+                  style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                ),
+              ),
+              IconButton(
+                onPressed: _busy ? null : () => _viewBackupCodes(a),
+                icon: const Icon(Icons.shield_outlined, color: AppColors.evaGreenDeep, size: 18),
+                tooltip: 'View Backup Codes',
+                constraints: const BoxConstraints(),
+                padding: const EdgeInsets.all(6),
+              ),
+              IconButton(
+                onPressed: _busy ? null : () => _regenerateBackupCodes(a),
+                icon: const Icon(Icons.refresh_rounded, color: AppColors.evaGreenDeep, size: 18),
+                tooltip: 'Generate New Codes',
+                constraints: const BoxConstraints(),
+                padding: const EdgeInsets.all(6),
+              ),
+              IconButton(
+                onPressed: _busy ? null : () => _disable(a),
+                icon: const Icon(Icons.remove_circle_outline_rounded, color: AppColors.danger, size: 18),
+                tooltip: 'Disable Authenticator',
+                constraints: const BoxConstraints(),
+                padding: const EdgeInsets.all(6),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1, color: AppColors.line),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(child: _infoCell(Icons.calendar_today_rounded, 'Added date', Text(_formatDate(a['setupAt']), style: _infoValue))),
+              Expanded(child: _infoCell(Icons.key_rounded, 'Backup codes', Text('$remaining/$total available', style: _infoValue))),
+              Expanded(
+                child: _infoCell(
+                  Icons.check_circle_outline_rounded,
+                  'Status',
+                  Row(
+                    children: [
+                      const Icon(Icons.check_rounded, color: AppColors.evaGreenDeep, size: 14),
+                      const SizedBox(width: 2),
+                      Text('Active', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (lastUsed != null && '$lastUsed'.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Icon(Icons.history_rounded, size: 13, color: AppColors.ink3),
+                const SizedBox(width: 4),
+                Text('Last used: ${_formatDate(lastUsed)}', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  TextStyle get _infoValue => AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink);
+
+  Widget _infoCell(IconData icon, String label, Widget value) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 12, color: AppColors.ink3),
+            const SizedBox(width: 4),
+            Text(label, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
+          ],
+        ),
+        const SizedBox(height: 4),
+        value,
+      ],
+    );
+  }
+
+  /// Disabled (or never-verified) authenticators — the web page offers only Remove.
+  List<Widget> _disabledSection() {
+    final disabled = _disabledAuths;
+    if (disabled.isEmpty) return const [];
+    return [
+      const SizedBox(height: 10),
+      Row(
+        children: [
+          const Icon(Icons.lock_open_rounded, color: AppColors.ink3, size: 18),
+          const SizedBox(width: 8),
+          Text('Disabled Authenticators', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
+        ],
+      ),
+      const SizedBox(height: 10),
+      for (final a in disabled) ...[
         Container(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           decoration: BoxDecoration(
             color: AppColors.surface,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: AppColors.line),
           ),
-          child: Column(
+          child: Row(
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: const BoxDecoration(
-                      color: AppColors.surface2,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.lock_outline_rounded, color: AppColors.ink3, size: 18),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      _deviceName,
-                      style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      IconButton(
-                        onPressed: () => _showBackupCodesSheet(firstTime: false),
-                        icon: const Icon(Icons.shield_outlined, color: AppColors.evaGreenDeep, size: 18),
-                        tooltip: 'View backup codes',
-                        constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.all(6),
-                      ),
-                      IconButton(
-                        onPressed: _regenerateBackupCodes,
-                        icon: const Icon(Icons.refresh_rounded, color: AppColors.evaGreenDeep, size: 18),
-                        tooltip: 'Generate new codes',
-                        constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.all(6),
-                      ),
-                      IconButton(
-                        onPressed: _disable2fa,
-                        icon: const Icon(Icons.remove_circle_outline_rounded, color: AppColors.danger, size: 18),
-                        tooltip: 'Disable 2FA',
-                        constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.all(6),
-                      ),
-                    ],
-                  ),
-                ],
+              const Icon(Icons.lock_open_rounded, color: AppColors.ink4, size: 18),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text('${a['deviceName'] ?? ''}', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),
               ),
-              const SizedBox(height: 16),
-              const Divider(height: 1, color: AppColors.line),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.calendar_today_rounded, size: 12, color: AppColors.ink3),
-                            const SizedBox(width: 4),
-                            Text('Added date', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Text(_formattedAddedDate(), style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink)),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.key_rounded, size: 12, color: AppColors.ink3),
-                            const SizedBox(width: 4),
-                            Text('Backup codes', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Text('${_backups.length}/10 available', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink)),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.check_circle_outline_rounded, size: 12, color: AppColors.ink3),
-                            const SizedBox(width: 4),
-                            Text('Status', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
-                          children: [
-                            const Icon(Icons.check_rounded, color: AppColors.evaGreenDeep, size: 14),
-                            const SizedBox(width: 2),
-                            Text('Active', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+              IconButton(
+                onPressed: _busy ? null : () => _remove(a),
+                icon: const Icon(Icons.delete_outline_rounded, color: AppColors.danger, size: 18),
+                tooltip: 'Remove Authenticator',
+                constraints: const BoxConstraints(),
+                padding: const EdgeInsets.all(6),
               ),
             ],
           ),
         ),
+        const SizedBox(height: 10),
       ],
-    );
+    ];
   }
 
   Widget _wizardView() {
@@ -2908,8 +3053,10 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   width: double.infinity,
                   height: 48,
                   child: ElevatedButton.icon(
-                    onPressed: _deviceCtrl.text.trim().isEmpty ? null : _next,
-                    icon: const Icon(Icons.lock_outline_rounded, size: 16),
+                    onPressed: _deviceCtrl.text.trim().isEmpty || _busy ? null : _startSetup,
+                    icon: _busy
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.lock_outline_rounded, size: 16),
                     label: Text(
                       'Generate Secret & QR',
                       style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white),
@@ -2921,18 +3068,25 @@ class _SecurityScreenState extends State<SecurityScreen> {
                     ),
                   ),
                 ),
+                if (_adding) ...[
+                  const SizedBox(height: 8),
+                  Center(
+                    child: TextButton(
+                      onPressed: _busy ? null : _cancelSetup,
+                      child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
+          if (!_enabled) ..._disabledSection(),
           _stepperGuide(),
           _supportedApps(),
           const SizedBox(height: 24),
         ],
       );
     } else if (_step == 1) {
-      final otpauth = 'otpauth://totp/AskEva:${Uri.encodeComponent(_deviceName)}?secret=$_secret&issuer=AskEva';
-      final qrImageUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=250x250&margin=8&data=${Uri.encodeComponent(otpauth)}';
-
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2958,20 +3112,13 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   child: Container(
                     width: 160,
                     height: 160,
+                    clipBehavior: Clip.antiAlias,
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: AppColors.line),
                     ),
-                    child: Image.network(
-                      qrImageUrl,
-                      fit: BoxFit.cover,
-                      loadingBuilder: (context, child, loadingProgress) {
-                        if (loadingProgress == null) return child;
-                        return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen, strokeWidth: 2));
-                      },
-                      errorBuilder: (context, error, stackTrace) => const Icon(Icons.broken_image_outlined, color: AppColors.danger),
-                    ),
+                    child: _qrImage(),
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -3016,14 +3163,14 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   children: [
                     Expanded(
                       child: OutlinedButton(
-                        onPressed: () => setState(() => _step = 0),
+                        onPressed: _busy ? null : _cancelSetup,
                         style: OutlinedButton.styleFrom(
                           side: const BorderSide(color: AppColors.line),
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
                         ),
                         child: Text(
-                          'Back',
+                          'Cancel',
                           style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink2),
                         ),
                       ),
@@ -3031,7 +3178,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: ElevatedButton(
-                        onPressed: _next,
+                        onPressed: _busy ? null : _toVerifyStep,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppColors.evaGreen,
                           padding: const EdgeInsets.symmetric(vertical: 12),
@@ -3132,7 +3279,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   children: [
                     Expanded(
                       child: OutlinedButton(
-                        onPressed: () => setState(() => _step = 1),
+                        onPressed: _busy ? null : () => setState(() => _step = 1),
                         style: OutlinedButton.styleFrom(
                           side: const BorderSide(color: AppColors.line),
                           padding: const EdgeInsets.symmetric(vertical: 12),
@@ -3147,8 +3294,10 @@ class _SecurityScreenState extends State<SecurityScreen> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: ElevatedButton.icon(
-                        onPressed: otpComplete ? _verifyAndEnable : null,
-                        icon: const Icon(Icons.check_rounded, color: Colors.white, size: 18),
+                        onPressed: otpComplete && !_busy ? _verifyAndEnable : null,
+                        icon: _busy
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                            : const Icon(Icons.check_rounded, color: Colors.white, size: 18),
                         label: Text(
                           'Verify & Enable',
                           style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white),

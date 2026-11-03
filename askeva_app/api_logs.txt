@@ -418,3 +418,347 @@ Response:
 Request: null
 Response: 
 
+2026-10-31 14:15:06.545135: GET https://apiv2.askeva.io/v1/users/notifications?page=1&limit=200 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.058003: GET https://apiv2.askeva.io/v1/users/notifications/unread/count -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.061992: GET https://apiv2.askeva.io/v1/lead-configuration/leads?page=1&limit=1 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.080949: GET https://apiv2.askeva.io/v1/users/profile -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.103831: GET https://apiv2.askeva.io/v1/chatbots/user/plan -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.126884: GET https://apiv2.askeva.io/v1/users/notifications/unread/count -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.146346: GET https://apiv2.askeva.io/v1/lead-configuration/leads?page=1&limit=1 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.168290: GET https://apiv2.askeva.io/v1/users/userbalance -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.190232: GET https://apiv2.askeva.io/v1/tierLimitConsumption -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.209693: GET https://apiv2.askeva.io/v1/userattr -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.231634: GET https://apiv2.askeva.io/v1/users/totalConversations/0 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.250586: GET https://apiv2.askeva.io/v1/users/totalConversations/3 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.273754: GET https://apiv2.askeva.io/v1/users/combinedBroadcastScheduleChart?startDate=2026-10-24&endDate=2026-10-31 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.293549: GET https://apiv2.askeva.io/v1/users/tierLimitConsumption -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.317083: GET https://apiv2.askeva.io/v1/users/userattr -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.695006: GET https://apiv2.askeva.io/v1/general/countries -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.697999: GET https://apiv2.askeva.io/v1/templates/approved -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.727459: GET https://apiv2.askeva.io/v1/contacts/groups -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:07.754903: GET https://apiv2.askeva.io/v1/users/userattr -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.165688: GET https://apiv2.askeva.io/v1/contacts/search?limit=100&offset=0&searchType=all -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.166690: GET https://apiv2.askeva.io/v1/contacts/groups -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.187665: GET https://apiv2.askeva.io/v1/users/userattr -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.229068: GET https://apiv2.askeva.io/v1/users/uicontacts?limit=200&offset=0 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.393521: GET https://apiv2.askeva.io/v1/users/unsubscribed -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.592577: GET https://apiv2.askeva.io/v1/lead-configuration/dashboard/analytics?timeFilter=30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.693382: GET https://apiv2.askeva.io/v1/lead-configuration/dashboard/analytics?timeFilter=30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.858251: GET https://apiv2.askeva.io/v1/lead-configuration -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.859252: GET https://apiv2.askeva.io/v1/lead-configuration/assignment-mode -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.878205: GET https://apiv2.askeva.io/v1/lead-configuration/quick-replies -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.897031: GET https://apiv2.askeva.io/v1/lead-configuration/webhook -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.916543: GET https://apiv2.askeva.io/v1/templates/approved -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.933495: GET https://apiv2.askeva.io/v1/lead-configuration/alerts -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.952424: GET https://apiv2.askeva.io/v1/agents?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.970933: GET https://apiv2.askeva.io/v1/agents/active?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:08.990638: GET https://apiv2.askeva.io/v1/agents/agents?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.009588: GET https://apiv2.askeva.io/v1/booking-configuration/agents?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.028547: GET https://apiv2.askeva.io/v1/users/agents?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.048628: GET https://apiv2.askeva.io/v1/lead-configuration -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.262036: GET https://apiv2.askeva.io/v1/agents?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.263034: GET https://apiv2.askeva.io/v1/booking-configuration/appointments/status-all?startDate=2026-10-01&endDate=2026-11-30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.280995: GET https://apiv2.askeva.io/v1/booking-configuration/appointments?status=all&startDate=2026-10-01&endDate=2026-11-30&limit=1000 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.299489: GET https://apiv2.askeva.io/v1/agents/active?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.318302: GET https://apiv2.askeva.io/v1/booking-configuration/appointments/stats?startDate=2026-10-01&endDate=2026-11-30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.339786: GET https://apiv2.askeva.io/v1/agents/agents?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.357653: GET https://apiv2.askeva.io/v1/booking-configuration/dashboard?startDate=2026-10-01&endDate=2026-11-30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.375613: GET https://apiv2.askeva.io/v1/booking-configuration/agents?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.392585: GET https://apiv2.askeva.io/v1/booking-configuration/appointments/dashboard?startDate=2026-10-01&endDate=2026-11-30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.411537: GET https://apiv2.askeva.io/v1/users/agents?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.430093: GET https://apiv2.askeva.io/v1/booking-configuration/appointments?status=all&startDate=2026-10-01&endDate=2026-11-30&limit=1000 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.476966: GET https://apiv2.askeva.io/v1/booking-configuration/appointments?status=all&startDate=2026-08-02&endDate=2027-01-29 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.510496: GET https://apiv2.askeva.io/v1/booking-configuration/appointments?status=all&startDate=2025-10-31&endDate=2027-10-31 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.539639: GET https://apiv2.askeva.io/v1/booking-configuration -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.612472: GET https://apiv2.askeva.io/v1/booking-configuration/appointments/status-all?startDate=2026-10-01&endDate=2026-11-30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.612472: GET https://apiv2.askeva.io/v1/booking-configuration/appointments?status=all&startDate=2026-10-01&endDate=2026-11-30&limit=1000 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.630002: GET https://apiv2.askeva.io/v1/booking-configuration/appointments/stats?startDate=2026-10-01&endDate=2026-11-30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.648974: GET https://apiv2.askeva.io/v1/booking-configuration/dashboard?startDate=2026-10-01&endDate=2026-11-30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.666958: GET https://apiv2.askeva.io/v1/booking-configuration/appointments/dashboard?startDate=2026-10-01&endDate=2026-11-30 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.801719: GET https://apiv2.askeva.io/v1/ticketing/?page=1&limit=10000 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:09.802823: GET https://apiv2.askeva.io/v1/whatsapp-flows/ticket-feedback/responses?page=1&limit=50 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.000544: GET https://apiv2.askeva.io/v1/ticketing/?page=1&limit=10000 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.002538: GET https://apiv2.askeva.io/v1/ticketing/?page=1&limit=10000&isStarred=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.026480: GET https://apiv2.askeva.io/v1/ticketing/?page=1&limit=10000&isSpam=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.047417: GET https://apiv2.askeva.io/v1/whatsapp-flows/ticket-feedback/responses?page=1&limit=50 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.067393: GET https://apiv2.askeva.io/v1/ticketing/settings/sla-policies -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.089879: GET https://apiv2.askeva.io/v1/agents/agents?activeOnly=true -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.116297: GET https://apiv2.askeva.io/v1/ticketing/settings/configuration -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.274930: GET https://apiv2.askeva.io/v1/ticketing/?page=1&limit=10000 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.275928: GET https://apiv2.askeva.io/v1/whatsapp-flows/ticket-feedback/responses?page=1&limit=50 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.529061: GET https://apiv2.askeva.io/v1/users/profile -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.529061: GET https://apiv2.askeva.io/v1/userattr -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.546736: GET https://apiv2.askeva.io/v1/users/team-members -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.565593: GET https://apiv2.askeva.io/v1/users/user-countries -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.581552: GET https://apiv2.askeva.io/v1/payments/get-wallet-transactions -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.598532: GET https://apiv2.askeva.io/v1/chatbots/user/plan -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.616509: GET https://apiv2.askeva.io/v1/users/userattr -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.990733: GET https://apiv2.askeva.io/v1/commerce/catalogs -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:10.991812: GET https://apiv2.askeva.io/v1/lead-configuration/leads?page=1&limit=30&q=917012998877 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:11.010742: GET https://apiv2.askeva.io/v1/users/unsubscribed -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:11.030691: POST https://apiv2.askeva.io/v1/contacts/searchByNumber -> 400
+Request: {"contactNumber":"917012998877"}
+Response: 
+
+2026-10-31 14:15:11.049639: GET https://apiv2.askeva.io/v1/chat/917012998877/0/1000 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:11.068590: GET https://apiv2.askeva.io/v1/chat/intervene/917012998877 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:11.086603: GET https://apiv2.askeva.io/v1/commerce/products/cat_1 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:11.105589: GET https://apiv2.askeva.io/v1/chat/917012998877/0/1000 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:11.124214: GET https://apiv2.askeva.io/v1/commerce/products/cat_2 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:11.141177: GET https://apiv2.askeva.io/v1/chat/messages/917012998877/0/1000 -> 400
+Request: null
+Response: 
+
+2026-10-31 14:15:11.160178: GET https://apiv2.askeva.io/v1/commerce/getProducts -> 400
+Request: null
+Response: 
+

@@ -11,9 +11,11 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:open_filex/open_filex.dart';
+import 'package:audioplayers/audioplayers.dart';
 
 import '../api/app_scope.dart';
 import '../api/dto.dart';
+import '../api/chat_notifier.dart';
 import '../api/local_notification_service.dart';
 import '../theme/app_assets.dart';
 import '../theme/app_colors.dart';
@@ -24,7 +26,7 @@ import '../widgets/dashboard_sheets.dart' show appToast;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../shell/app_sidebar.dart' show kUnreadChatsCount, refreshUnreadChatsCount;
-import '../api/payment_launcher.dart';
+import 'payment_webview_screen.dart';
 import '../api/socket_service.dart';
 
 /// WhatsApp-style conversation surface backed by the live chat API.
@@ -53,7 +55,7 @@ class _SearchOccurrence {
 class _ConversationScreenState extends State<ConversationScreen> with WidgetsBindingObserver {
   AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
   final Set<String> _seenMessageIds = {};
-  int get _notificationId => (widget.number.hashCode.abs()) % 2147483647;
+  int get _notificationId => ChatNotifier.notificationId(widget.number);
 
   Future<List<MessageDto>>? _future;
   final _input = TextEditingController();
@@ -124,14 +126,20 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     }).catchError((_) {});
 
     // Check if user is a lead
-    AppScope.of(context).leads.fetchLeads(q: widget.number).then((page) {
+    AppScope.of(context).leads.fetchLeads(q: widget.number, scoped: false).then((page) {
       final exists = page.leads.any((l) => l.mobile == widget.number);
       if (mounted) {
         setState(() => _isLead = exists);
       }
     }).catchError((_) {});
 
-    // Check if user is blocked or unsubscribed
+    // Check if user is blocked or unsubscribed. The unsubscribed-contacts
+    // list is a paginated bulk endpoint and can miss a contact that was
+    // just blocked elsewhere (web, or another device), so it's combined
+    // with a direct single-contact lookup — confirmed via the live web
+    // bundle that the chat header reads `selectedContactData.blocked`
+    // directly off the contact object, which is the single source of
+    // truth web itself uses to show the "This contact is Blocked" banner.
     AppScope.of(context).contacts.fetchUnsubscribedContacts().then((list) {
       final numClean = widget.number.replaceAll(RegExp(r'\D'), '');
       UnsubscribedContactDto? matched;
@@ -154,9 +162,27 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         });
       }
     }).catchError((_) {});
+    AppScope.of(context).contacts.searchByNumber(widget.number).then((details) {
+      if (details == null || !mounted) return;
+      bool? asBool(dynamic v) => v is bool ? v : (v == null ? null : v.toString().toLowerCase() == 'true');
+      final contactObj = details['contact'] is Map ? (details['contact'] as Map) : null;
+      final sessionObj = details['session'] is Map ? (details['session'] as Map) : null;
+      final blocked = asBool(details['blocked']) ??
+          asBool(details['isBlocked']) ??
+          asBool(contactObj?['blocked']) ??
+          asBool(contactObj?['isBlocked']) ??
+          asBool(sessionObj?['blocked']) ??
+          asBool(sessionObj?['isBlocked']);
+      if (blocked == true && !_isBlocked) {
+        setState(() {
+          _isBlocked = true;
+          _isUnsubscribed = false;
+        });
+      }
+    }).catchError((_) {});
 
     final chat = AppScope.of(context).chat;
-    final f = chat.fetchMessages(widget.number, limit: 200);
+    final f = chat.fetchMessages(widget.number, limit: 1000);
     f.then((m) {
       if (mounted) {
         final sorted = List<MessageDto>.from(m)..sort((a, b) {
@@ -167,7 +193,16 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         for (final msg in sorted) {
           _seenMessageIds.add(msg.id);
         }
-        setState(() => _messages = sorted);
+        setState(() {
+          _messages = sorted;
+          // This is the authoritative full-history fetch for opening the
+          // chat — always re-stick to the latest message, even if an
+          // earlier background poll already consumed `_needsScrollToBottom`
+          // for a smaller/stale batch (that race previously left the view
+          // sitting on older messages instead of the true bottom).
+          _needsScrollToBottom = true;
+        });
+        _scrollToBottom(force: true);
       }
     }).catchError((_) {});
     // Live agent-intervene status: intervened == agent has taken over from Eva.
@@ -221,7 +256,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
 
   void _scrollToBottom({bool animate = false, bool force = false}) {
     if (!force && !_isNearBottom) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    void jumpToMax() {
       if (!mounted || !_scrollController.hasClients) return;
       final max = _scrollController.position.maxScrollExtent;
       if (animate) {
@@ -229,7 +264,22 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       } else {
         _scrollController.jumpTo(max);
       }
-    });
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => jumpToMax());
+    if (!force) return;
+    // Bubbles with images/videos/audio players grow taller after their own
+    // async content finishes loading — a single post-frame jump lands at
+    // the bottom of that moment's (shorter) layout, then new height gets
+    // added above the viewport once media loads, which looked like opening
+    // the chat scrolled into "past" messages instead of the true latest.
+    // Re-snap a few more times shortly after to catch that late growth.
+    for (final delay in const [120, 300, 600, 1000]) {
+      Future.delayed(Duration(milliseconds: delay), () {
+        if (!mounted || !_scrollController.hasClients) return;
+        if (_isNearBottom) jumpToMax();
+      });
+    }
   }
 
   void _updateSearchOccurrences(String query) {
@@ -468,6 +518,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    ChatNotifier.openConversation = widget.number;
     LocalNotificationService.cancel(_notificationId);
     _checkMuted();
     _scrollController.addListener(_onScroll);
@@ -561,6 +612,21 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
 
         if (matches) {
           if (kDebugMode) debugPrint('[ConversationScreen] Live socket message matched ${widget.number}, updating instantly');
+          // Show the customer's message right away; the poll below then swaps
+          // in the server's copy. (Own sends are already on screen, so their
+          // socket echo is left to the poll to avoid a duplicate bubble.)
+          final live = MessageDto.fromJson(messageData.cast<String, dynamic>(), customerNumber: widget.number);
+          if (!live.outgoing && _messages.isNotEmpty && !_messages.any((m) => m.id == live.id)) {
+            setState(() {
+              _messages = [..._messages, live];
+              if (_isNearBottom) {
+                _needsScrollToBottom = true;
+              } else {
+                _unreadSinceScrollUp += 1;
+              }
+            });
+            if (_isNearBottom) _scrollToBottom(animate: true, force: true);
+          }
           _silentPollMessages(force: true);
         }
       } catch (e) {
@@ -576,7 +642,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     _isPolling = true;
     try {
       final chat = AppScope.of(context).chat;
-      final m = await chat.fetchMessages(widget.number, limit: 200);
+      final m = await chat.fetchMessages(widget.number, limit: 1000);
       if (mounted && m.isNotEmpty) {
         final sorted = List<MessageDto>.from(m)..sort((a, b) {
           final ta = a.timestamp ?? DateTime(0);
@@ -597,7 +663,10 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         }
 
         if (newIncoming.isNotEmpty && _messages.isNotEmpty) {
-          // If this chat is muted by the user, suppress all sounds and notifications
+          // If this chat is muted by the user, suppress all sounds and notifications.
+          // Read it fresh: it may have been toggled from the contact profile sheet.
+          _muted = await ChatNotifier.isMuted(widget.number);
+          if (!mounted) return;
           if (!_muted) {
             final email = AppScope.of(context).session.email ?? 'global';
             final prefs = await SharedPreferences.getInstance();
@@ -613,12 +682,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             // Only show system bar notification if the app is currently minimized / in background.
             if (_lifecycleState != AppLifecycleState.resumed) {
               final latest = newIncoming.last;
+              final body = latest.text.isNotEmpty ? latest.text : 'New message received';
               LocalNotificationService.showNotification(
                 id: _notificationId,
                 title: widget.name,
-                body: latest.text.isNotEmpty ? latest.text : 'New message received',
+                body: body,
                 email: email,
               );
+              ChatNotifier.rememberNotified(widget.number, body);
             }
           }
         }
@@ -669,6 +740,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     _failedMessageOverlay?.remove();
     _failedMessageOverlay = null;
     WidgetsBinding.instance.removeObserver(this);
+    if (ChatNotifier.openConversation == widget.number) ChatNotifier.openConversation = null;
     LocalNotificationService.cancel(_notificationId);
     _scrollController.removeListener(_onScroll);
     if (_socketHandler != null) {
@@ -1777,7 +1849,10 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 number: widget.number,
                 sessionClosed: _sessionClosed,
               );
-              if (mounted) _reload();
+              if (mounted) {
+                await _checkMuted();
+                _reload();
+              }
             }();
           case 'unread':
             () async {
@@ -2015,10 +2090,17 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       }
 
       final tempDir = await getTemporaryDirectory();
-      final path = '${tempDir.path}/audio_${DateTime.now().millisecondsSinceEpoch}.m4a';
-      
+      // Matches web's recorder exactly (MediaRecorder with mimeType
+      // "audio/ogg; codecs=opus", numberOfAudioChannels:1, desiredSampRate:
+      // 16000) — WhatsApp's actual voice-note spec. Recording as AAC/M4A
+      // and declaring it as audio/mp4 uploaded fine as a generic audio file
+      // but the backend's voice-note upload path only accepts OGG/Opus,
+      // which is why every mobile-recorded clip failed with "Media upload
+      // error" while web-recorded ones (already OGG/Opus) went through.
+      final path = '${tempDir.path}/audio_${DateTime.now().millisecondsSinceEpoch}.ogg';
+
       await _audioRecorder.start(
-        const RecordConfig(encoder: AudioEncoder.aacLc),
+        const RecordConfig(encoder: AudioEncoder.opus, sampleRate: 16000, numChannels: 1),
         path: path,
       );
 
@@ -2104,7 +2186,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       final fileUrl = await chat.uploadChatFile(
         bytes,
         filename,
-        'audio/mp4',
+        'audio/ogg; codecs=opus',
       );
 
       if (fileUrl.isEmpty) {
@@ -3594,10 +3676,10 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     try {
       final scope = AppScope.of(context);
       final html = await scope.payments.addWallet(amount);
-      final opened = await openGatewayHtml(html);
+      final opened = await openGatewayInApp(context, html, title: 'PayU Payment');
       if (mounted) {
         if (opened) {
-          appToast(context, 'Opening secure PayU gateway for ₹${amount.toStringAsFixed(2)}…', isSuccess: true);
+          appToast(context, 'Payment window closed', isSuccess: true);
         } else {
           appToast(context, 'Could not open the PayU gateway. Please try again.', isError: true);
         }
@@ -3646,7 +3728,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     if (t.contains('image') || t.contains('photo') || t == 'aiimage') return _mediaBubble(m, Icons.image_rounded, 'Photo');
     if (t.contains('video')) return _mediaBubble(m, Icons.videocam_rounded, 'Video', tall: false);
     if (t.contains('voice')) return _voiceBubble(m);
-    if (t.contains('audio')) return _fileBubble(m, Icons.headphones_rounded);
+    if (t.contains('audio')) return _audioBubble(m);
     if (t.contains('document') || t.contains('file')) return _fileBubble(m, Icons.description_rounded);
     if (t.contains('location')) return _locationBubble(m);
     if (t.contains('contact')) return _contactBubble(m);
@@ -3709,46 +3791,6 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     );
 
     return _wrapWithReactions(m, bubbleContainer);
-  }
-
-  Widget _buildReactionTrigger(MessageDto m) {
-    final isReacting = _reactingMessageId == m.id;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: () {
-          setState(() {
-            _reactingMessageId = isReacting ? null : m.id;
-          });
-        },
-        child: Container(
-          width: 28,
-          height: 28,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: isReacting ? AppColors.evaGreen50 : Colors.white.withValues(alpha: 0.95),
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: isReacting ? AppColors.evaGreen : AppColors.line.withValues(alpha: 0.8),
-              width: 0.8,
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x10000000),
-                blurRadius: 4,
-                offset: Offset(0, 1),
-              ),
-            ],
-          ),
-          child: Icon(
-            Icons.sentiment_satisfied_alt_rounded,
-            size: 16,
-            color: isReacting ? AppColors.evaGreenDeep : AppColors.ink3,
-          ),
-        ),
-      ),
-    );
   }
 
   Widget _buildReactionPickerBar(MessageDto m) {
@@ -3949,6 +3991,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     );
   }
 
+  /// Matches WhatsApp: the reaction picker only appears when the bubble is
+  /// long-pressed, instead of a persistent smiley icon sitting next to every
+  /// message all the time.
   Widget _wrapWithReactions(MessageDto m, Widget bubbleWidget) {
     final isReacting = _reactingMessageId == m.id;
     return Align(
@@ -3964,20 +4009,13 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 padding: const EdgeInsets.only(bottom: 6),
                 child: _buildReactionPickerBar(m),
               ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                if (m.outgoing) ...[
-                  _buildReactionTrigger(m),
-                  const SizedBox(width: 6),
-                ],
-                bubbleWidget,
-                if (!m.outgoing) ...[
-                  const SizedBox(width: 6),
-                  _buildReactionTrigger(m),
-                ],
-              ],
+            GestureDetector(
+              onLongPress: () {
+                setState(() {
+                  _reactingMessageId = isReacting ? null : m.id;
+                });
+              },
+              child: bubbleWidget,
             ),
             if (m.reactions.isNotEmpty)
               Padding(
@@ -4400,6 +4438,20 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         const SizedBox(width: 8),
         Text('0:14', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
       ]),
+    );
+  }
+
+  /// Inline voice-note playback (play/pause + progress), instead of handing
+  /// the audio off to an external app via url_launcher — many devices have
+  /// no default handler registered for a bare media URL, which is why audio
+  /// messages previously looked "not supported" (tap did nothing useful).
+  Widget _audioBubble(MessageDto m) {
+    final url = _getMediaUrl(m);
+    return _wrap(
+      m,
+      pad: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      maxW: 300,
+      _VoiceMessagePlayer(url: url),
     );
   }
 
@@ -5427,5 +5479,259 @@ class _TooltipArrowPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Compact inline voice-note player: a play/pause button, a progress slider
+/// and the current/total duration — the WhatsApp-style widget audio message
+/// bubbles previously lacked (they just handed the URL to an external app).
+class _VoiceMessagePlayer extends StatefulWidget {
+  final String url;
+  const _VoiceMessagePlayer({required this.url});
+
+  @override
+  State<_VoiceMessagePlayer> createState() => _VoiceMessagePlayerState();
+}
+
+class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
+  static const List<double> _speeds = [1.0, 1.25, 1.5, 2.0];
+
+  final AudioPlayer _player = AudioPlayer();
+  PlayerState _state = PlayerState.stopped;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  bool _loading = false;
+  String? _error;
+  bool _muted = false;
+  double _speed = 1.0;
+  bool _seeking = false;
+
+  StreamSubscription<PlayerState>? _stateSub;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<Duration>? _durSub;
+  StreamSubscription<void>? _completeSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _stateSub = _player.onPlayerStateChanged.listen((s) {
+      if (mounted) setState(() => _state = s);
+    });
+    _posSub = _player.onPositionChanged.listen((p) {
+      if (mounted) setState(() => _position = p);
+    });
+    _durSub = _player.onDurationChanged.listen((d) {
+      if (mounted) setState(() => _duration = d);
+    });
+    _completeSub = _player.onPlayerComplete.listen((_) {
+      if (mounted) setState(() => _position = Duration.zero);
+    });
+    _preloadDuration();
+  }
+
+  /// Matches the web app: the total duration (e.g. "0:07") shows immediately
+  /// next to each voice note, before the user even presses play — not just
+  /// "0:00 / 0:00" until playback starts. Loads the source's metadata only,
+  /// without starting playback.
+  Future<void> _preloadDuration() async {
+    if (widget.url.isEmpty) return;
+    try {
+      await _player.setSourceUrl(widget.url, mimeType: _guessMimeType(widget.url));
+      final d = await _player.getDuration();
+      if (mounted && d != null) setState(() => _duration = d);
+    } catch (_) {
+      // Non-fatal — duration will still populate once playback starts, and
+      // _toggle()'s own play() call reports a clearer error if it's broken.
+    }
+  }
+
+  @override
+  void dispose() {
+    _stateSub?.cancel();
+    _posSub?.cancel();
+    _durSub?.cancel();
+    _completeSub?.cancel();
+    _player.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggle() async {
+    if (widget.url.isEmpty) {
+      setState(() => _error = 'Audio not available');
+      return;
+    }
+    try {
+      if (_state == PlayerState.playing) {
+        await _player.pause();
+        return;
+      }
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+      // Some signed/CDN media URLs carry no file extension, which can stop
+      // the platform player from auto-detecting the format — pass an
+      // explicit mime hint based on the URL (falling back to audio/mp4,
+      // what this app's own voice-note recorder produces).
+      await _player.play(UrlSource(widget.url, mimeType: _guessMimeType(widget.url)));
+    } catch (e) {
+      if (kDebugMode) debugPrint('[VoiceMessagePlayer] play failed for ${widget.url}: $e');
+      // Fall back to opening the file in an external app rather than a dead
+      // end — some devices/links the in-app player can't decode still open
+      // fine in the system's own media handler.
+      try {
+        final uri = Uri.parse(widget.url);
+        final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+        if (!opened && mounted) setState(() => _error = 'Could not play audio');
+      } catch (_) {
+        if (mounted) setState(() => _error = 'Could not play audio');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  String _fmt(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(1, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  String _guessMimeType(String url) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? url.toLowerCase();
+    if (path.endsWith('.mp3')) return 'audio/mpeg';
+    if (path.endsWith('.ogg') || path.endsWith('.opus')) return 'audio/ogg';
+    if (path.endsWith('.wav')) return 'audio/wav';
+    if (path.endsWith('.amr')) return 'audio/amr';
+    return 'audio/mp4'; // .m4a / .aac — what this app's recorder produces.
+  }
+
+  Future<void> _seekTo(Duration d) async {
+    try {
+      await _player.seek(d);
+      setState(() => _position = d);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleMute() async {
+    try {
+      final next = !_muted;
+      await _player.setVolume(next ? 0.0 : 1.0);
+      setState(() => _muted = next);
+    } catch (_) {}
+  }
+
+  Future<void> _cyclePlaybackSpeed() async {
+    final next = _speeds[(_speeds.indexOf(_speed) + 1) % _speeds.length];
+    try {
+      await _player.setPlaybackRate(next);
+      setState(() => _speed = next);
+    } catch (_) {}
+  }
+
+  Future<void> _download() async {
+    if (widget.url.isEmpty) return;
+    try {
+      final uri = Uri.parse(widget.url);
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_error != null) {
+      return SizedBox(
+        width: 220,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.error_outline_rounded, size: 18, color: AppColors.danger),
+            const SizedBox(width: 8),
+            Expanded(child: Text(_error!, style: AppText.poppins(size: 12.5, color: AppColors.danger))),
+          ],
+        ),
+      );
+    }
+
+    final isPlaying = _state == PlayerState.playing;
+    final total = _duration.inMilliseconds > 0 ? _duration : _position;
+    final maxMs = total.inMilliseconds > 0 ? total.inMilliseconds.toDouble() : 1.0;
+    final posMs = _position.inMilliseconds.toDouble().clamp(0.0, maxMs);
+
+    // Matches the web app's native <audio> control: play, time, seek bar,
+    // volume toggle, and a "⋮" menu with Download / Playback speed.
+    return SizedBox(
+      width: 260,
+      child: Row(
+        children: [
+          GestureDetector(
+            onTap: _loading ? null : _toggle,
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: _loading
+                  ? const Padding(
+                      padding: EdgeInsets.all(5),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreenDeep),
+                    )
+                  : Icon(isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: AppColors.evaGreenDeep, size: 26),
+            ),
+          ),
+          Text(
+            '${_fmt(_position)} / ${_fmt(total)}',
+            style: AppText.poppins(size: 10.5, weight: FontWeight.w600, color: AppColors.ink3),
+          ),
+          Expanded(
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                activeTrackColor: AppColors.evaGreenDeep,
+                inactiveTrackColor: AppColors.surface3,
+                thumbColor: AppColors.evaGreenDeep,
+              ),
+              child: Slider(
+                min: 0,
+                max: maxMs,
+                value: _seeking ? posMs : posMs,
+                onChangeStart: (_) => _seeking = true,
+                onChanged: (v) => setState(() => _position = Duration(milliseconds: v.round())),
+                onChangeEnd: (v) {
+                  _seeking = false;
+                  _seekTo(Duration(milliseconds: v.round()));
+                },
+              ),
+            ),
+          ),
+          GestureDetector(
+            onTap: _toggleMute,
+            child: Icon(_muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, size: 18, color: AppColors.ink3),
+          ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert_rounded, size: 18, color: AppColors.ink3),
+            padding: EdgeInsets.zero,
+            onSelected: (v) {
+              if (v == 'download') _download();
+              if (v == 'speed') _cyclePlaybackSpeed();
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: 'download',
+                child: Row(children: [Icon(Icons.download_rounded, size: 17, color: AppColors.ink2), SizedBox(width: 10), Text('Download')]),
+              ),
+              PopupMenuItem(
+                value: 'speed',
+                child: Row(children: [
+                  const Icon(Icons.speed_rounded, size: 17, color: AppColors.ink2),
+                  const SizedBox(width: 10),
+                  Text('Playback speed (${_speed}x)'),
+                ]),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 

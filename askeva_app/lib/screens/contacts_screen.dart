@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api/app_scope.dart';
 import '../api/dto.dart';
 import '../shell/app_nav.dart';
+import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/async_view.dart';
@@ -157,13 +158,27 @@ class _ContactsScreenState extends State<ContactsScreen> {
   @override
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
+    const labels = ['Contacts', 'UI-Contacts', 'Opt-out'];
+    final tabs = allowedTabs(context, AppRoute.contacts, const ['Contacts', 'UI Contacts', 'Opt-Out']);
+    if (!tabs.contains(_tab)) {
+      _tab = tabs.first;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _setTab(_tab);
+      });
+    }
     return GreenHeaderScaffold(
       title: 'Contacts',
       onMenu: nav.openDrawer,
       sheet: Column(
         children: [
-          AppTabBar(tabs: const ['Contacts', 'UI-Contacts', 'Opt-out'], selected: _tab, onChanged: _setTab),
-          const Divider(height: 1, color: AppColors.line),
+          if (tabs.length > 1) ...[
+            AppTabBar(
+              tabs: [for (final i in tabs) labels[i]],
+              selected: tabs.indexOf(_tab),
+              onChanged: (i) => _setTab(tabs[i]),
+            ),
+            const Divider(height: 1, color: AppColors.line),
+          ],
           Expanded(
             child: RefreshIndicator(
               color: AppColors.evaGreen,
@@ -375,7 +390,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
   }
 
   Widget _apiCard(ContactDto c) {
-    final display = _safeText(c.contactName.isEmpty ? c.contactNumber : c.contactName);
+    final display = safeText(c.contactName.isEmpty ? c.contactNumber : c.contactName);
     final id = c.id;
     final selected = _selected.contains(id);
 
@@ -894,7 +909,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
           Builder(
             builder: (context) {
               final c = contacts[i];
-              final display = _safeText(c.profileName.isNotEmpty ? c.profileName : (c.contactNumber.isNotEmpty ? c.contactNumber : 'Unknown'));
+              final display = safeText(c.profileName.isNotEmpty ? c.profileName : (c.contactNumber.isNotEmpty ? c.contactNumber : 'Unknown'));
               final sno = i + 1;
               final formattedTime = c.lastMessageTime != null ? _stamp(c.lastMessageTime) : (c.rawTimeStr.isNotEmpty ? c.rawTimeStr : 'N/A');
 
@@ -1008,7 +1023,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                           Expanded(
                             flex: 5,
                             child: Text(
-                              c.lastMessage.isNotEmpty ? _safeText(c.lastMessage) : '—',
+                              c.lastMessage.isNotEmpty ? safeText(c.lastMessage) : '—',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2),
@@ -1274,7 +1289,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
   Widget _unsubCard(UnsubscribedContactDto c, [List<UnsubscribedContactDto>? list]) {
     final hasName = c.profileName.isNotEmpty;
     // Prefer backend profileName → fallback to contacts-list name → fallback to number
-    final resolvedName = _safeText(hasName
+    final resolvedName = safeText(hasName
         ? c.profileName
         : (_numberToName[c.contactNumber] ??
            (c.contactNumber.length > 10
@@ -2095,32 +2110,6 @@ class _ContactsScreenState extends State<ContactsScreen> {
           child: Row(mainAxisSize: MainAxisSize.min, children: [Text(_filter, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)), const SizedBox(width: 4), const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3)]),
         ),
       );
-
-  /// Sanitizes a string by removing lone surrogates (malformed UTF-16).
-  /// Contact names/messages from the API can contain invalid surrogate code
-  /// units (e.g. from broken emoji encodings) which crash Flutter's text
-  /// renderer with "string is not well-formed UTF-16".
-  static String _safeText(String s) {
-    final units = s.codeUnits;
-    final result = <int>[];
-    for (int i = 0; i < units.length; i++) {
-      final u = units[i];
-      if (u >= 0xD800 && u <= 0xDBFF) {
-        // High surrogate — valid only when followed by a low surrogate
-        if (i + 1 < units.length && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF) {
-          result.add(u);
-          result.add(units[i + 1]);
-          i++; // consume the low surrogate too
-        }
-        // else: lone high surrogate — drop it
-      } else if (u >= 0xDC00 && u <= 0xDFFF) {
-        // Lone low surrogate — drop it
-      } else {
-        result.add(u);
-      }
-    }
-    return String.fromCharCodes(result);
-  }
 
   Widget _searchField(String hint) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),

@@ -6,6 +6,8 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../data/models.dart';
 
+export '../utils/text_sanitize.dart' show safeText;
+
 /// Translucent glass icon button used inside the green header chrome.
 class GlassIconButton extends StatelessWidget {
   final IconData icon;
@@ -85,7 +87,7 @@ class GreenHeaderScaffold extends StatelessWidget {
                   ],
                 ),
               ),
-              if (headerChild != null) ...[const SizedBox(height: 12), headerChild!],
+              if (headerChild != null && !GreenSegmented.isHidden(headerChild!)) ...[const SizedBox(height: 12), headerChild!],
             ],
           ),
         ),
@@ -126,8 +128,13 @@ class GreenSegmented extends StatelessWidget {
 
   const GreenSegmented({super.key, required this.items, required this.selected, required this.onChanged});
 
+  /// A lone tab (e.g. a role allowed only one sub-menu) has nothing to switch
+  /// between, so it isn't shown.
+  static bool isHidden(Widget w) => w is GreenSegmented && w.items.length < 2;
+
   @override
   Widget build(BuildContext context) {
+    if (items.length < 2) return const SizedBox.shrink();
     return Container(
       padding: const EdgeInsets.all(5),
       decoration: BoxDecoration(

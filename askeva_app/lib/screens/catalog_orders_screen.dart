@@ -151,83 +151,52 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
     }
   }
 
-  /// These overview cards mirror the web dashboard's account-wide totals
-  /// (backend-computed aggregates), not just the page of orders the table
-  /// has fetched/filtered locally — otherwise the cards would only reflect
-  /// whatever small page of orders happened to load, badly undercounting
-  /// revenue/orders versus the web app. The API aggregate is used whenever
-  /// it's present; only when it's unavailable do we fall back to summing
-  /// the orders actually loaded on-device, and only while no status filter
-  /// narrows that local view (filtering should narrow the table, not these
-  /// account-wide summary cards).
+  /// These overview cards mirror the web dashboard exactly: there is no
+  /// backend revenue-aggregate endpoint for this page at all — web recomputes
+  /// Total Revenue (and the status counts) purely from the currently
+  /// filtered order list (`M`, after date range / payment status / order
+  /// status / search are applied) every time the filter changes — e.g.
+  /// selecting "FAILED" shows the sum of just the failed orders' totalPrice,
+  /// not the account-wide total. `commerce.lastOrderStats` is only a
+  /// one-time snapshot computed from the *unfiltered* list at fetch time, so
+  /// it must never be preferred over `_filteredOrders` here or the cards
+  /// freeze at the "All" totals regardless of which filter is selected.
+  /// Web: `orders.reduce((s, o) => s + (o.totalPrice || 0), 0)` over the
+  /// filtered list, shown as `be.toFixed(2) / 100` — the API's paise values,
+  /// every payment status, no shipping.
   double get _totalRevenue {
-    try {
-      final stats = AppScope.of(context).commerce.lastOrderStats;
-      final apiRev = stats['totalRevenue'] ?? stats['total_revenue'] ?? stats['revenue'] ?? stats['totalAmount'];
-      if (apiRev != null && apiRev is num && apiRev > 0) {
-        return apiRev.toDouble();
-      }
-    } catch (_) {}
-    if (_orders.isNotEmpty && _statusFilter == 'All') {
-      double sum = 0.0;
-      for (final o in _orders) {
-        final st = o.paymentStatus.toUpperCase();
-        if (st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED') {
-          final amountPaidVal = double.tryParse(o.amountPaid) ?? o.totalPrice;
-          sum += amountPaidVal > 0 ? amountPaidVal : o.totalPrice;
-        }
-      }
-      if (sum > 0) return sum;
+    double paise = 0.0;
+    for (final o in _filteredOrders) {
+      paise += o.revenuePaise;
     }
-    return 876578.91;
+    return double.parse(paise.toStringAsFixed(2)) / 100;
   }
 
   int get _paidCount {
     if (_statusFilter == 'PENDING' || _statusFilter == 'FAILED') return 0;
-    try {
-      final stats = AppScope.of(context).commerce.lastOrderStats;
-      final apiPaid = stats['paidCount'] ?? stats['paid_count'] ?? stats['paid'] ?? stats['ordersPaid'];
-      if (apiPaid != null && apiPaid is num && apiPaid > 0) return apiPaid.toInt();
-    } catch (_) {}
-    if (_orders.isNotEmpty && _statusFilter == 'All') {
-      return _orders.where((o) {
-        final st = o.paymentStatus.toUpperCase();
-        return st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED';
-      }).length;
-    }
-    return 28;
+    if (_orders.isEmpty) return 0;
+    return _filteredOrders.where((o) {
+      final st = o.paymentStatus.toUpperCase();
+      return st == 'PAID' || st == 'SUCCESS' || st == 'COMPLETED';
+    }).length;
   }
 
   int get _pendingCount {
     if (_statusFilter == 'PAID' || _statusFilter == 'FAILED') return 0;
-    try {
-      final stats = AppScope.of(context).commerce.lastOrderStats;
-      final apiPending = stats['pendingCount'] ?? stats['pending_count'] ?? stats['pending'] ?? stats['ordersPending'];
-      if (apiPending != null && apiPending is num && apiPending > 0) return apiPending.toInt();
-    } catch (_) {}
-    if (_orders.isNotEmpty && _statusFilter == 'All') {
-      return _orders.where((o) {
-        final st = o.paymentStatus.toUpperCase();
-        return st == 'PENDING' || st == 'UNPAID' || st == 'CREATED';
-      }).length;
-    }
-    return 384;
+    if (_orders.isEmpty) return 0;
+    return _filteredOrders.where((o) {
+      final st = o.paymentStatus.toUpperCase();
+      return st == 'PENDING' || st == 'UNPAID' || st == 'CREATED';
+    }).length;
   }
 
   int get _failedCount {
     if (_statusFilter == 'PAID' || _statusFilter == 'PENDING') return 0;
-    try {
-      final stats = AppScope.of(context).commerce.lastOrderStats;
-      final apiFailed = stats['failedCount'] ?? stats['failed_count'] ?? stats['failed'] ?? stats['ordersFailed'];
-      if (apiFailed != null && apiFailed is num && apiFailed > 0) return apiFailed.toInt();
-    } catch (_) {}
-    if (_orders.isNotEmpty && _statusFilter == 'All') {
-      return _orders.where((o) {
-        final st = o.paymentStatus.toUpperCase();
-        return st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED';
-      }).length;
-    }
-    return 85;
+    if (_orders.isEmpty) return 0;
+    return _filteredOrders.where((o) {
+      final st = o.paymentStatus.toUpperCase();
+      return st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED';
+    }).length;
   }
 
   DateTime? _parseOrderDate(String dateStr) {
@@ -345,6 +314,7 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
         customerName: o.customerName,
         userNumber: o.userNumber,
         totalPrice: o.totalPrice,
+        revenuePaise: o.revenuePaise,
         orderId: o.orderId,
         discount: o.discount,
         amountPaid: o.amountPaid,
@@ -352,6 +322,13 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
         paymentStatus: o.paymentStatus,
         orderStatus: o.orderStatus,
         items: o.items,
+        flowName: o.flowName,
+        flowResponseKey: o.flowResponseKey,
+        flowResponseVal: o.flowResponseVal,
+        catalogId: o.catalogId,
+        shippingPrice: o.shippingPrice,
+        rawOrderItems: o.rawOrderItems,
+        flowResponses: o.flowResponses,
       );
     }).toList();
   }
@@ -696,11 +673,11 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
     );
   }
 
+  /// Same text as the web: a plain number (876578.91, 28.4, 110), "0.00" when empty.
   String _formatRevenueDisplay(double rev) {
-    if (rev == rev.truncateToDouble()) {
-      return 'INR ${rev.toInt()}';
-    }
-    return 'INR ${rev.toStringAsFixed(2)}';
+    if (rev == 0) return 'INR 0.00';
+    if (rev == rev.truncateToDouble()) return 'INR ${rev.toInt()}';
+    return 'INR $rev';
   }
 
   Widget _buildStatsOverview() {
@@ -1274,6 +1251,17 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                           order.userNumber,
                           style: AppText.poppins(size: 11.5, color: AppColors.ink3),
                         ),
+                        if (order.items.isNotEmpty && order.items.first.productName != '-') ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            order.items.length > 1
+                                ? '${order.items.first.productName} +${order.items.length - 1} more'
+                                : order.items.first.productName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.evaGreenDeep),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -1368,6 +1356,88 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
     );
   }
 
+  Widget _orderStatBox(String label, double value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.line),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withAlpha(8), blurRadius: 10, offset: const Offset(0, 4)),
+        ],
+      ),
+      child: Column(
+        children: [
+          Text(label, style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.ink4)),
+          const SizedBox(height: 6),
+          Text(
+            '₹${value.toStringAsFixed(value.truncateToDouble() == value ? 0 : 2)}',
+            style: AppText.poppins(size: 15, weight: FontWeight.w900, color: AppColors.ink),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showFlowResponsesSheet(List<Map<String, dynamic>> flowResponses) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.8),
+        decoration: const BoxDecoration(color: Colors.white, borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+        padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + MediaQuery.of(ctx).padding.bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.assignment_outlined, color: AppColors.evaGreenDeep, size: 20),
+                const SizedBox(width: 8),
+                Text('Flow Responses', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+                const Spacer(),
+                IconButton(onPressed: () => Navigator.of(ctx).pop(), icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3)),
+              ],
+            ),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  children: flowResponses.map((fr) {
+                    final response = fr['response'];
+                    final entries = response is Map ? response.entries.toList() : <MapEntry>[];
+                    return Container(
+                      margin: const EdgeInsets.only(top: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(10)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if ((fr['flowToken'] ?? '').toString().isNotEmpty) ...[
+                            Text('Flow Name', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
+                            Text('${fr['flowToken']}', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
+                            const SizedBox(height: 8),
+                          ],
+                          for (final e in entries)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Text('${e.key}: ${e.value}', style: AppText.poppins(size: 12.5, color: AppColors.ink2)),
+                            ),
+                          if (entries.isEmpty) Text('No response data', style: AppText.poppins(size: 12.5, color: AppColors.ink4)),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   List<CatalogOrderItemDto> _getEffectiveOrderItems(CatalogOrderDto order) {
     if (order.items.isNotEmpty) return order.items;
     return [
@@ -1386,6 +1456,14 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
 
   void _showOrderDetailSheet(CatalogOrderDto order) {
     final itemsToDisplay = _getEffectiveOrderItems(order);
+    // The order list only embeds a lightweight orderItems (retailerId +
+    // quantity); fetch the full product details (name/description/brand/
+    // price/image) the same way the web app's order-detail modal does,
+    // falling back to the sparse list above if it's unavailable.
+    final enrichedFuture = AppScope.of(context).commerce.fetchOrderDetails(
+          catalogId: order.catalogId,
+          orderItems: order.rawOrderItems,
+        );
 
     showModalBottomSheet(
       context: context,
@@ -1466,31 +1544,32 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                 ),
                 const SizedBox(width: 14),
                 Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.line),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withAlpha(8),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: Column(
-                      children: [
-                        Text('TOTAL PRICE', style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.ink4)),
-                        const SizedBox(height: 6),
-                        Text('₹${order.totalPrice.toStringAsFixed(order.totalPrice.truncateToDouble() == order.totalPrice ? 0 : 2)}', style: AppText.poppins(size: 15, weight: FontWeight.w900, color: AppColors.ink)),
-                      ],
-                    ),
-                  ),
+                  child: _orderStatBox('ORDER VALUE', order.totalPrice - order.shippingPrice),
+                ),
+                if (order.shippingPrice > 0) ...[
+                  const SizedBox(width: 14),
+                  Expanded(child: _orderStatBox('SHIPPING PRICE', order.shippingPrice)),
+                ],
+                const SizedBox(width: 14),
+                Expanded(
+                  child: _orderStatBox('TOTAL PRICE', order.totalPrice),
                 ),
               ],
             ),
+            if (order.flowResponses.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Center(
+                child: OutlinedButton.icon(
+                  onPressed: () => _showFlowResponsesSheet(order.flowResponses),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: AppColors.evaGreen),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.assignment_outlined, size: 16, color: AppColors.evaGreenDeep),
+                  label: Text('Flow Responses', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                ),
+              ),
+            ],
             // Order Status selector (matching Web App modal)
             StatefulBuilder(
               builder: (ctx2, setModalState) {
@@ -1540,6 +1619,7 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                                 customerName: order.customerName,
                                 userNumber: order.userNumber,
                                 totalPrice: order.totalPrice,
+                                revenuePaise: order.revenuePaise,
                                 orderId: order.orderId,
                                 discount: order.discount,
                                 amountPaid: order.amountPaid,
@@ -1550,6 +1630,10 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                                 flowName: order.flowName,
                                 flowResponseKey: order.flowResponseKey,
                                 flowResponseVal: order.flowResponseVal,
+                                catalogId: order.catalogId,
+                                shippingPrice: order.shippingPrice,
+                                rawOrderItems: order.rawOrderItems,
+                                flowResponses: order.flowResponses,
                               );
                               setModalState(() {
                                 order = updatedOrder;
@@ -1598,56 +1682,64 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
 
             // Products Table (matching Web App Table with Image thumbnail!)
             Flexible(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.vertical,
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: DataTable(
-                    columnSpacing: 16,
-                    horizontalMargin: 12,
-                    headingRowHeight: 40,
-                    dataRowMinHeight: 60,
-                    dataRowMaxHeight: 70,
-                    headingRowColor: WidgetStateProperty.all(AppColors.surface2),
-                    columns: [
-                      DataColumn(label: Text('S.No.', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                      DataColumn(label: Text('Product Image', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                      DataColumn(label: Text('Quantity', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                      DataColumn(label: Text('Product Name', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                      DataColumn(label: Text('Description', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                      DataColumn(label: Text('Retailer Id', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                      DataColumn(label: Text('Brand', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                      DataColumn(label: Text('Price', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                    ],
-                    rows: itemsToDisplay.map((item) {
-                      // Line-item price can come back as 0 when the API only
-                      // reports an order-level total; fall back to the order
-                      // total (split evenly for multi-item orders) so the
-                      // detail sheet never shows "0.00" next to a paid order.
-                      double effectivePrice = item.price;
-                      if (effectivePrice <= 0 && order.totalPrice > 0) {
-                        effectivePrice = itemsToDisplay.length > 1 ? order.totalPrice / itemsToDisplay.length : order.totalPrice;
-                      }
-                      return DataRow(
-                        cells: [
-                          DataCell(Text('${item.sNo}', style: AppText.poppins(size: 12, color: AppColors.ink3))),
-                          DataCell(
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 6),
-                              child: _buildProductThumbnail(item.imageUrl, size: 48),
-                            ),
-                          ),
-                          DataCell(Text('${item.quantity}', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink))),
-                          DataCell(Text(item.productName, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink))),
-                          DataCell(Text(item.description, style: AppText.poppins(size: 12, color: AppColors.ink2))),
-                          DataCell(Text(item.retailerId, style: AppText.poppins(size: 12, color: AppColors.ink2))),
-                          DataCell(Text(item.brand, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2))),
-                          DataCell(Text(effectivePrice.toStringAsFixed(2), style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink))),
+              child: FutureBuilder<List<CatalogOrderItemDto>>(
+                future: enrichedFuture,
+                builder: (ctx3, snap) {
+                  final resolvedItems = (snap.connectionState == ConnectionState.done && snap.hasData && snap.data!.isNotEmpty)
+                      ? snap.data!
+                      : itemsToDisplay;
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.vertical,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: DataTable(
+                        columnSpacing: 16,
+                        horizontalMargin: 12,
+                        headingRowHeight: 40,
+                        dataRowMinHeight: 60,
+                        dataRowMaxHeight: 70,
+                        headingRowColor: WidgetStateProperty.all(AppColors.surface2),
+                        columns: [
+                          DataColumn(label: Text('S.No.', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
+                          DataColumn(label: Text('Product Image', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
+                          DataColumn(label: Text('Quantity', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
+                          DataColumn(label: Text('Product Name', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
+                          DataColumn(label: Text('Description', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
+                          DataColumn(label: Text('Retailer Id', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
+                          DataColumn(label: Text('Brand', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
+                          DataColumn(label: Text('Price', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
                         ],
-                      );
-                    }).toList(),
-                  ),
-                ),
+                        rows: resolvedItems.map((item) {
+                          // Line-item price can come back as 0 when the API only
+                          // reports an order-level total; fall back to the order
+                          // total (split evenly for multi-item orders) so the
+                          // detail sheet never shows "0.00" next to a paid order.
+                          double effectivePrice = item.price;
+                          if (effectivePrice <= 0 && order.totalPrice > 0) {
+                            effectivePrice = resolvedItems.length > 1 ? order.totalPrice / resolvedItems.length : order.totalPrice;
+                          }
+                          return DataRow(
+                            cells: [
+                              DataCell(Text('${item.sNo}', style: AppText.poppins(size: 12, color: AppColors.ink3))),
+                              DataCell(
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 6),
+                                  child: _buildProductThumbnail(item.imageUrl, size: 48),
+                                ),
+                              ),
+                              DataCell(Text('${item.quantity}', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink))),
+                              DataCell(Text(item.productName, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink))),
+                              DataCell(Text(item.description, style: AppText.poppins(size: 12, color: AppColors.ink2))),
+                              DataCell(Text(item.retailerId, style: AppText.poppins(size: 12, color: AppColors.ink2))),
+                              DataCell(Text(item.brand, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2))),
+                              DataCell(Text(effectivePrice.toStringAsFixed(2), style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink))),
+                            ],
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
             const SizedBox(height: 16),

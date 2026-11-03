@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'dart:async';
 
 import '../api/app_scope.dart';
+import '../api/chat_notifier.dart';
 import '../api/dto.dart';
 import '../data/models.dart';
 import '../shell/app_nav.dart';
+import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
@@ -27,7 +29,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
   int _tab = 0; // 0 Live Chat, 1 History
   String _liveFilter = 'all';
   String _historyFilter = 'all';
-  Future<List<ChatRoomDto>>? _future;
   String _query = '';
   final _searchCtrl = TextEditingController();
 
@@ -118,7 +119,16 @@ class _ChatsScreenState extends State<ChatsScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _future ??= _load();
+    if (!_started) {
+      _started = true;
+      // A list cached for another account must never show.
+      final room = AppScope.of(context).session.roomId;
+      if (_cacheRoom != room) {
+        _roomsByTab.clear();
+        _cacheRoom = room;
+      }
+      _refresh(force: true);
+    }
     _ensureLabelsLoaded();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (kSendQrCodeTarget.value != null) {
@@ -320,8 +330,19 @@ class _ChatsScreenState extends State<ChatsScreen> {
     );
   }
 
-  int _cachedRoomsTab = -1;
-  List<ChatRoomDto>? _cachedRooms;
+  /// Last list shown per tab (0 Live, 1 History). Static so reopening Chats
+  /// shows it at once; every refresh after that happens in place, silently.
+  static final Map<int, List<ChatRoomDto>> _roomsByTab = {};
+  static String? _cacheRoom;
+  bool _started = false;
+  Object? _loadError;
+  int _loadSeq = 0;
+  bool _refreshing = false;
+
+  /// Socket messages already shown in the Live list but not yet in the
+  /// server's list (keyed by last 10 digits, oldest first).
+  final Map<String, ({ChatRoomDto room, DateTime at})> _pending = {};
+
   Timer? _chatsPollTimer;
   void Function(dynamic)? _socketHandler;
 
@@ -336,16 +357,107 @@ class _ChatsScreenState extends State<ChatsScreen> {
       }
     });
 
-    _socketHandler = (_) {
-      if (mounted) _silentPoll();
+    _socketHandler = (payload) {
+      if (!mounted) return;
+      _applyLiveMessage(payload);
+      _refresh(force: true);
     };
     SocketService().onMessage(_socketHandler!);
 
     _chatsPollTimer = Timer.periodic(const Duration(milliseconds: 3000), (_) {
-      if (mounted) {
-        _silentPoll();
-      }
+      if (mounted) _refresh();
     });
+  }
+
+  String _last10(String n) {
+    final d = n.replaceAll(RegExp(r'\D'), '');
+    return d.length > 10 ? d.substring(d.length - 10) : d;
+  }
+
+  bool get _liveUnfiltered => _tab == 0 && _liveFilter == 'all' && _query.isEmpty;
+
+  /// Shows a socket message in the Live list at once — the row jumps to the
+  /// top with its new preview and unread count — before the server confirms.
+  void _applyLiveMessage(dynamic payload) {
+    final rooms = _roomsByTab[0];
+    if (!_liveUnfiltered || rooms == null || payload is! Map) return;
+    final data = payload['messageData'] is Map
+        ? (payload['messageData'] as Map).cast<String, dynamic>()
+        : payload.cast<String, dynamic>();
+    final msg = MessageDto.fromJson(data);
+    final to = data['sentTo'] ?? (data['data'] is Map ? data['data']['to'] : null);
+    final number = (msg.outgoing ? (to ?? '') : (payload['fromNumber'] ?? data['fromNumber'] ?? '')).toString();
+    final key = _last10(number);
+    if (key.isEmpty) return;
+
+    final i = rooms.indexWhere((r) => _last10(r.userNumber) == key);
+    final old = i >= 0 ? rooms[i] : null;
+    if (old == null && msg.outgoing) return; // unknown contact: the server list brings it
+    final open = ChatNotifier.openConversation;
+    final unread = (msg.outgoing || (open != null && ChatNotifier.sameNumber(open, number))) ? 0 : (old?.unread ?? 0) + 1;
+    final name = (payload['userName'] ?? data['profileName'] ?? data['userName'] ?? '').toString().trim();
+    final updated = ChatRoomDto(
+      userNumber: old?.userNumber ?? number,
+      userName: old?.userName ?? (name.isNotEmpty ? name : number),
+      lastMsg: ChatNotifier.preview(msg),
+      unread: unread,
+      updatedAt: msg.timestamp ?? DateTime.now(),
+      intervene: old?.intervene ?? false,
+      lastMessageRead: unread == 0,
+      tags: old?.tags ?? const [],
+      labels: old?.labels ?? const [],
+      isProspect: old?.isProspect ?? true,
+    );
+    _pending.remove(key);
+    _pending[key] = (room: updated, at: DateTime.now());
+    final next = [updated, ...rooms.where((r) => !identical(r, old))];
+    kUnreadChatsCount.value = next.where((r) => r.unread > 0 || !r.lastMessageRead).length;
+    setState(() => _roomsByTab[0] = next);
+  }
+
+  /// Keeps socket rows the server list hasn't caught up with yet (a few
+  /// seconds at most) so the row doesn't jump back and forth.
+  List<ChatRoomDto> _withPending(List<ChatRoomDto> server) {
+    final now = DateTime.now();
+    _pending.removeWhere((_, p) => now.difference(p.at) > const Duration(seconds: 8));
+    if (_pending.isEmpty) return server;
+    final out = [...server];
+    for (final e in _pending.entries.toList()) {
+      final i = out.indexWhere((r) => _last10(r.userNumber) == e.key);
+      if (i >= 0 && out[i].lastMsg == e.value.room.lastMsg) {
+        _pending.remove(e.key); // server caught up
+        continue;
+      }
+      if (i >= 0) out.removeAt(i);
+      out.insert(0, e.value.room);
+    }
+    return out;
+  }
+
+  /// Reloads the visible list in place — never blanks it with a spinner.
+  /// Timer ticks skip while a load is out; [force] (socket / user action)
+  /// starts a fresh one and drops any older response.
+  Future<void> _refresh({bool force = false}) async {
+    if (_refreshing && !force) return;
+    final seq = ++_loadSeq;
+    final tab = _tab;
+    _refreshing = true;
+    try {
+      var rooms = await _load();
+      if (!mounted || seq != _loadSeq || tab != _tab) return;
+      if (_liveUnfiltered) rooms = _withPending(rooms);
+      final shown = _roomsByTab[tab];
+      if (shown == null || _loadError != null || _hasRoomsChanged(shown, rooms)) {
+        setState(() {
+          _roomsByTab[tab] = rooms;
+          _loadError = null;
+        });
+      }
+    } catch (e) {
+      if (mounted && seq == _loadSeq && _roomsByTab[tab] == null) setState(() => _loadError = e);
+    } finally {
+      if (seq == _loadSeq) _refreshing = false;
+    }
   }
 
   bool _hasRoomsChanged(List<ChatRoomDto>? oldRooms, List<ChatRoomDto> newRooms) {
@@ -366,22 +478,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
     return false;
   }
 
-  Future<void> _silentPoll() async {
-    if (!mounted) return;
-    try {
-      final pollTab = _tab;
-      final next = await _load();
-      if (!mounted || _tab != pollTab) return;
-      final activeCached = _cachedRoomsTab == pollTab ? _cachedRooms : null;
-      if (_hasRoomsChanged(activeCached, next)) {
-        setState(() {
-          _cachedRoomsTab = pollTab;
-          _cachedRooms = next;
-        });
-      }
-    } catch (_) {}
-  }
-
   @override
   void dispose() {
     if (_socketHandler != null) {
@@ -398,7 +494,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
   Future<void> _ensureLeadsLoaded() async {
     if (_leadsLoaded) return;
     try {
-      final page = await AppScope.of(context).leads.fetchLeads(limit: 1000);
+      final page = await AppScope.of(context).leads.fetchLeads(limit: 1000, scoped: false);
       final set = <String>{};
       for (final l in page.leads) {
         final digits = l.mobile.replaceAll(RegExp(r'\D'), '');
@@ -615,34 +711,39 @@ class _ChatsScreenState extends State<ChatsScreen> {
       ).toList();
     }
 
-    _cachedRoomsTab = isLive ? 0 : 1;
-    _cachedRooms = filteredRooms;
     return filteredRooms;
   }
 
-  void _reload() {
-    _cachedRooms = null;
-    _cachedRoomsTab = -1;
-    final next = _load();
-    setState(() { _future = next; });
-  }
+  /// After a tab / filter / search change or returning from a chat: the list
+  /// stays on screen and swaps to the new one when it arrives.
+  void _reload() => _refresh(force: true);
 
   void _setTab(int i) {
-    _tab = i;
-    _query = '';
-    _searchCtrl.clear();
-    _selectedTag = '';
-    _selectedAgentId = '';
-    _selectedAgentName = '';
-    _selectedLabels = {};
-    _liveFilter = 'all';
-    _historyFilter = 'all';
+    setState(() {
+      _tab = i;
+      _query = '';
+      _searchCtrl.clear();
+      _selectedTag = '';
+      _selectedAgentId = '';
+      _selectedAgentName = '';
+      _selectedLabels = {};
+      _liveFilter = 'all';
+      _historyFilter = 'all';
+    });
     _reload();
   }
 
   @override
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
+    const labels = ['Live Chat', 'History'];
+    final tabs = allowedTabs(context, AppRoute.chats, labels);
+    if (!tabs.contains(_tab)) {
+      _tab = tabs.first;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _reload();
+      });
+    }
     return GreenHeaderScaffold(
       title: 'Chats',
       onMenu: nav.openDrawer,
@@ -660,8 +761,14 @@ class _ChatsScreenState extends State<ChatsScreen> {
         color: Colors.white,
         child: Column(
           children: [
-            AppTabBar(tabs: const ['Live Chat', 'History'], selected: _tab, onChanged: _setTab),
-            const Divider(height: 1, color: AppColors.line),
+            if (tabs.length > 1) ...[
+              AppTabBar(
+                tabs: [for (final i in tabs) labels[i]],
+                selected: tabs.indexOf(_tab),
+                onChanged: (i) => _setTab(tabs[i]),
+              ),
+              const Divider(height: 1, color: AppColors.line),
+            ],
             _searchField(),
             _pills(),
             Expanded(
@@ -669,28 +776,24 @@ class _ChatsScreenState extends State<ChatsScreen> {
                 children: [
                   RefreshIndicator(
                     color: AppColors.evaGreen,
-                    onRefresh: () {
-                      final next = _load();
-                      setState(() { _future = next; });
-                      return next;
-                    },
-                    child: FutureBuilder<List<ChatRoomDto>>(
-                      future: _future,
-                      builder: (context, snap) {
-                        final activeCached = _cachedRoomsTab == _tab ? _cachedRooms : null;
-                        if (snap.connectionState == ConnectionState.waiting && activeCached == null) {
+                    onRefresh: () => _refresh(force: true),
+                    child: Builder(
+                      builder: (context) {
+                        final shown = _roomsByTab[_tab];
+                        // Only the very first load ever shows a spinner.
+                        if (shown == null && _loadError == null) {
                           return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
                         }
-                        if (snap.hasError && activeCached == null) {
+                        if (shown == null) {
                           return Center(
                             child: Padding(
                               padding: const EdgeInsets.all(24),
-                              child: Text(snap.error.toString().replaceFirst('Exception: ', ''),
+                              child: Text(_loadError.toString().replaceFirst('Exception: ', ''),
                                   textAlign: TextAlign.center, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
                             ),
                           );
                         }
-                        final rooms = activeCached ?? snap.data ?? const <ChatRoomDto>[];
+                        final rooms = shown;
                         if (rooms.isEmpty) {
                           return _emptyState();
                         }
@@ -848,9 +951,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                       _historyFilter = 'all';
                     }
                   });
-                  final next = _load();
-                  setState(() { _future = next; });
-                  next.then((_) {
+                  _refresh(force: true).then((_) {
                     if (mounted) _showTagFilterPicker();
                   });
                 } else {
@@ -1042,14 +1143,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  TextButton.icon(
-                    onPressed: () async {
-                      await _showCreateLabelDialog();
-                      setSheet(() {});
-                    },
-                    icon: const Icon(Icons.add_rounded, size: 18, color: AppColors.evaGreenDeep),
-                    label: Text('New Label', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                  ),
                   const Spacer(),
                   TextButton(
                     onPressed: () {
@@ -1310,9 +1403,16 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   const Spacer(),
                   ElevatedButton(
                     onPressed: () async {
-                      final chosen = _labels.where((l) => temp.contains(l.name)).toList();
+                      final toAdd = _labels.where((l) => temp.contains(l.name) && !assigned.contains(l.name));
+                      final toRemove = _labels.where((l) => assigned.contains(l.name) && !temp.contains(l.name));
                       try {
-                        await AppScope.of(context).chat.assignChatLabels(userNumber: room.userNumber, labels: chosen);
+                        final chat = AppScope.of(context).chat;
+                        for (final l in toAdd) {
+                          await chat.assignChatLabel(contactNumber: room.userNumber, labelId: l.id);
+                        }
+                        for (final l in toRemove) {
+                          await chat.unassignChatLabel(contactNumber: room.userNumber, labelId: l.id);
+                        }
                         if (ctx.mounted) Navigator.of(ctx).pop();
                         if (mounted) {
                           appToast(context, 'Labels updated', isSuccess: true);
@@ -1882,11 +1982,13 @@ class _ChatRow extends StatelessWidget {
                   if (allTags.isNotEmpty || labelChips.isNotEmpty) ...[
                     const SizedBox(height: 7),
                     Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       spacing: 5,
                       runSpacing: 5,
                       children: [
                         ...allTags.map(_tagChip),
-                        ...labelChips.map(_labelChip),
+                        if (labelChips.isNotEmpty)
+                          Row(mainAxisSize: MainAxisSize.min, children: labelChips.map(_labelDotOnly).toList()),
                       ],
                     ),
                   ],
@@ -1899,24 +2001,22 @@ class _ChatRow extends StatelessWidget {
     );
   }
 
-  Widget _labelChip((String, Color) chip) {
+  /// Compact label indicator for the chat list row — matches web: each
+  /// assigned label shows as a dot in its own created color, with the name
+  /// revealed on tap (mobile's equivalent of web's hover), instead of a
+  /// full name+background pill per label which crowds the row.
+  Widget _labelDotOnly((String, Color) chip) {
     final (name, color) = chip;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(width: 7, height: 7, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-          const SizedBox(width: 5),
-          Text(
-            name,
-            style: AppText.poppins(size: 11, weight: FontWeight.w700, color: color),
-          ),
-        ],
+    return Padding(
+      padding: const EdgeInsets.only(right: 5.0),
+      child: Tooltip(
+        message: name,
+        triggerMode: TooltipTriggerMode.tap,
+        child: Container(
+          width: 13,
+          height: 13,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 1.5)),
+        ),
       ),
     );
   }

@@ -1467,11 +1467,41 @@ class _ReminderSheetState extends State<_ReminderSheet> {
           ? loadedAgents
           : ((filteredPassedAgents.isNotEmpty && !isMockList) ? filteredPassedAgents : loadedAgents);
 
+      // Default "Set reminder to" to the lead's own assigned agent, matching
+      // the web app, instead of leaving it on the empty placeholder — only
+      // when that agent is actually present in the selectable list, so the
+      // dropdown never gets a value that isn't one of its items. The Leads
+      // table's "Assigned" column (and `lead.assignedTo`) holds the agent's
+      // EMAIL, not their display name, so matching only by display name
+      // (as before) never found a hit — resolve by email first, falling
+      // back to a direct name match for any caller that does pass a name.
+      final assignedTo = (widget.lead.assignedTo ?? '').trim().toLowerCase();
+      String? defaultAgent;
+      if (assignedTo.isNotEmpty) {
+        for (final a in agentsData) {
+          final email = (a['email'] ?? '').toString().trim().toLowerCase();
+          if (email.isNotEmpty && email == assignedTo) {
+            final displayName = getAgentDisplayName(a);
+            if (finalAgentList.contains(displayName)) defaultAgent = displayName;
+            break;
+          }
+        }
+        if (defaultAgent == null) {
+          for (final a in finalAgentList) {
+            if (a.toLowerCase() == assignedTo) {
+              defaultAgent = a;
+              break;
+            }
+          }
+        }
+      }
+
       if (mounted) {
         setState(() {
           _list = results[0] as List<Map<String, dynamic>>;
           _quickReplies = results[1] as List<Map<String, dynamic>>;
           _dynamicAgents = finalAgentList;
+          _agent ??= defaultAgent;
           _loading = false;
         });
       }
@@ -1535,20 +1565,6 @@ class _ReminderSheetState extends State<_ReminderSheet> {
       if (mounted) {
         setState(() => _loading = false);
         appToast(context, 'Failed to set reminder: ${e.toString().replaceFirst('Exception: ', '')}');
-      }
-    }
-  }
-
-  Future<void> _delete(String reminderId) async {
-    setState(() => _loading = true);
-    try {
-      await AppScope.of(context).leads.deleteLeadReminder(widget.lead.id, reminderId);
-      await _load();
-      appToast(context, 'Reminder deleted');
-    } catch (e) {
-      if (mounted) {
-        setState(() => _loading = false);
-        appToast(context, 'Failed to delete reminder: ${e.toString().replaceFirst('Exception: ', '')}');
       }
     }
   }
@@ -1723,7 +1739,6 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                         if (dt != null) {
                           displayDate = fmt(dt);
                         }
-                        final reminderId = r['reminderId']?.toString() ?? r['_id']?.toString() ?? r['id']?.toString() ?? '';
 
                         return Container(
                           margin: const EdgeInsets.only(bottom: 10),
@@ -1734,8 +1749,12 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                             border: Border.all(color: AppColors.line),
                           ),
                           child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(Icons.alarm_rounded, size: 18, color: AppColors.evaGreenDeep),
+                              const Padding(
+                                padding: EdgeInsets.only(top: 2),
+                                child: Icon(Icons.alarm_rounded, size: 18, color: AppColors.evaGreenDeep),
+                              ),
                               const SizedBox(width: 12),
                               Expanded(
                                 child: Column(
@@ -1747,15 +1766,6 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                                   ],
                                 ),
                               ),
-                              if (reminderId.isNotEmpty)
-                                GestureDetector(
-                                  onTap: () => _delete(reminderId),
-                                  child: Container(
-                                    padding: const EdgeInsets.all(4),
-                                    decoration: const BoxDecoration(color: AppColors.surface2, shape: BoxShape.circle),
-                                    child: const Icon(Icons.close_rounded, size: 14, color: AppColors.ink3),
-                                  ),
-                                ),
                             ],
                           ),
                         );
@@ -3519,7 +3529,7 @@ class _ImportWizardState extends State<_ImportWizard> {
     setState(() => _loading = true);
     try {
       final repo = AppScope.of(context).leads;
-      final page = await repo.fetchLeads(limit: 5000);
+      final page = await repo.fetchLeads(limit: 5000, scoped: false);
       if (mounted) {
         setState(() {
           _existingLeads = page.leads;

@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'api_config.dart';
 
-/// Real-time WebSocket connection to the AskEva Socket.io server (socket.askeva.io / socket.askeva.net)
+/// Real-time WebSocket connection to the active environment's Socket.io server ([ApiConfig.socketUrl]).
 /// Dispatches incoming WhatsApp messages instantly to active screens without waiting for polling.
 class SocketService {
   static final SocketService _instance = SocketService._internal();
@@ -60,11 +60,9 @@ class SocketService {
     });
 
     _socket!.onConnectError((err) {
+      // No cross-environment fallback: rooms belong to the active backend, so
+      // retry the same host via the reconnection policy above.
       if (kDebugMode) debugPrint('[SocketService] Connection error on $url: $err');
-      // If primary socket fails and is socket.askeva.io, attempt fallback to socket.askeva.net
-      if (url.contains('socket.askeva.io')) {
-        _tryFallback(roomId, 'https://socket.askeva.net');
-      }
     });
 
     _socket!.on('message', (data) {
@@ -79,34 +77,6 @@ class SocketService {
     });
 
     _socket!.connect();
-  }
-
-  void _tryFallback(String roomId, String fallbackUrl) {
-    try {
-      _socket?.disconnect();
-      if (kDebugMode) debugPrint('[SocketService] Trying fallback socket: $fallbackUrl');
-      _socket = io.io(
-        fallbackUrl,
-        io.OptionBuilder()
-            .setPath('/socket.io/')
-            .setTransports(['websocket', 'polling'])
-            .enableReconnection()
-            .disableAutoConnect()
-            .build(),
-      );
-      _socket!.onConnect((_) {
-        if (kDebugMode) debugPrint('[SocketService] Fallback connected to $fallbackUrl');
-        _joinRoom(roomId);
-      });
-      _socket!.on('message', (data) {
-        for (final handler in _handlers.toList()) {
-          try {
-            handler(data);
-          } catch (_) {}
-        }
-      });
-      _socket!.connect();
-    } catch (_) {}
   }
 
   void _joinRoom(String roomId) {

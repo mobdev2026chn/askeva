@@ -1,5 +1,7 @@
 import 'dart:convert';
-import 'package:http/http.dart' as http;
+import 'dart:typed_data';
+import 'package:pointycastle/export.dart'
+    show AESEngine, CBCBlockCipher, KeyParameter, PKCS7Padding, PaddedBlockCipherImpl, PaddedBlockCipherParameters, ParametersWithIV;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
@@ -85,64 +87,59 @@ class MessageChart {
   }
 }
 
-/// Authentication against apiv2.askeva.io — password login, OTP login, and
-/// profile. Mirrors the existing app's AuthService endpoints exactly.
+/// Outcome of [AuthRepository.login]: either the session is saved, or the
+/// account has 2FA on and the same login must be repeated with a code.
+enum LoginResult { success, twoFactorRequired }
+
+/// Authentication against apiv2.askeva.io — password login (+ 2FA), OTP
+/// login, password reset, sign-up and profile. Mirrors my.askeva.io's
+/// UserApisV2 endpoints and request bodies.
 class AuthRepository {
   final ApiClient client;
   final Session session;
   AuthRepository(this.client, this.session);
 
-  /// POST /v1/users/login  { email, password, domain }
-  /// -> { token, roomId, user: { username|name, email, role, _id } }
-  Future<void> login(String email, String password) async {
-    try {
-      final data = await client.post(
-        '/users/login',
-        auth: false,
-        body: {'email': email, 'password': password, 'domain': ApiConfig.domain},
-      );
-      await _persist(data as Map<String, dynamic>);
-    } on ApiException {
-      // Direct backend API response (e.g. "Invalid password", "User not found") -> show error directly
-      rethrow;
-    } catch (e) {
-      // Network failure on primary host -> try fallback host
-      try {
-        final fallbackHost = ApiConfig.env == AppEnv.production ? 'https://api.askeva.net/v1' : 'https://apiv2.askeva.io/v1';
-        final fallbackUri = Uri.parse('$fallbackHost/users/login');
-        final response = await http.post(
-          fallbackUri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'email': email, 'password': password, 'domain': ApiConfig.domain}),
-        );
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          final data = jsonDecode(response.body);
-          if (data is Map<String, dynamic>) {
-            await _persist(data);
-            return;
-          }
-        } else {
-          String msg = 'Request failed (${response.statusCode})';
-          try {
-            final b = jsonDecode(response.body);
-            if (b is Map) {
-              final errObj = b['error'];
-              if (errObj is Map && errObj['msg'] != null) {
-                msg = errObj['msg'].toString();
-              } else if (errObj is String && errObj.isNotEmpty) {
-                msg = errObj;
-              } else if ((b['message'] ?? b['msg']) != null) {
-                msg = (b['message'] ?? b['msg']).toString();
-              }
-            }
-          } catch (_) {}
-          throw ApiException(msg, statusCode: response.statusCode);
-        }
-      } on ApiException {
-        rethrow;
-      } catch (_) {}
-      rethrow;
-    }
+  /// POST /v1/users/login  { domain, email, password, rememberMeFlag }
+  /// -> { token, expirationTime, roomId, user: { username|name, email, role, _id } }
+  ///
+  /// An account with 2FA on gets `requires2FA` and no token; the web app
+  /// then repeats this same call with [twoFactorToken] (authenticator code)
+  /// or [backupCode], and only that second call returns the token.
+  Future<LoginResult> login(
+    String email,
+    String password, {
+    bool rememberMe = true,
+    String? twoFactorToken,
+    String? backupCode,
+  }) async {
+    // The login endpoint (and only this endpoint) requires a per-request
+    // HMAC-signed X-UUID/X-Timestamp/X-API-Key header set — matching
+    // my.askeva.io's own client — or the backend rejects it outright with
+    // "Unauthorized: Missing required authentication headers." before even
+    // checking credentials.
+    final loginHeaders = await LoginAuthHeaders.generate();
+    final data = await client.post(
+      '/users/login',
+      auth: false,
+      extraHeaders: loginHeaders,
+      body: {
+        'domain': ApiConfig.domain,
+        'email': email,
+        'password': password,
+        'rememberMeFlag': rememberMe,
+        'twoFactorToken': ?twoFactorToken,
+        'backupCode': ?backupCode,
+      },
+    );
+    final map = (data is Map) ? data.cast<String, dynamic>() : <String, dynamic>{};
+    final hasToken = (map['token']?.toString() ?? '').isNotEmpty;
+    final needs2fa = map['requires2FA'] == true ||
+        map['twoFactorRequired'] == true ||
+        map['requiresTwoFactor'] == true ||
+        map['twoFactorEnabled'] == true;
+    if (needs2fa && !hasToken) return LoginResult.twoFactorRequired;
+    await _persist(map);
+    return LoginResult.success;
   }
 
   /// Step 1 — look up the user's mobile number for OTP sign-in.
@@ -162,13 +159,16 @@ class AuthRepository {
     throw ApiException('User not found');
   }
 
-  /// Step 2 — POST /v1/users/otp { contactNumber, domain }
-  Future<void> sendOtp(String contactNumber) async {
-    await client.post(
+  /// Step 2 — POST /v1/users/otp { domain, contactNumber[, email] }. Sign-in,
+  /// password-reset and sign-up OTPs all go out through this endpoint.
+  /// Returns the OTP's `date`, which sign-up sends back as `expiryDate`.
+  Future<String?> sendOtp(String contactNumber, {String? email}) async {
+    final data = await client.post(
       '/users/otp',
       auth: false,
-      body: {'contactNumber': contactNumber, 'domain': ApiConfig.domain},
+      body: {'domain': ApiConfig.domain, 'contactNumber': contactNumber, 'email': ?email},
     );
+    return (data is Map) ? data['date']?.toString() : null;
   }
 
   /// Step 3 — POST /v1/users/verify-signinotp { email, otp, domain }
@@ -179,6 +179,148 @@ class AuthRepository {
       body: {'email': email, 'otp': otp, 'domain': ApiConfig.domain},
     );
     await _persist(data as Map<String, dynamic>);
+  }
+
+  /// Forgot password — POST /v1/users/verifyOtp { contactNumber, otp, email, domain }
+  /// -> { message: 'OTP verified', token, ... }. As on the web app this signs
+  /// the user in, flagged so the app first asks for a new password
+  /// ([Session.isForgetPassword] → [forceUpdatePassword]).
+  Future<void> verifyResetOtp(String contactNumber, String otp, String email) async {
+    final data = await client.post(
+      '/users/verifyOtp',
+      auth: false,
+      body: {'contactNumber': contactNumber, 'otp': otp, 'email': email, 'domain': ApiConfig.domain},
+    );
+    final map = (data is Map) ? data.cast<String, dynamic>() : <String, dynamic>{};
+    if ((map['token']?.toString() ?? '').isEmpty) throw ApiException('OTP Verification Failed!');
+    await _persist(map);
+    await session.setForgetPassword(true);
+  }
+
+  /// Forgot password — PATCH /v1/users/force-update-password { newPassword, confirmPassword }
+  /// on the session signed in by [verifyResetOtp].
+  Future<void> forceUpdatePassword(String newPassword, String confirmPassword) async {
+    await client.patch(
+      '/users/force-update-password',
+      body: {'newPassword': newPassword, 'confirmPassword': confirmPassword},
+    );
+  }
+
+  /// Sign-up — POST /v1/users/verifyOtp { contactNumber, otp, expiryDate } -> { error: false }
+  Future<void> verifySignupOtp(String contactNumber, String otp, String? expiryDate) async {
+    final data = await client.post(
+      '/users/verifyOtp',
+      auth: false,
+      body: {'contactNumber': contactNumber, 'otp': otp, 'expiryDate': expiryDate},
+    );
+    if (data is! Map || data['error'] != false) {
+      final msg = (data is Map) ? (data['message'] ?? data['msg']) : null;
+      throw ApiException(msg?.toString() ?? 'Something Went Wrong!');
+    }
+  }
+
+  /// Sign-up — POST /v1/users/register. The password is AES-encrypted the
+  /// same way the web sign-up form sends it.
+  Future<void> register({
+    required String email,
+    required String password,
+    required String contactNumber,
+    required String companyName,
+    required String username,
+    required String countryCode,
+  }) async {
+    await client.post(
+      '/users/register',
+      auth: false,
+      body: {
+        'domain': ApiConfig.domain,
+        'email': email,
+        'password': _encryptSignupPassword(password),
+        'contactNumber': contactNumber,
+        'companyName': companyName,
+        'username': username,
+        'countryCode': countryCode,
+      },
+    );
+  }
+
+  /// GET /v1/general/countries -> { data: [{ name, dial_code }] } — the
+  /// sign-up country-code picker (India first, the rest A–Z, as on web).
+  Future<List<Map<String, dynamic>>> fetchSignupCountries() async {
+    final res = await client.get('${ApiConfig.baseUrl}/v1/general/countries', auth: false);
+    final list = (res is Map && res['data'] is List) ? res['data'] as List : (res is List ? res : const []);
+    final all = list.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
+    final india = all.where((c) => c['name'] == 'India');
+    final rest = all.where((c) => c['name'] != 'India').toList()
+      ..sort((a, b) => '${a['name']}'.compareTo('${b['name']}'));
+    return [...india, ...rest];
+  }
+
+  // ---------------- Two-factor authentication (Settings › Securities) ----------------
+
+  /// GET /v1/users/2fa-status -> { twoFactorEnabled, authenticators: [{ id,
+  /// deviceName, enabled, setupAt, lastUsed, backupCodes: [{ code, used }] }] }
+  Future<List<Map<String, dynamic>>> fetchAuthenticators() async {
+    final res = await client.get('/users/2fa-status');
+    final list = (res is Map && res['authenticators'] is List) ? res['authenticators'] as List : const [];
+    return list.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
+  }
+
+  /// POST /v1/users/setup-2fa { deviceName } -> { qrCode, secret, authenticatorId, backupCodes }
+  Future<Map<String, dynamic>> setup2fa(String deviceName) async {
+    final res = await client.post('/users/setup-2fa', body: {'deviceName': deviceName});
+    return (res is Map) ? res.cast<String, dynamic>() : <String, dynamic>{};
+  }
+
+  /// POST /v1/users/verify-2fa { token, authenticatorId } -> { deviceName, backupCodes }
+  Future<Map<String, dynamic>> verify2fa(String token, String authenticatorId) async {
+    final res = await client.post('/users/verify-2fa', body: {'token': token, 'authenticatorId': authenticatorId});
+    return (res is Map) ? res.cast<String, dynamic>() : <String, dynamic>{};
+  }
+
+  /// POST /v1/users/disable-2fa { authenticatorId }
+  Future<void> disable2fa(String authenticatorId) async {
+    await client.post('/users/disable-2fa', body: {'authenticatorId': authenticatorId});
+  }
+
+  /// POST /v1/users/remove-authenticator { authenticatorId }
+  Future<void> removeAuthenticator(String authenticatorId) async {
+    await client.post('/users/remove-authenticator', body: {'authenticatorId': authenticatorId});
+  }
+
+  /// POST /v1/users/generate-backup-codes { authenticatorId } -> { backupCodes }
+  Future<List<String>> generateBackupCodes(String authenticatorId) async {
+    final res = await client.post('/users/generate-backup-codes', body: {'authenticatorId': authenticatorId});
+    return backupCodeList(res is Map ? res['backupCodes'] : null);
+  }
+
+  /// POST /v1/users/cleanup-incomplete-auth { authenticatorId } — cancels a
+  /// setup that was started but never verified.
+  Future<void> cleanupIncompleteAuth(String authenticatorId) async {
+    await client.post('/users/cleanup-incomplete-auth', body: {'authenticatorId': authenticatorId});
+  }
+
+  /// Backup codes arrive as plain strings from setup/verify/generate and as
+  /// `{ code, used }` objects from 2fa-status.
+  static List<String> backupCodeList(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw.map((e) => e is Map ? '${e['code'] ?? ''}' : '$e').where((c) => c.isNotEmpty).toList();
+  }
+
+  static String _encryptSignupPassword(String password) {
+    // AES-128-CBC / PKCS7, hex ciphertext — the web sign-up form's fixed key + IV.
+    Uint8List hex(String s) =>
+        Uint8List.fromList([for (var i = 0; i < s.length; i += 2) int.parse(s.substring(i, i + 2), radix: 16)]);
+    final cipher = PaddedBlockCipherImpl(PKCS7Padding(), CBCBlockCipher(AESEngine()))
+      ..init(
+        true,
+        PaddedBlockCipherParameters(
+          ParametersWithIV(KeyParameter(hex('cfcb0fd1dd478961a560c9fba47cca35')), hex('bf396b5dad931e9e192d414fa40a7154')),
+          null,
+        ),
+      );
+    final out = cipher.process(Uint8List.fromList(utf8.encode(password)));
+    return out.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
   /// GET /v1/users/profile  (Bearer)
@@ -193,6 +335,15 @@ class AuthRepository {
     } catch (_) {}
     session.setProfile(map);
     return map;
+  }
+
+  /// GET /v1/users/userrole (Bearer) -> { data: { role, permissions, agentType, crmAccess } }
+  /// — what the web sidebar is built from. Kept on the session.
+  Future<Map<String, dynamic>> fetchUserRole() async {
+    final res = await client.get('/users/userrole');
+    final data = (res is Map && res['data'] is Map) ? (res['data'] as Map).cast<String, dynamic>() : <String, dynamic>{};
+    if (data['role'] != null) session.setUserRole(data);
+    return data;
   }
 
   /// GET /v1/userattr (Bearer) — mirrors web GetUserDetails query
@@ -612,6 +763,8 @@ class AuthRepository {
     final extractedUsername = (user['username'] ?? user['name'] ?? user['fullName'] ?? user['profileName'] ?? data['username'] ?? data['name'])?.toString();
     final extractedEmail = (user['email'] ?? data['email'])?.toString();
     final extractedRole = (user['role'] ?? data['role'] ?? 'agent')?.toString();
+    final expirationTime = data['expirationTime'] ?? user['expirationTime'];
+    final expSeconds = expirationTime is num ? expirationTime : num.tryParse('${expirationTime ?? ''}');
 
     await session.save(
       token: token,
@@ -620,8 +773,14 @@ class AuthRepository {
       username: extractedUsername,
       email: extractedEmail,
       role: extractedRole,
+      expiresAt: expSeconds != null ? DateTime.fromMillisecondsSinceEpoch((expSeconds * 1000).toInt()) : null,
     );
     session.setProfile(data);
+    try {
+      await fetchUserRole();
+    } catch (_) {
+      // Sidebar falls back to the login payload; AppShell retries on open.
+    }
     await _recordMobileLoginSession();
   }
 

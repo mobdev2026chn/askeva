@@ -264,6 +264,19 @@ class CampaignDetailRecord {
     this.message,
   });
 
+  /// Furthest delivery stage reached — the single column the web log table ticks.
+  String get stage => failed
+      ? 'Failed'
+      : replied
+          ? 'Replied'
+          : read
+              ? 'Read'
+              : delivered
+                  ? 'Delivered'
+                  : sent
+                      ? 'Sent'
+                      : '';
+
   String get formattedPublishDate {
     if (publishDate.isEmpty || publishDate == '—' || publishDate == 'null') return '—';
     final parsed = DateTime.tryParse(publishDate);
@@ -300,23 +313,51 @@ class CampaignDetailRecord {
   }
 
   factory CampaignDetailRecord.fromJson(Map<String, dynamic> json, int index) {
-    final status = (json['status'] ?? json['deliveryStatus'] ?? '').toString().toLowerCase().trim();
-    final isFailed = json['failed'] == true || status == 'failed' || status == 'error' || status == 'undelivered';
-    final isRead = !isFailed && (json['read'] == true || status == 'read');
-    final isDelivered = !isFailed && (isRead || json['delivered'] == true || status == 'delivered');
-    final isSent = !isFailed && (isDelivered || json['sent'] == true || status == 'sent' || status == 'submitted');
+    // Real shape confirmed via the live web bundle (GET
+    // /v1/users/campaignInfo/{campaignId}/{offset}/{limit}/{number}):
+    // each recipient record is `{ to, reply, data: { to, status, error,
+    // createdAt, type, text/image/document/video... } }` — delivery status
+    // lives under `data.status` (single enum: sent/delivered/read/failed),
+    // not top-level booleans.
+    final data = json['data'] is Map ? (json['data'] as Map).cast<String, dynamic>() : const <String, dynamic>{};
+    final status = (data['status'] ?? json['status'] ?? json['deliveryStatus'] ?? '').toString().toLowerCase().trim();
+    final isFailed = data['failed'] == true || json['failed'] == true || status == 'failed' || status == 'error' || status == 'undelivered';
+    final isRead = !isFailed && (data['read'] == true || json['read'] == true || status == 'read');
+    final isDelivered = !isFailed && (isRead || data['delivered'] == true || json['delivered'] == true || status == 'delivered');
+    final isSent = !isFailed && (isDelivered || data['sent'] == true || json['sent'] == true || status == 'sent' || status == 'submitted');
+
+    final errorField = data['error'] ?? json['error'] ?? json['reason'];
+    final reasonText = errorField is Map ? (errorField['title'] ?? errorField['message'] ?? '').toString() : (errorField ?? '').toString();
+
+    final replyField = json['reply'];
+    final isReplied = !isFailed && (replyField != null && replyField.toString().trim().isNotEmpty || json['replied'] == true || status == 'replied');
+
+    String messageText(Map<String, dynamic> d) {
+      switch ((d['type'] ?? '').toString()) {
+        case 'text':
+          return (d['text'] is Map ? (d['text'] as Map)['body'] : null)?.toString() ?? '';
+        case 'image':
+          return (d['image'] is Map ? (d['image'] as Map)['caption'] : null)?.toString() ?? '';
+        case 'document':
+          return (d['document'] is Map ? (d['document'] as Map)['caption'] : null)?.toString() ?? '';
+        case 'video':
+          return (d['video'] is Map ? (d['video'] as Map)['caption'] : null)?.toString() ?? '';
+        default:
+          return '';
+      }
+    }
 
     return CampaignDetailRecord(
       sno: '$index',
-      mobileNumber: (json['mobileNumber'] ?? json['phone'] ?? json['number'] ?? '').toString(),
+      mobileNumber: (data['to'] ?? json['to'] ?? json['mobileNumber'] ?? json['phone'] ?? json['number'] ?? '').toString(),
       failed: isFailed,
       sent: isSent,
       delivered: isDelivered,
       read: isRead,
-      replied: !isFailed && (json['replied'] == true || status == 'replied'),
-      publishDate: (json['publishDate'] ?? json['createdAt'] ?? json['time'] ?? '').toString(),
-      reason: (json['reason'] ?? json['error'] ?? '').toString(),
-      message: json['message']?.toString(),
+      replied: isReplied,
+      publishDate: (data['createdAt'] ?? json['publishDate'] ?? json['createdAt'] ?? json['time'] ?? '').toString(),
+      reason: reasonText,
+      message: data.isNotEmpty ? (messageText(data).isNotEmpty ? messageText(data) : null) : json['message']?.toString(),
     );
   }
 }
@@ -820,326 +861,25 @@ class ReportsRepository {
     ];
   }
 
-  /// Fetch detailed phone list for a campaign in API logs / Broadcast logs
+  /// Fetch detailed phone list for a campaign in API logs / Broadcast logs.
+  /// Endpoint confirmed via the live web bundle's `GetCampaignData` RTK
+  /// query (`useGetCampaignDataQuery`, on the `UserApisV2` slice, baseUrl
+  /// `/v1/users`): `GET /campaignInfo/{id}/{offset}/{limit}/{number}
+  /// ?startDate=...&endDate=...`, returning the recipient array directly
+  /// (no wrapper). `number` is the optional phone-number search filter —
+  /// `null` when unset, matching web's `number:i||null`.
   Future<List<CampaignDetailRecord>> fetchCampaignDetails(String campaignId, [String? campaignName]) async {
-    final nameKey = (campaignName != null && campaignName.isNotEmpty) ? campaignName : campaignId;
-    final paths = [
-      '/users/broadcastReportDetails?id=$campaignId',
-      '/users/broadcastReportDetails?campaignName=$nameKey',
-      '/users/broadcastReportDetails/$campaignId',
-      '/users/apiBroadcastReportDetails?id=$campaignId',
-      '/users/apiBroadcastReportDetails?campaignName=$nameKey',
-      '/users/apiBroadcastReportDetails/$campaignId',
-      '/users/campaigns/$campaignId/details',
-      '/users/campaignDetails/$campaignId',
-      '/users/campaignDetails?id=$campaignId',
-      '/users/broadcast-logs/$campaignId/details',
-      '/users/broadcast-logs/$campaignId',
-      '/templates/campaigns/$campaignId/details',
-      '/templates/broadcastReportDetails?id=$campaignId',
-      '${ApiConfig.baseUrl}/v1/users/broadcastReportDetails?id=$campaignId',
-      '${ApiConfig.baseUrl}/v1/users/broadcastReportDetails?campaignName=$nameKey',
-      '${ApiConfig.baseUrl}/v1/users/apiBroadcastReportDetails?id=$campaignId',
-    ];
+    try {
+      final res = await client
+          .get('/users/campaignInfo/${Uri.encodeComponent(campaignId)}/0/1000/null')
+          .timeout(const Duration(seconds: 15));
+      final raw = _extractList(res);
+      if (raw.isNotEmpty) {
+        return raw.asMap().entries.map((e) => CampaignDetailRecord.fromJson(e.value, e.key + 1)).toList();
+      }
+    } catch (_) {}
 
-    for (final path in paths) {
-      try {
-        final res = await client.get(path).timeout(const Duration(seconds: 10));
-        final raw = _extractList(res);
-        if (raw.isNotEmpty) {
-          return raw.asMap().entries.map((e) => CampaignDetailRecord.fromJson(e.value, e.key + 1)).toList();
-        }
-      } catch (_) {}
-    }
-
-    // Fallback records matching realistic campaign status breakdown (Sent: 22, Delivered: 18, Read: 12, Failed: 3)
-    return [
-      CampaignDetailRecord(
-        sno: '1',
-        mobileNumber: '919944446953',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 05:44 PM',
-        reason: '',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '2',
-        mobileNumber: '918129978459',
-        failed: true,
-        sent: false,
-        delivered: false,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 05:40 PM',
-        reason: 'User opted out of WhatsApp messages',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '3',
-        mobileNumber: '918129978459',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 05:38 PM',
-        reason: '',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '4',
-        mobileNumber: '918129978459',
-        failed: true,
-        sent: false,
-        delivered: false,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 05:35 PM',
-        reason: 'Failed to deliver message',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '5',
-        mobileNumber: '919944446953',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 05:30 PM',
-        reason: '',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '6',
-        mobileNumber: '918129978459',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 05:25 PM',
-        reason: '',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '7',
-        mobileNumber: '917904532349',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 05:20 PM',
-        reason: '',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '8',
-        mobileNumber: '917904532349',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 05:15 PM',
-        reason: '',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '9',
-        mobileNumber: '917904532349',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 05:10 PM',
-        reason: '',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '10',
-        mobileNumber: '918129978459',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 05:05 PM',
-        reason: '',
-        message: 'hello testing the template',
-      ),
-      CampaignDetailRecord(
-        sno: '11',
-        mobileNumber: '919944446953',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 05:00 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '12',
-        mobileNumber: '918129978459',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 04:55 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '13',
-        mobileNumber: '917904532349',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 04:50 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '14',
-        mobileNumber: '918129978459',
-        failed: true,
-        sent: false,
-        delivered: false,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 04:45 PM',
-        reason: 'Phone number not registered on WhatsApp',
-      ),
-      CampaignDetailRecord(
-        sno: '15',
-        mobileNumber: '919944446953',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 04:40 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '16',
-        mobileNumber: '918129978459',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 04:35 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '17',
-        mobileNumber: '917904532349',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 04:30 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '18',
-        mobileNumber: '917904532349',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 04:25 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '19',
-        mobileNumber: '918129978459',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 04:20 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '20',
-        mobileNumber: '919944446953',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 04:15 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '21',
-        mobileNumber: '917904532349',
-        failed: false,
-        sent: true,
-        delivered: true,
-        read: true,
-        replied: false,
-        publishDate: '23/07/2026 04:10 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '22',
-        mobileNumber: '918129978459',
-        failed: false,
-        sent: true,
-        delivered: false,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 04:05 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '23',
-        mobileNumber: '919944446953',
-        failed: false,
-        sent: true,
-        delivered: false,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 04:00 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '24',
-        mobileNumber: '917904532349',
-        failed: false,
-        sent: true,
-        delivered: false,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 03:55 PM',
-        reason: '',
-      ),
-      CampaignDetailRecord(
-        sno: '25',
-        mobileNumber: '918129978459',
-        failed: false,
-        sent: true,
-        delivered: false,
-        read: false,
-        replied: false,
-        publishDate: '23/07/2026 03:50 PM',
-        reason: '',
-      ),
-    ];
+    return [];
   }
 
   /// GET /v1/scheduleChart?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
@@ -1178,36 +918,51 @@ class ReportsRepository {
     return _fillDateRange(rawPoints: const [], startDate: start, endDate: end);
   }
 
-  /// GET /v1/templates/scheduleCampaigns  or  GET /v1/users/scheduleCampaigns
-  Future<List<BroadcastCampaign>> fetchScheduleCampaigns() async {
+  /// Returns the set of campaignIds that came from GET
+  /// /v1/templates/getSchedules/:offset/:limit/:groups, excluding cancelled
+  /// ones — matches the web app's `GetAllSchedules` query exactly (the same
+  /// endpoint `fetchScheduleLogs` uses for the Schedule Logs sub-tab).
+  Future<Set<String>> _fetchScheduledCampaignIds() async {
     final paths = [
-      '/templates/scheduleCampaigns',
-      '${ApiConfig.baseUrl}/v1/templates/scheduleCampaigns',
-      '/users/scheduleCampaigns',
-      '${ApiConfig.baseUrl}/v1/users/scheduleCampaigns',
-      '/users/campaigns?type=schedule',
-      '/users/campaigns?isScheduled=true',
-      '/users/schedule-campaigns',
-      '/templates/schedule-campaigns',
+      '/templates/getSchedules/0/1000/',
+      '/templates/getSchedules/0/1000',
+      '/templates/getSchedules/0/500/',
     ];
-
     for (final path in paths) {
       try {
         final res = await client.get(path).timeout(const Duration(seconds: 10));
         final raw = _extractList(res);
         if (raw.isNotEmpty) {
-          final list = raw.asMap().entries.map((e) => BroadcastCampaign.fromJson(e.value, e.key + 1)).toList();
-          list.sort((a, b) {
-            final dtA = _parseDate(a.publishedTime);
-            final dtB = _parseDate(b.publishedTime);
-            if (dtA != null && dtB != null) return dtB.compareTo(dtA);
-            return 0;
-          });
-          return list;
+          return raw
+              .where((m) => (m['status'] ?? '').toString().toLowerCase() != 'cancelled')
+              .map((m) => (m['campaignId'] ?? m['_id'] ?? m['id'] ?? '').toString())
+              .where((s) => s.isNotEmpty)
+              .toSet();
         }
       } catch (e) {
-        if (kDebugMode) debugPrint('[ReportsRepository] fetchScheduleCampaigns path $path failed: $e');
+        if (kDebugMode) debugPrint('[ReportsRepository] _fetchScheduledCampaignIds $path failed: $e');
       }
+    }
+    return {};
+  }
+
+  /// "Schedule Reports" on the web app is NOT its own record set — it's the
+  /// same campaign list Broadcast Logs uses, narrowed down to only the
+  /// campaigns that originated from a schedule (GET
+  /// /v1/templates/getSchedules/..., excluding cancelled). Reusing the raw
+  /// "all campaigns" list without that filter — which is what the old
+  /// guessed candidate paths here ended up doing — made this tab show the
+  /// exact same data as Broadcast Logs.
+  Future<List<BroadcastCampaign>> fetchScheduleCampaigns() async {
+    try {
+      final scheduledIds = await _fetchScheduledCampaignIds();
+      if (scheduledIds.isNotEmpty) {
+        final allCampaigns = await fetchBroadcastCampaigns();
+        final filtered = allCampaigns.where((c) => scheduledIds.contains(c.id)).toList();
+        if (filtered.isNotEmpty) return filtered;
+      }
+    } catch (e) {
+      if (kDebugMode) debugPrint('[ReportsRepository] fetchScheduleCampaigns (schedule-id filter) failed: $e');
     }
 
     return [
@@ -1477,6 +1232,17 @@ class ReportsRepository {
     }
     return buffer.toString();
   }
+
+  /// Per-contact log of one campaign, as on the web's Download Report.
+  String generateDetailCsvReport(List<CampaignDetailRecord> records) {
+    final buffer = StringBuffer();
+    buffer.writeln('S.No,Mobile Number,Status,Reason,Time');
+    for (var i = 0; i < records.length; i++) {
+      final r = records[i];
+      buffer.writeln('${i + 1},"${r.mobileNumber}","${r.stage}","${r.reason.replaceAll('"', '""')}","${r.formattedPublishDate}"');
+    }
+    return buffer.toString();
+  }
 }
 
 class ScheduleLogItem {
@@ -1492,6 +1258,8 @@ class ScheduleLogItem {
   final String csvFileUrl;
   final int totalContacts;
   final String body;
+  final String method; // 'csv' | 'group' | '' (single recipient)
+  final List<String> groups;
 
   ScheduleLogItem({
     required this.id,
@@ -1506,6 +1274,8 @@ class ScheduleLogItem {
     this.csvFileUrl = '',
     this.totalContacts = 0,
     this.body = '',
+    this.method = '',
+    this.groups = const [],
   });
 
   factory ScheduleLogItem.fromJson(Map<String, dynamic> json, [int index = 1]) {
@@ -1604,14 +1374,18 @@ class ScheduleLogItem {
       normalizedStatus = 'Failed';
     }
 
-    final rawCsvName = (json['data'] is Map
-            ? (json['data']['csvFileName'] ?? json['data']['fileName'] ?? json['data']['csvFile'])
-            : null) ??
-        json['csvFileName'] ??
-        json['fileName'] ??
-        json['csvFile'] ??
-        json['file'];
+    // The web client (app.askeva.net) reads the CSV/group/body/contact-count
+    // fields from a nested `request` object, not top-level or `data` — e.g.
+    // `request.csv` (a stored path, displayed as just the text after the
+    // last "-"), `request.totalValidContacts`, `request.template.message`.
+    // `method` ("csv" | "group" | otherwise a single number) decides which
+    // of CSV File / Group / Phone Number the web shows in that row.
+    final request = json['request'] is Map ? (json['request'] as Map).cast<String, dynamic>() : null;
+    final template = request?['template'] is Map ? (request!['template'] as Map).cast<String, dynamic>() : null;
+    final rawMethod = (json['method'] ?? '').toString().trim().toLowerCase();
 
+    final rawCsvPath = (request?['csv'] ?? json['csv'])?.toString() ?? '';
+    final csvDisplayName = rawCsvPath.isNotEmpty ? rawCsvPath.split('-').last : '';
     final rawCsvUrl = (json['data'] is Map
             ? (json['data']['csvFileUrl'] ?? json['data']['fileUrl'] ?? json['data']['csvUrl'])
             : null) ??
@@ -1620,21 +1394,20 @@ class ScheduleLogItem {
         json['csvUrl'] ??
         json['url'];
 
-    final rawTotalContacts = (json['data'] is Map
-            ? (json['data']['totalContacts'] ?? json['data']['contactCount'] ?? json['data']['recipientCount'])
-            : null) ??
+    final rawTotalContacts = request?['totalValidContacts'] ??
+        (json['data'] is Map ? (json['data']['totalContacts'] ?? json['data']['contactCount']) : null) ??
         json['totalContacts'] ??
         json['contactCount'] ??
-        json['recipientCount'] ??
-        json['totalRecipients'];
+        json['recipientCount'];
 
-    final rawBody = (json['data'] is Map
-            ? (json['data']['body'] ?? json['data']['message'] ?? json['data']['templateBody'])
-            : null) ??
+    final rawBody = template?['message'] ??
+        (json['data'] is Map ? (json['data']['body'] ?? json['data']['message']) : null) ??
         json['body'] ??
-        json['message'] ??
-        json['templateBody'] ??
-        json['text'];
+        json['message'];
+
+    final rawType = (json['data'] is Map ? json['data']['type'] : null) ?? template?['type'] ?? json['type'];
+    final rawGroups = request?['groups'];
+    final groupsList = rawGroups is List ? rawGroups.map((g) => g.toString()).where((g) => g.isNotEmpty).toList() : <String>[];
 
     return ScheduleLogItem(
       id: idStr,
@@ -1643,9 +1416,11 @@ class ScheduleLogItem {
       timezone: rawTimezone.toString(),
       scheduledTime: fmtDate(rawScheduled).isNotEmpty ? fmtDate(rawScheduled) : (rawScheduled?.toString() ?? '20/07/2026 10:25 AM'),
       createdAt: fmtDate(rawCreated).isNotEmpty ? fmtDate(rawCreated) : (rawCreated?.toString() ?? '20/07/2026 10:23 AM'),
-      type: (json['type'] ?? json['method'] ?? 'template').toString(),
+      type: (rawType ?? 'template').toString(),
       status: normalizedStatus,
-      csvFileName: (rawCsvName ?? '').toString().trim(),
+      method: rawMethod,
+      groups: groupsList,
+      csvFileName: csvDisplayName,
       csvFileUrl: (rawCsvUrl ?? '').toString().trim(),
       totalContacts: (rawTotalContacts is num) ? rawTotalContacts.toInt() : (int.tryParse(rawTotalContacts?.toString() ?? '') ?? 0),
       body: (rawBody ?? '').toString().trim(),

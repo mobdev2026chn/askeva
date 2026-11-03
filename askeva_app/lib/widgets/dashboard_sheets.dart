@@ -10,7 +10,7 @@ import '../shell/app_nav.dart';
 
 import '../api/app_scope.dart';
 import '../api/dto.dart';
-import '../api/payment_launcher.dart';
+import '../screens/payment_webview_screen.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'date_range_sheet.dart';
@@ -639,11 +639,13 @@ class _AddFundSheetState extends State<_AddFundSheet> {
       setState(() => _busy = true);
       try {
         final html = await scope.payments.addWallet(pay);
-        final opened = await openGatewayHtml(html);
         if (!mounted) return;
-        Navigator.of(context).pop();
+        final navigator = Navigator.of(context);
+        final pageContext = navigator.context;
+        navigator.pop();
+        final opened = await openGatewayInApp(pageContext, html, title: 'Add Fund');
         widget.toast(opened
-            ? 'Opening secure payment for ${_inr(pay, dec: true)}…'
+            ? 'Payment window closed'
             : 'Could not open the payment page. Please try again.');
       } catch (_) {
         if (mounted) {

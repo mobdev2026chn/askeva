@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import '../api/app_scope.dart';
 import '../api/dto.dart';
 import '../shell/app_nav.dart';
+import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
@@ -36,10 +37,31 @@ class _TicketingScreenState extends State<TicketingScreen> {
   @override
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
+    const labels = ['Dashboard', 'Tickets', 'Settings'];
+    final tabs = allowedTabs(context, AppRoute.ticketing, const ['Dashboard', 'Tickets', 'Ticket Settings']);
+    if (!tabs.contains(_top)) _top = tabs.first;
     return GreenHeaderScaffold(
       title: 'Ticketing',
       onMenu: nav.openDrawer,
       actions: [
+        if (_top == 1)
+          GlassIconButton(
+            icon: Icons.build_circle_outlined,
+            tooltip: 'Repair ticket data',
+            onTap: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              messenger.showSnackBar(const SnackBar(content: Text('Checking tickets for corrupted data…')));
+              try {
+                final fixed = await AppScope.of(context).ticketing.repairCorruptedAssignedTo();
+                messenger.showSnackBar(SnackBar(
+                  content: Text(fixed.isEmpty ? 'No corrupted tickets found.' : 'Repaired ${fixed.length} ticket(s): ${fixed.join(', ')}'),
+                ));
+                _ticketsKey.currentState?._loadAll();
+              } catch (e) {
+                messenger.showSnackBar(SnackBar(content: Text('Repair failed: $e')));
+              }
+            },
+          ),
         if (_top != 2)
           GlassIconButton(
             icon: Icons.refresh_rounded,
@@ -54,9 +76,9 @@ class _TicketingScreenState extends State<TicketingScreen> {
           ),
       ],
       headerChild: GreenSegmented(
-        items: const ['Dashboard', 'Tickets', 'Settings'],
-        selected: _top,
-        onChanged: (i) => setState(() => _top = i),
+        items: [for (final i in tabs) labels[i]],
+        selected: tabs.indexOf(_top),
+        onChanged: (i) => setState(() => _top = tabs[i]),
       ),
       sheet: switch (_top) {
         1 => _TicketsTab(key: _ticketsKey),
@@ -3656,7 +3678,11 @@ class _TicketsTabState extends State<_TicketsTab> {
           } else if (_groupBy == 'Department') {
             await AppScope.of(context).ticketing.updateTicket(ticket.dbId, {'department_field': colTitle});
           } else { // Assignee
-            await AppScope.of(context).ticketing.updateTicket(ticket.dbId, {'assignedTo': colTitle == 'Unassigned' ? 'Unassigned' : colTitle});
+            await AppScope.of(context).ticketing.switchTicketAgent(
+              ticket.dbId,
+              assignedTo: colTitle == 'Unassigned' ? 'Unassigned' : colTitle,
+              reason: 'Agent switched via ticket board',
+            );
           }
           _snack('Ticket updated successfully');
           _loadAll();
@@ -4030,13 +4056,15 @@ class _TicketsTabState extends State<_TicketsTab> {
                           });
                         }),
                         const SizedBox(height: 10),
-                        label('Agent'),
-                        dropdown(
-                          selDept == null ? 'Select department first' : (agentList.isEmpty ? 'No agents' : 'Select agent'),
-                          agentList.map((a) => (a['username'] ?? a['name'] ?? '').toString()).toList(),
-                          selAgent,
-                          agentList.isEmpty ? (v) {} : (v) => setSt(() => selAgent = v),
-                        ),
+                        if (selDept != null) ...[
+                          label('Agent'),
+                          dropdown(
+                            agentList.isEmpty ? 'No agents' : 'Select agent',
+                            agentList.map((a) => (a['username'] ?? a['name'] ?? '').toString()).toList(),
+                            selAgent,
+                            agentList.isEmpty ? (v) {} : (v) => setSt(() => selAgent = v),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -4368,14 +4396,15 @@ class _TicketsTabState extends State<_TicketsTab> {
                     },
                     error: errDept,
                   ), req: true),
-                  // Assign To
-                  section('Assign To', dropdown(
-                    agentList.isEmpty ? 'No agents available' : 'Select assignee',
-                    agentList.map((a) => (a['username'] ?? a['name'] ?? a['displayName'] ?? '').toString()).where((s) => s.isNotEmpty).toList(),
-                    selAgent,
-                    agentList.isEmpty ? (v) {} : (v) => setSt(() { selAgent = v; errAgent = null; }),
-                    error: errAgent,
-                  ), req: true),
+                  // Assign To — only shown once a Department is chosen, matching web
+                  if (selDept != null)
+                    section('Assign To', dropdown(
+                      agentList.isEmpty ? 'No agents available' : 'Select assignee',
+                      agentList.map((a) => (a['username'] ?? a['name'] ?? a['displayName'] ?? '').toString()).where((s) => s.isNotEmpty).toList(),
+                      selAgent,
+                      agentList.isEmpty ? (v) {} : (v) => setSt(() { selAgent = v; errAgent = null; }),
+                      error: errAgent,
+                    ), req: true),
                   // Priority
                   section('Priority', dropdown(
                     'Select priority',
@@ -4775,9 +4804,13 @@ class _TicketsTabState extends State<_TicketsTab> {
 
                           final customValues = {for (final f in customFields) (f['id'] ?? f['key']).toString(): cfControllers[(f['id'] ?? f['key']).toString()]!.text.trim()};
                           final cleanMobile = formatCleanMobileNumber('${countryCode.replaceAll("+", "")}${mobileCtrl.text.trim()}');
+                          // As on the web: the backend sends the agent's Business Alert to agentNumber.
+                          final agentObj = _agents.where((a) => (a['username'] ?? a['name'] ?? a['displayName'] ?? '').toString() == selAgent).firstOrNull;
                           await AppScope.of(context).ticketing.createTicket({
                             'department_field': selDept,
                             'assignedTo': selAgent,
+                            if (agentObj?['mobilenumber'] != null) 'agentNumber': agentObj!['mobilenumber'].toString(),
+                            if (agentObj?['email'] != null) 'agentEmail': agentObj!['email'].toString(),
                             'priority': selPriority,
                             'customerName': customerCtrl.text.trim(),
                             'mobileNumber': cleanMobile,

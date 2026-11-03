@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../api/app_scope.dart';
-import '../api/payment_launcher.dart';
+import '../screens/payment_webview_screen.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'dashboard_sheets.dart' show appToast;
@@ -680,10 +680,12 @@ class _PlansSheetState extends State<_PlansSheet> {
             totalWithGst: total,
             isSamePlan: name.toLowerCase() == widget.currentPlan.toLowerCase(),
           );
-      final opened = await openGatewayHtml(html);
       if (!mounted) return;
-      Navigator.of(context).pop();
-      widget.toast(opened ? 'Opening secure payment for ${inr(total)}…' : 'Could not open the payment page. Please try again.');
+      final navigator = Navigator.of(context);
+      final pageContext = navigator.context;
+      navigator.pop();
+      final opened = await openGatewayInApp(pageContext, html, title: 'Renew Plan');
+      widget.toast(opened ? 'Payment window closed' : 'Could not open the payment page. Please try again.');
     } catch (_) {
       if (mounted) {
         setState(() => _busy = false);

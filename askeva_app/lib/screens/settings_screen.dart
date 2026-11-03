@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/app_scope.dart';
 import '../shell/app_nav.dart';
+import '../shell/nav_access.dart';
 import '../screens/about_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/notification_settings_screen.dart';
@@ -36,12 +36,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadCounts() async {
+    final scope = AppScope.of(context);
     try {
-      final agents = await AppScope.of(context).agents.fetchAgents();
-      final attrs = await AppScope.of(context).agents.fetchUserAttributes();
-      final email = AppScope.of(context).session.email ?? 'global';
-      final prefs = await SharedPreferences.getInstance();
-      final twofa = prefs.getBool('twofa_enabled_$email') ?? false;
+      final agents = await scope.agents.fetchAgents();
+      final attrs = await scope.agents.fetchUserAttributes();
+      final authenticators = await scope.auth.fetchAuthenticators().catchError((_) => <Map<String, dynamic>>[]);
+      final twofa = authenticators.any((a) => a['enabled'] == true);
       if (mounted) {
         setState(() {
           _agentCount = agents.length;
@@ -55,17 +55,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
+    // Web Settings sub-menus the role allows; Login Activity, Notifications
+    // and About are the user's own and always show.
+    final access = NavAccess.of(AppScope.sessionOf(context));
+    bool can(String webSub) => access.showsSub(AppRoute.settings, webSub);
+    final showAgents = can('Agents');
+    final showQr = can('QR Code');
+    final showAttrs = can('User Attributes');
+    final showSecurity = can('Securities');
     return GreenHeaderScaffold(
       title: 'Settings',
       onMenu: nav.openDrawer,
       sheet: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 30),
         children: [
+          if (showAgents || showQr || showAttrs) ...[
           const SectionRow(title: 'Workspace'),
           AppCard(
             padding: EdgeInsets.zero,
             child: Column(
               children: [
+                if (showAgents)
                 _settingsRow(
                   icon: Icons.people_outline_rounded,
                   title: 'Agents',
@@ -74,27 +84,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   trailingBadge: _countBadge('$_agentCount agents'),
                   onTap: () => _push(const AgentsRolesScreen()),
                 ),
+                if (showQr)
                 _settingsRow(
                   icon: Icons.qr_code_2_rounded,
                   title: 'QR Code',
                   subtitle: 'Generate chat QR codes',
+                  first: !showAgents,
                   onTap: () => _push(QrCodeScreen(nav: nav)),
                 ),
+                if (showAttrs)
                 _settingsRow(
                   icon: Icons.playlist_add_check_rounded,
                   title: 'User Attributes',
                   subtitle: 'Manage template variables',
+                  first: !showAgents && !showQr,
                   trailingBadge: _countBadge('$_attrCount'),
                   onTap: () => _push(const UserAttributesScreen()),
                 ),
               ],
             ),
           ),
+          ],
           const SectionRow(title: 'Security & Preferences'),
           AppCard(
             padding: EdgeInsets.zero,
             child: Column(
               children: [
+                if (showSecurity)
                 _settingsRow(
                   icon: Icons.shield_outlined,
                   title: 'Securities',
@@ -107,6 +123,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: Icons.access_time_rounded,
                   title: 'Login Activity',
                   subtitle: 'Last login 12 Jan, 2:31 pm',
+                  first: !showSecurity,
                   onTap: () => _push(const LoginActivityScreen()),
                 ),
                 _settingsRow(

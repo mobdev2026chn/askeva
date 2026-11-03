@@ -1,6 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -8,13 +9,54 @@ import 'package:http_parser/http_parser.dart';
 
 import '../main.dart';
 import '../screens/login_screen.dart';
+import '../widgets/dashboard_sheets.dart' show appToast;
+import '../widgets/password_dialogs.dart';
 import 'api_config.dart';
 import 'session.dart';
+
+/// Generates the `X-UUID` / `X-Timestamp` / `X-API-Key` headers the backend
+/// requires on `POST /v1/users/login` (and only that endpoint — other public
+/// endpoints like OTP/reset-password don't need it). Reverse-engineered from
+/// the web app's bundle: a per-request UUID v4 + millisecond timestamp,
+/// HMAC-SHA256-signed (hex) with a fixed shared secret, matching exactly
+/// what my.askeva.io's own client sends.
+class LoginAuthHeaders {
+  LoginAuthHeaders._();
+
+  static const String _sharedSecret = 'bb019d319d8b7bf8c3e31bd12f4b598c289516cd1486355ab67076cabcffe4c7';
+
+  static String _randomUuidV4() {
+    final rand = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rand.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0F) | 0x40; // version 4
+    bytes[8] = (bytes[8] & 0x3F) | 0x80; // variant 10
+    String hex(int start, int end) => bytes.sublist(start, end).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
+  }
+
+  static Future<Map<String, String>> generate() async {
+    final uuid = _randomUuidV4();
+    final timestamp = DateTime.now().millisecondsSinceEpoch.toString();
+    final message = '$uuid|$timestamp';
+    // The web client HMAC-signs using the secret's raw UTF-8 text bytes
+    // (not the hex-decoded bytes) as the key — must match exactly.
+    final hmac = Hmac(sha256, utf8.encode(_sharedSecret));
+    final signature = hmac.convert(utf8.encode(message)).toString();
+    return {
+      'X-UUID': uuid,
+      'X-Timestamp': timestamp,
+      'X-API-Key': signature,
+    };
+  }
+}
 
 class ApiException implements Exception {
   final String message;
   final int? statusCode;
-  ApiException(this.message, {this.statusCode});
+
+  /// Machine-readable `code` from the error body (e.g. `PASSWORD_EXPIRED`).
+  final String? code;
+  ApiException(this.message, {this.statusCode, this.code});
   @override
   String toString() => message;
 }
@@ -26,6 +68,7 @@ class ApiClient {
   ApiClient(this.session);
 
   static bool _isRedirectingToLogin = false;
+  static bool _isShowingPasswordExpired = false;
 
   /// Clears stored authentication session and immediately redirects to LoginScreen.
   void handleSessionExpired() {
@@ -43,6 +86,8 @@ class ApiClient {
           MaterialPageRoute(builder: (_) => const LoginScreen()),
           (route) => false,
         );
+        final ctx = navigatorKey.currentContext;
+        if (ctx != null) appToast(ctx, 'Your session has expired. Please log in again.', isError: true);
       }
       Future.delayed(const Duration(seconds: 3), () {
         _isRedirectingToLogin = false;
@@ -50,7 +95,51 @@ class ApiClient {
     });
   }
 
-  Map<String, String> _headers({bool auth = true, bool json = true}) {
+  /// The web app's response handling: a 401 `TOKEN_INVALID` / `NO_TOKEN` on
+  /// a signed-in request ends the session, a 403 `PASSWORD_EXPIRED` asks for
+  /// a new password. Anything else (a wrong password on login, a permission
+  /// refusal) is only an error for the caller. Returns true when the session
+  /// was ended.
+  bool _handleAuthFailure(int status, String? code, {required bool auth}) {
+    final hasSession = auth && session.token != null && session.token!.isNotEmpty;
+    if (!hasSession) return false;
+    if (status == 401 && (code == 'TOKEN_INVALID' || code == 'NO_TOKEN')) {
+      handleSessionExpired();
+      return true;
+    }
+    if (status == 403 && code == 'PASSWORD_EXPIRED') _handlePasswordExpired();
+    return false;
+  }
+
+  static String? _errorCode(String body) {
+    try {
+      final b = jsonDecode(body);
+      return b is Map ? b['code']?.toString() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Masks credentials in a request body before it is debug-printed.
+  static String? _redact(String? body) => body?.replaceAllMapped(
+        RegExp(r'"(password|oldPassword|newPassword|confirmPassword|otp|twoFactorToken|backupCode)":"[^"]*"'),
+        (m) => '"${m[1]}":"***"',
+      );
+
+  /// 403 `PASSWORD_EXPIRED` — like the web app, block the app behind a
+  /// password-update dialog instead of signing the user out. Skipped while
+  /// the forgot-password "Set a New Password" dialog is pending, as on web.
+  void _handlePasswordExpired() {
+    if (_isShowingPasswordExpired || session.isForgetPassword) return;
+    _isShowingPasswordExpired = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final ctx = navigatorKey.currentContext;
+      if (ctx != null) await showPasswordExpiredDialog(ctx);
+      _isShowingPasswordExpired = false;
+    });
+  }
+
+  Map<String, String> _headers({bool auth = true, bool json = true, Map<String, String>? extraHeaders}) {
     final t = session.token;
     return {
       if (json) 'Content-Type': 'application/json',
@@ -63,6 +152,7 @@ class ApiClient {
       },
       if (session.roomId != null && session.roomId!.isNotEmpty) 'x-room-id': session.roomId!,
       if (session.userId != null && session.userId!.isNotEmpty) 'x-user-id': session.userId!,
+      if (extraHeaders != null) ...extraHeaders,
     };
   }
 
@@ -79,8 +169,8 @@ class ApiClient {
   Future<dynamic> get(String path, {Map<String, dynamic>? query, bool auth = true}) =>
       _send('GET', path, query: query, auth: auth);
 
-  Future<dynamic> post(String path, {Object? body, bool auth = true}) =>
-      _send('POST', path, body: body, auth: auth);
+  Future<dynamic> post(String path, {Object? body, bool auth = true, Map<String, String>? extraHeaders}) =>
+      _send('POST', path, body: body, auth: auth, extraHeaders: extraHeaders);
 
   Future<dynamic> patch(String path, {Object? body, bool auth = true}) =>
       _send('PATCH', path, body: body, auth: auth);
@@ -98,9 +188,7 @@ class ApiClient {
     final resp = await http.post(uri, headers: _headers(auth: auth), body: body == null ? null : jsonEncode(body));
     if (kDebugMode) debugPrint('API POST(text) $uri -> ${resp.statusCode}');
     if (resp.statusCode >= 200 && resp.statusCode < 300) return resp.body;
-    if (resp.statusCode == 401 || resp.statusCode == 403) {
-      handleSessionExpired();
-    }
+    _handleAuthFailure(resp.statusCode, _errorCode(resp.body), auth: auth);
     throw ApiException('Request failed (${resp.statusCode})', statusCode: resp.statusCode);
   }
 
@@ -128,9 +216,7 @@ class ApiClient {
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return resp.body.isEmpty ? null : jsonDecode(resp.body);
     }
-    if (resp.statusCode == 401 || resp.statusCode == 403) {
-      handleSessionExpired();
-    }
+    _handleAuthFailure(resp.statusCode, _errorCode(resp.body), auth: auth);
     throw ApiException('Upload failed (${resp.statusCode}): ${resp.body}', statusCode: resp.statusCode);
   }
 
@@ -140,6 +226,7 @@ class ApiClient {
     Object? body,
     Map<String, dynamic>? query,
     bool auth = true,
+    Map<String, String>? extraHeaders,
   }) async {
     if (auth && session.token != null && session.token!.isNotEmpty && session.isSessionExpired) {
       handleSessionExpired();
@@ -147,7 +234,7 @@ class ApiClient {
     }
     final uri = _uri(path, query);
     try {
-      final headers = _headers(auth: auth);
+      final headers = _headers(auth: auth, extraHeaders: extraHeaders);
       final encoded = body == null ? null : jsonEncode(body);
       late http.Response resp;
       switch (method) {
@@ -164,28 +251,16 @@ class ApiClient {
       }
 
       if (kDebugMode) {
-        debugPrint('API $method $uri -> ${resp.statusCode}\nRequest: $encoded\nResponse: ${resp.body}');
+        debugPrint('API $method $uri -> ${resp.statusCode}\nRequest: ${_redact(encoded)}\nResponse: ${resp.body}');
       }
-
-      try {
-        final file = File('api_logs.txt');
-        file.writeAsStringSync(
-          '${DateTime.now()}: $method $uri -> ${resp.statusCode}\nRequest: $encoded\nResponse: ${resp.body}\n\n',
-          mode: FileMode.append,
-        );
-      } catch (_) {}
 
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         if (resp.body.isEmpty) return null;
         return jsonDecode(resp.body);
       }
 
-      if (resp.statusCode == 401 || resp.statusCode == 403) {
-        handleSessionExpired();
-        throw ApiException('Session expired. Please sign in again.', statusCode: 401);
-      }
-
       String msg = 'Request failed (${resp.statusCode})';
+      String? code;
       try {
         final b = jsonDecode(resp.body);
         if (b is Map) {
@@ -197,21 +272,15 @@ class ApiClient {
           } else if ((b['message'] ?? b['msg']) != null) {
             msg = (b['message'] ?? b['msg']).toString();
           }
+          code = b['code']?.toString();
         }
       } catch (_) {}
 
-      final msgLower = msg.toLowerCase();
-      if (msgLower.contains('session expired') ||
-          msgLower.contains('jwt expired') ||
-          msgLower.contains('token expired') ||
-          msgLower.contains('unauthorized') ||
-          msgLower.contains('please sign in again') ||
-          msgLower.contains('invalid token')) {
-        handleSessionExpired();
-        throw ApiException('Session expired. Please sign in again.', statusCode: 401);
+      if (_handleAuthFailure(resp.statusCode, code, auth: auth)) {
+        throw ApiException('Session expired. Please sign in again.', statusCode: 401, code: code);
       }
 
-      throw ApiException(msg, statusCode: resp.statusCode);
+      throw ApiException(msg, statusCode: resp.statusCode, code: code);
     } on ApiException {
       rethrow;
     } catch (e) {

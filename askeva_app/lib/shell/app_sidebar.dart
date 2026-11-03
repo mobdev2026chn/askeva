@@ -8,6 +8,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/eva_brand.dart';
 import 'app_nav.dart';
+import 'nav_access.dart';
 
 final ValueNotifier<int> kUnreadChatsCount = ValueNotifier<int>(0);
 final ValueNotifier<int> kTotalLeadsCount = ValueNotifier<int>(0);
@@ -40,7 +41,7 @@ class AppSidebar extends StatelessWidget {
   const AppSidebar({super.key, required this.current, required this.onSelect, required this.onLogout});
 
   // Nav order mirrors the design's `.side-nav` (matching web app).
-  static const _order = [
+  static const order = [
     AppRoute.dashboard,
     AppRoute.compose,
     AppRoute.chats,
@@ -59,9 +60,18 @@ class AppSidebar extends StatelessWidget {
   int get _chatsBadge => kUnreadChatsCount.value;
   int get _leadsBadge => kTotalLeadsCount.value;
 
-  bool _hasAccess(Session session, AppRoute route) {
-    // 0. Plan subscription restrictions: Standard Plan does not include WhatsApp Flows or Catalog
-    if ((route == AppRoute.whatsappFlows || route == AppRoute.catalog) && session.isStandardPlan) {
+  /// Whether [route] shows in the drawer (and may be opened) for this user.
+  static bool hasAccess(Session session, AppRoute route) {
+    // 0. Plan subscription restrictions — matches app.askeva.net's sidebar
+    // disable logic exactly: Standard blocks WhatsApp Flows, Payments and
+    // Catalog; Enterprises blocks only Payments and Catalog.
+    if (route == AppRoute.whatsappFlows && session.isWhatsappFlowsBlocked) {
+      return false;
+    }
+    if (route == AppRoute.catalog && session.isCatalogBlocked) {
+      return false;
+    }
+    if (route == AppRoute.payments && session.isPaymentsBlocked) {
       return false;
     }
 
@@ -72,6 +82,12 @@ class AppSidebar extends StatelessWidget {
       return true;
     }
 
+    // The web builds its sidebar from GET /users/userrole; once that has
+    // loaded it is the only source of truth. The heuristics below are just a
+    // fallback for when it couldn't be fetched.
+    final access = NavAccess.of(session);
+    if (access.loaded) return access.showsRoute(route);
+
     final rawP = session.profile ?? {};
     final Map<String, dynamic> p = (rawP['user'] is Map)
         ? (rawP['user'] as Map).cast<String, dynamic>()
@@ -81,7 +97,6 @@ class AppSidebar extends StatelessWidget {
                 ? (rawP['data'] as Map).cast<String, dynamic>()
                 : rawP.cast<String, dynamic>()));
 
-    final email = (session.email ?? p['email'] ?? rawP['email'] ?? '').toString().trim().toLowerCase();
     final role = (session.role ?? p['role'] ?? p['role_name'] ?? p['userType'] ?? p['user_type'] ?? rawP['role'] ?? '').toString().trim().toLowerCase();
 
     // Admins / Main Users / Owners / SuperAdmins / Superagents always have full unrestricted access to all drawer menu options
@@ -182,6 +197,11 @@ class AppSidebar extends StatelessWidget {
       for (final k in keys) {
         if (perms.containsKey(k)) {
           final val = perms[k];
+          // Role permissions are { flag: bool } per module; all-false is no access.
+          if (val is Map) {
+            if (val.values.any((v) => v == true)) return true;
+            continue;
+          }
           if (val != null && val != false && val.toString() != '[]' && val.toString() != '{}' && val.toString() != 'false' && val.toString() != 'null') {
             return true;
           }
@@ -224,7 +244,7 @@ class AppSidebar extends StatelessWidget {
     // 3. Fallback for agent accounts whose profile carries no permission data:
     // mirror the web's default agent sidebar (Chat, Leads, Appointments,
     // Ticketing only — no Dashboard, Compose or Contacts).
-    if (role == 'agent' || role == 'subagent' || role == 'staff' || role == 'agentrole' || email.contains('madhan001')) {
+    if (role == 'agent' || role == 'subagent' || role == 'staff' || role == 'agentrole') {
       switch (route) {
         case AppRoute.chats:
         case AppRoute.leads:
@@ -256,7 +276,8 @@ class AppSidebar extends StatelessWidget {
         ? userName.toString().trim().split(' ').where((s) => s.isNotEmpty).take(2).map((w) => w[0].toUpperCase()).join()
         : 'U';
 
-    final visibleRoutes = _order.where((route) => _hasAccess(session, route)).toList();
+    final visibleRoutes = order.where((route) => hasAccess(session, route)).toList();
+    final access = NavAccess.of(session);
 
     return Drawer(
       backgroundColor: AppColors.surface,
@@ -320,6 +341,10 @@ class AppSidebar extends StatelessWidget {
                       AppRoute.chats => kUnreadChatsCount,
                       _ => null,
                     },
+                    onLocked: access.isCrmLocked(route)
+                        ? () => AppNav.maybeOf(context)?.toast(
+                            '${route.label} is not enabled for your workspace. Request access from your admin.')
+                        : null,
                   ),
               ],
             ),
@@ -339,16 +364,19 @@ class AppSidebar extends StatelessWidget {
     );
   }
 
-  Widget _item(AppRoute route, {ValueNotifier<int>? badgeNotifier}) {
+  /// [onLocked] set → shown greyed out like the web, and tapping explains why.
+  Widget _item(AppRoute route, {ValueNotifier<int>? badgeNotifier, VoidCallback? onLocked}) {
     final active = current == route;
-    return Padding(
+    return Opacity(
+      opacity: onLocked != null ? 0.7 : 1,
+      child: Padding(
       padding: const EdgeInsets.symmetric(vertical: 1.5),
       child: Material(
         color: active ? AppColors.accentSoft : Colors.transparent,
         borderRadius: BorderRadius.circular(13),
         child: InkWell(
           borderRadius: BorderRadius.circular(13),
-          onTap: () => onSelect(route),
+          onTap: onLocked ?? () => onSelect(route),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             child: Row(
@@ -409,6 +437,7 @@ class AppSidebar extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }

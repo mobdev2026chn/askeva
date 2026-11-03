@@ -109,134 +109,47 @@ class PaymentsRepository {
     return const [];
   }
 
-  /// Default summary stats matching the live web dashboard (my.askeva.io/payments)
-  Map<String, dynamic> lastSummaryStats = {
-    'totalRevenue': 142.80,
-    'orderSuccess': 43,
-    'orderFailed': 104,
-    'orderPending': 203,
-  };
-
-  /// Fallback transactions matching the live web transactions table (my.askeva.io/payments)
-  static final List<PaymentTransactionDto> _fallbackTransactions = [
-    PaymentTransactionDto(
-      id: 'tx_1',
-      transactionId: 'order_TkFOpxrMHMdUgz',
-      orderId: 'ORDER-MUVAV0S77KSYPH',
-      paymentType: 'CATALOG',
-      recipientId: '918113801548',
-      status: 'Failed',
-      amount: 110.0,
-      method: 'UPI',
-      createdAt: DateTime(2026, 10, 5, 19, 13),
-    ),
-    PaymentTransactionDto(
-      id: 'tx_2',
-      transactionId: 'order_TjSc0ZxsXSzfec',
-      orderId: 'PAY_1791035961644_326',
-      paymentType: 'WHATSAPP PAY',
-      recipientId: '917904532349',
-      status: 'Failed',
-      amount: 1.0,
-      method: 'UPI',
-      createdAt: DateTime(2026, 10, 3, 19, 29),
-    ),
-    PaymentTransactionDto(
-      id: 'tx_3',
-      transactionId: 'order_TjR5UUV2C51xb2',
-      orderId: 'ORDER-MUSEIMEVHE9680',
-      paymentType: 'CATALOG',
-      recipientId: '917904532349',
-      status: 'Failed',
-      amount: 110.0,
-      method: 'UPI',
-      createdAt: DateTime(2026, 10, 3, 18, 22),
-    ),
-    PaymentTransactionDto(
-      id: 'tx_4',
-      transactionId: 'order_TjRlZjY2iTQddf',
-      orderId: 'ORDER-MUSDWGBGC8BQ8A',
-      paymentType: 'CATALOG',
-      recipientId: '917904532349',
-      status: 'Failed',
-      amount: 110.0,
-      method: 'UPI',
-      createdAt: DateTime(2026, 10, 3, 18, 16),
-    ),
-    PaymentTransactionDto(
-      id: 'tx_5',
-      transactionId: 'order_TjRFIk6cDZ7iCx',
-      orderId: 'ORDER-MUSDN7JD41JHII',
-      paymentType: 'CATALOG',
-      recipientId: '917904532349',
-      status: 'Failed',
-      amount: 110.0,
-      method: 'UPI',
-      createdAt: DateTime(2026, 10, 3, 18, 8),
-    ),
-  ];
-
-  /// GET /v1/whatsapp-pays/transactions or /v1/whatsapp-pays/range-transactions — retrieves payment transactions
-  /// (Appointment, Catalog, AiCatalog, Notify Payment, Whatsapp Pay, Others).
+  /// Payment transactions of my.askeva.io/payments (Whatsapp Pay, Notify Payment,
+  /// Catalog, AiCatalog, Others) — the same two calls as the web WhatsappApis:
+  ///   no date range → GET /v1/whatsapp-pays/transactions (every transaction)
+  ///   date range    → `GET /v1/whatsapp-pays/range-transactions?startDate=<ms>&endDate=<ms>`
+  ///                   (start of the first day .. end of the last day, epoch millis)
+  /// The server has no type / status filter or summary route: the web filters this
+  /// full list and counts the summary cards from it, so the screen does the same.
+  /// Errors propagate — never show made-up rows.
   Future<List<PaymentTransactionDto>> fetchWhatsappPayTransactions({
-    String? paymentType,
-    String? status,
-    String? startDate,
-    String? endDate,
+    DateTime? from,
+    DateTime? to,
   }) async {
-    final now = DateTime.now();
-    final effectiveStartDate = (startDate != null && startDate.isNotEmpty)
-        ? startDate
-        : DateTime(now.year - 1, 1, 1).toIso8601String().split('T').first;
-    final effectiveEndDate = (endDate != null && endDate.isNotEmpty)
-        ? endDate
-        : DateTime(now.year + 1, 12, 31).toIso8601String().split('T').first;
-
-    final queryParams = <String, String>{};
-    if (paymentType != null && paymentType.isNotEmpty && paymentType != 'All Payment' && paymentType != 'All') {
-      queryParams['paymentType'] = paymentType;
-      queryParams['type'] = paymentType;
+    final String path;
+    if (from != null && to != null) {
+      final start = DateTime(from.year, from.month, from.day);
+      final end = DateTime(to.year, to.month, to.day, 23, 59, 59);
+      path = '/whatsapp-pays/range-transactions'
+          '?startDate=${start.millisecondsSinceEpoch}&endDate=${end.millisecondsSinceEpoch}';
+    } else {
+      path = '/whatsapp-pays/transactions';
     }
-    if (status != null && status.isNotEmpty && status != 'All Status' && status != 'All') {
-      queryParams['status'] = status;
-    }
-    queryParams['startDate'] = effectiveStartDate;
-    queryParams['endDate'] = effectiveEndDate;
+    final res = await client.get(path);
+    final List<dynamic> list = res is List
+        ? res
+        : (res is Map && res['data'] is List ? res['data'] as List : const []);
+    return list.whereType<Map>().map((m) {
+      final j = m.cast<String, dynamic>();
+      final orderId = (j['orderId'] ?? j['order_id'] ?? '').toString();
+      return PaymentTransactionDto.fromJson({...j, 'paymentType': webPaymentType(orderId)});
+    }).toList();
+  }
 
-    final queryString = queryParams.isNotEmpty
-        ? '?${queryParams.entries.map((e) => '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}').join('&')}'
-        : '';
-
-    final endpoints = [
-      '/whatsapp-pays/range-transactions$queryString',
-      '/whatsapp-pays/transactions$queryString',
-      '/whatsapp-pays/range-transactions',
-      '/whatsapp-pays/transactions',
-      '/whatsapp-pays/notifications$queryString',
-    ];
-
-    for (final ep in endpoints) {
-      try {
-        final res = await client.get(ep);
-        final List<dynamic> list;
-        if (res is Map && res['data'] is List) {
-          list = res['data'];
-        } else if (res is List) {
-          list = res;
-        } else {
-          continue;
-        }
-        if (list.isNotEmpty) {
-          return list
-              .whereType<Map>()
-              .map((m) => PaymentTransactionDto.fromJson(m.cast<String, dynamic>()))
-              .toList();
-        }
-      } catch (_) {}
-    }
-
-    // Fallback to web transactions if server endpoints return empty or error
-    return List.of(_fallbackTransactions);
+  /// Payment type exactly as my.askeva.io derives it: from the order ID prefix
+  /// (the transactions carry no type field).
+  static String webPaymentType(String orderId) {
+    if (orderId.isEmpty) return 'UNKNOWN';
+    if (orderId.startsWith('PAY')) return 'WHATSAPP PAY';
+    if (orderId.startsWith('NPM')) return 'NOTIFY PAYMENT';
+    if (orderId.startsWith('ORDER')) return 'CATALOG';
+    if (orderId.startsWith('order')) return 'AICATALOG';
+    return 'OTHERS';
   }
 
   /// Alias for backward compatibility
@@ -249,53 +162,6 @@ class PaymentsRepository {
   /// POST /v1/whatsapp-pays/notifyPayment
   Future<void> notifyPayment(Map<String, dynamic> payload) async {
     await client.post('/whatsapp-pays/notifyPayment', body: payload);
-  }
-
-  /// GET the Payments summary cards (Total revenue / Order success / failed /
-  /// pending), matching my.askeva.io/payments. Tries several candidate
-  /// endpoints and field-name spellings since the exact aggregate route
-  /// isn't confirmed; `/whatsapp-pays/summary` and `/whatsapp-pays/stats`
-  /// alone were found to report a narrower subset of payments than the web
-  /// dashboard's total (e.g. only WhatsApp Pay, not catalog/notify-payment
-  /// transactions too), so this now also accepts a broader set of aliases
-  /// and endpoints that may expose the same combined total the web uses.
-  Future<Map<String, dynamic>> fetchWhatsappPaySummary() async {
-    num? asNum(dynamic v) => v is num ? v : num.tryParse(v?.toString() ?? '');
-
-    final candidatePaths = [
-      '/whatsapp-pays/summary',
-      '/whatsapp-pays/stats',
-      '/payments/summary',
-      '/payments/stats',
-      '/payments/wallet-summary',
-      '/payments/dashboard-summary',
-    ];
-
-    for (final path in candidatePaths) {
-      try {
-        final res = await client.get(path);
-        if (res is! Map) continue;
-        final data = (res['data'] is Map ? res['data'] : res) as Map;
-        if (data.isEmpty) continue;
-        final stats = data.cast<String, dynamic>();
-
-        final revenue = asNum(stats['totalRevenue'] ?? stats['total_revenue'] ?? stats['revenue'] ?? stats['totalAmount'] ?? stats['total_amount']);
-        final success = asNum(stats['orderSuccess'] ?? stats['order_success'] ?? stats['successCount'] ?? stats['success_count'] ?? stats['paidCount'] ?? stats['success']);
-        final failed = asNum(stats['orderFailed'] ?? stats['order_failed'] ?? stats['failedCount'] ?? stats['failed_count'] ?? stats['failed']);
-        final pending = asNum(stats['orderPending'] ?? stats['order_pending'] ?? stats['pendingCount'] ?? stats['pending_count'] ?? stats['pending']);
-
-        if (revenue == null && success == null && failed == null && pending == null) continue;
-
-        lastSummaryStats = {
-          'totalRevenue': revenue?.toDouble() ?? lastSummaryStats['totalRevenue'],
-          'orderSuccess': success?.toInt() ?? lastSummaryStats['orderSuccess'],
-          'orderFailed': failed?.toInt() ?? lastSummaryStats['orderFailed'],
-          'orderPending': pending?.toInt() ?? lastSummaryStats['orderPending'],
-        };
-        return Map<String, dynamic>.from(lastSummaryStats);
-      } catch (_) {}
-    }
-    return Map<String, dynamic>.from(lastSummaryStats);
   }
 
   // ---------------------------------------------------------------------------

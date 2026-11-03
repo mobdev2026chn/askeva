@@ -4,6 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../data/models.dart';
+import '../utils/text_sanitize.dart';
+
+/// A JSON number that may arrive as a number or as text ("11000", "0") —
+/// the web reads these with parseFloat, so both shapes occur.
+double? _jsonNum(dynamic v) => v is num ? v.toDouble() : double.tryParse('${v ?? ''}'.trim());
 
 /// Formats a mobile number string as continuous digits without '+' or spaces.
 /// Structure example: "919944446953"
@@ -586,8 +591,8 @@ class ChatRoomDto {
 
     return ChatRoomDto(
       userNumber: cleanNumber.isNotEmpty ? cleanNumber : rawNumber,
-      userName: displayName,
-      lastMsg: rawMsg,
+      userName: safeText(displayName),
+      lastMsg: safeText(rawMsg),
       unread: parsedUnread,
       updatedAt: parsedTime,
       intervene: j['intervene'] == true || j['isIntervened'] == true,
@@ -788,7 +793,7 @@ class MessageDto {
 
     return MessageDto(
       id: msgId,
-      text: txt,
+      text: safeText(txt),
       type: type,
       outgoing: outgoing,
       timestamp: parsedTime,
@@ -889,6 +894,7 @@ class TicketDto {
     if (v == null) return '';
     if (v is String) return v;
     if (v is Map) return (v['name'] ?? v['username'] ?? v['customerName'] ?? '').toString();
+    if (v is List) return v.isEmpty ? '' : _name(v.first);
     return v.toString();
   }
 
@@ -1854,14 +1860,23 @@ class CatalogOrderItemDto {
 
   factory CatalogOrderItemDto.fromJson(Map<String, dynamic> j, [int index = 1]) {
     return CatalogOrderItemDto(
-      sNo: (j['sNo'] as num?)?.toInt() ?? index,
+      sNo: _jsonNum(j['sNo'])?.toInt() ?? index,
       imageUrl: (j['imageUrl'] ?? j['image'] ?? j['img'] ?? j['productImage'] ?? j['thumbnail'] ?? j['image_url'] ?? '').toString(),
-      quantity: (j['quantity'] as num?)?.toInt() ?? (j['qty'] as num?)?.toInt() ?? 1,
+      quantity: _jsonNum(j['quantity'])?.toInt() ?? _jsonNum(j['qty'])?.toInt() ?? 1,
       productName: (j['productName'] ?? j['name'] ?? j['title'] ?? j['product_name'] ?? '-').toString(),
       description: (j['description'] ?? j['desc'] ?? j['variant'] ?? '-').toString(),
       retailerId: (j['retailerId'] ?? j['retailer_id'] ?? j['sku'] ?? '-').toString(),
       brand: (j['brand'] ?? j['brandName'] ?? '-').toString(),
-      price: (j['price'] as num?)?.toDouble() ?? (j['amount'] as num?)?.toDouble() ?? 0.0,
+      // Confirmed against a live /commerce/orderDetails response: the
+      // per-line Price column the web app shows is `item_price` (already in
+      // rupees, e.g. 100), NOT the product's base `price`/`salePrice` — a
+      // real response had price:1, salePrice:null, item_price:100, and the
+      // web UI displayed "100.00".
+      price: _jsonNum(j['item_price']) ??
+          (j['salePrice'] is num ? (j['salePrice'] as num).toDouble() / 100 : null) ??
+          _jsonNum(j['price']) ??
+          _jsonNum(j['amount']) ??
+          0.0,
     );
   }
 
@@ -1895,6 +1910,15 @@ class CatalogOrderDto {
   final String flowName;
   final String flowResponseKey;
   final String flowResponseVal;
+  final String catalogId;
+  final double shippingPrice;
+  final List<Map<String, dynamic>> rawOrderItems;
+  final List<Map<String, dynamic>> flowResponses;
+
+  /// The API's own `totalPrice` (paise) — what the web's Total Revenue sums
+  /// (`orders.reduce((s, o) => s + (o.totalPrice || 0), 0) / 100`). Unlike
+  /// [totalPrice] it has no shipping added and no fallbacks.
+  final double revenuePaise;
 
   CatalogOrderDto({
     required this.sNo,
@@ -1902,6 +1926,7 @@ class CatalogOrderDto {
     required this.customerName,
     required this.userNumber,
     required this.totalPrice,
+    required this.revenuePaise,
     required this.orderId,
     this.discount = '-',
     this.amountPaid = '-',
@@ -1912,6 +1937,10 @@ class CatalogOrderDto {
     this.flowName = '',
     this.flowResponseKey = '',
     this.flowResponseVal = '',
+    this.catalogId = '',
+    this.shippingPrice = 0.0,
+    this.rawOrderItems = const [],
+    this.flowResponses = const [],
   });
 
   String get primaryImageUrl => items.isNotEmpty ? items.first.imageUrl : '';
@@ -2031,28 +2060,73 @@ class CatalogOrderDto {
     final orderStatusVal = (j['orderStatus'] ?? j['order_status'] ?? 'PENDING').toString();
 
     final List<CatalogOrderItemDto> itemsList = [];
-    final itemsRaw = j['items'] ?? j['products'] ?? j['orderedItems'] ?? j['cart'] ?? j['orderItems'];
-    if (itemsRaw is List && itemsRaw.isNotEmpty) {
-      for (int i = 0; i < itemsRaw.length; i++) {
-        if (itemsRaw[i] is Map) {
-          itemsList.add(CatalogOrderItemDto.fromJson(itemsRaw[i] as Map<String, dynamic>, i + 1));
+    // The web app's order-detail enrichment call (POST /orderDetails) always
+    // sends exactly `order.orderItems` as `productItems` — not the lenient
+    // items/products/cart fallback chain below (that chain is only for the
+    // sparse pre-enrichment display). Capturing the wrong array here would
+    // make the enrichment call silently return nothing.
+    final rawOrderItemsSource = j['orderItems'];
+    final rawOrderItemsList = rawOrderItemsSource is List
+        ? rawOrderItemsSource.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList()
+        : <Map<String, dynamic>>[];
+
+    // `productDetails` — when the list endpoint already embeds the full
+    // product info (name/description/brand/retailerId/price/image) per
+    // order, same source the web app's CSV export reads directly from
+    // `order.productDetails` — use it immediately instead of waiting on the
+    // separate /orderDetails round trip. Quantity is matched in from
+    // `orderItems` by retailer id, same as the web app does.
+    final productDetailsRaw = j['productDetails'];
+    if (productDetailsRaw is List && productDetailsRaw.isNotEmpty) {
+      int qtyFor(String retailerId) {
+        for (final raw in rawOrderItemsList) {
+          final rid = (raw['product_retailer_id'] ?? raw['retailerId'] ?? raw['retailer_id'] ?? '').toString();
+          if (rid.isNotEmpty && rid == retailerId) {
+            return _jsonNum(raw['quantity'])?.toInt() ?? 1;
+          }
+        }
+        return 1;
+      }
+
+      for (int i = 0; i < productDetailsRaw.length; i++) {
+        if (productDetailsRaw[i] is! Map) continue;
+        final pdMap = (productDetailsRaw[i] as Map).cast<String, dynamic>();
+        final retailerId = (pdMap['retailerId'] ?? pdMap['retailer_id'] ?? '').toString();
+        final merged = {...pdMap, 'quantity': pdMap['quantity'] ?? qtyFor(retailerId)};
+        itemsList.add(CatalogOrderItemDto.fromJson(merged, i + 1));
+      }
+    }
+
+    if (itemsList.isEmpty) {
+      final itemsRaw = j['items'] ?? j['products'] ?? j['orderedItems'] ?? j['cart'] ?? j['orderItems'];
+      if (itemsRaw is List && itemsRaw.isNotEmpty) {
+        for (int i = 0; i < itemsRaw.length; i++) {
+          if (itemsRaw[i] is Map) {
+            final itemMap = (itemsRaw[i] as Map).cast<String, dynamic>();
+            itemsList.add(CatalogOrderItemDto.fromJson(itemMap, i + 1));
+          }
         }
       }
     }
 
-    double rawPrice = (j['totalPrice'] as num?)?.toDouble() ??
-        (j['price'] as num?)?.toDouble() ??
-        (j['total_price'] as num?)?.toDouble() ??
-        (j['totalAmount'] as num?)?.toDouble() ??
-        (j['total_amount'] as num?)?.toDouble() ??
-        (j['orderAmount'] as num?)?.toDouble() ??
-        (j['grandTotal'] as num?)?.toDouble() ??
-        (j['total'] as num?)?.toDouble() ??
-        (j['amount'] as num?)?.toDouble() ??
+    final rawFlowResponses = j['flowResponses'];
+    final flowResponsesList = rawFlowResponses is List
+        ? rawFlowResponses.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList()
+        : <Map<String, dynamic>>[];
+
+    double rawPrice = _jsonNum(j['totalPrice']) ??
+        _jsonNum(j['price']) ??
+        _jsonNum(j['total_price']) ??
+        _jsonNum(j['totalAmount']) ??
+        _jsonNum(j['total_amount']) ??
+        _jsonNum(j['orderAmount']) ??
+        _jsonNum(j['grandTotal']) ??
+        _jsonNum(j['total']) ??
+        _jsonNum(j['amount']) ??
         double.tryParse((j['totalPrice'] ?? j['price'] ?? j['totalAmount'] ?? j['orderAmount'] ?? j['grandTotal'] ?? j['amount'] ?? '0').toString()) ??
         0.0;
 
-    final double shipping = (j['shippingPrice'] as num?)?.toDouble() ??
+    final double shipping = _jsonNum(j['shippingPrice']) ??
         double.tryParse((j['shippingPrice'] ?? '0').toString()) ??
         0.0;
 
@@ -2102,14 +2176,15 @@ class CatalogOrderDto {
 
     final int calculatedItemCount = itemsList.isNotEmpty
         ? itemsList.fold<int>(0, (sum, it) => sum + (it.quantity > 0 ? it.quantity : 1))
-        : ((j['itemCount'] as num?)?.toInt() ?? 1);
+        : (_jsonNum(j['itemCount'])?.toInt() ?? 1);
 
     return CatalogOrderDto(
-      sNo: (j['sNo'] as num?)?.toInt() ?? index,
+      sNo: _jsonNum(j['sNo'])?.toInt() ?? index,
       orderDate: formattedDate.isNotEmpty ? formattedDate : rawDate.toString(),
       customerName: name,
       userNumber: userNum,
       totalPrice: rawPrice > 0 ? rawPrice : 1.00,
+      revenuePaise: _jsonNum(j['totalPrice']) ?? 0.0,
       orderId: (j['orderId'] ?? j['code'] ?? j['_id'] ?? j['id'] ?? '').toString(),
       discount: parsedDiscount,
       amountPaid: parsedAmountPaid,
@@ -2120,6 +2195,10 @@ class CatalogOrderDto {
       flowName: (j['flowName'] ?? j['flow_name'] ?? j['flow'] ?? '').toString().trim(),
       flowResponseKey: (j['flowResponseKey'] ?? j['responseKey'] ?? j['key'] ?? '').toString().trim(),
       flowResponseVal: (j['flowResponseVal'] ?? j['responseVal'] ?? j['response'] ?? j['value'] ?? '').toString().trim(),
+      catalogId: (j['catalogId'] ?? '').toString(),
+      shippingPrice: shipping,
+      rawOrderItems: rawOrderItemsList,
+      flowResponses: flowResponsesList,
     );
   }
 }

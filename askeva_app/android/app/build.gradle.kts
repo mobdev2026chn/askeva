@@ -31,8 +31,9 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.askeva.askeva_app"
+        // Play Store ID — permanent once uploaded. Independent of `namespace`
+        // above, which only names the Kotlin/R classes.
+        applicationId = "io.askeva.app"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         // camera / CameraX requires minSdk 21; google_mlkit_text_recognition requires 21 too.

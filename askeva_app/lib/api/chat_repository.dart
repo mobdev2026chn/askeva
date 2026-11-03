@@ -121,74 +121,41 @@ class ChatRepository {
   }
 
   /// GET /v1/chat/labels -> the account's label list (name + color).
+  /// Confirmed endpoint (`GetChatLabels: query(() => "/labels")` on the
+  /// `ChatAPisV2` slice, baseUrl `/v1/chat`) — hit directly so a real
+  /// backend error surfaces instead of being masked by a fallback attempt
+  /// to a wrong path.
   Future<List<ChatLabelDto>> fetchChatLabels() async {
-    Object? lastErr;
-    for (final ep in ['/chat/labels', '/chat/label']) {
-      try {
-        final res = await client.get(ep);
-        return _parseLabels(res);
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-    throw lastErr!;
+    final res = await client.get('/chat/labels');
+    return _parseLabels(res);
   }
 
-  /// POST /v1/chat/labels { name, color } -> creates a label.
+  /// POST /v1/chat/labels { name, color } -> creates a label. Confirmed:
+  /// `CreateChatLabel: mutation(t => ({url:"/labels", method:"POST",
+  /// body:t}))`, called as `o({name: M.name.trim(), color: M.color})`.
   Future<void> createChatLabel({required String name, required String color}) async {
-    final body = {'name': name, 'label': name, 'color': color};
-    Object? lastErr;
-    for (final ep in ['/chat/labels', '/chat/label']) {
-      try {
-        await client.post(ep, body: body);
-        return;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-    throw lastErr!;
+    await client.post('/chat/labels', body: {'name': name, 'color': color});
   }
 
   /// DELETE /v1/chat/labels/{id} -> removes a label from the account.
   Future<void> deleteChatLabel(String id) async {
-    final enc = Uri.encodeComponent(id);
-    Object? lastErr;
-    for (final ep in ['/chat/labels/$enc', '/chat/label/$enc']) {
-      try {
-        await client.delete(ep);
-        return;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-    throw lastErr!;
+    await client.delete('/chat/labels/${Uri.encodeComponent(id)}');
   }
 
-  /// Assigns (replaces) the labels on one contact. The web caps this at
-  /// 5 labels per contact; callers enforce that before calling.
-  Future<void> assignChatLabels({required String userNumber, required List<ChatLabelDto> labels}) async {
-    final body = {
-      'userNumber': userNumber,
-      'number': userNumber,
-      'labels': labels.map((l) => l.name).toList(),
-      'labelIds': labels.map((l) => l.id).toList(),
-    };
-    Object? lastErr;
-    for (final attempt in [
-      () => client.post('/chat/labels/assign', body: body),
-      () => client.put('/chat/labels/assign', body: body),
-      () => client.post('/chat/label/assign', body: body),
-      () => client.post('/chat/assign-label', body: body),
-      () => client.patch('/chat/labels', body: body),
-    ]) {
-      try {
-        await attempt();
-        return;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-    throw lastErr!;
+  /// POST /v1/chat/labels/assign { contactNumber, labelId } — assigns one
+  /// account-wide label to one contact. Confirmed via the live web bundle's
+  /// `AssignChatLabel` RTK mutation (`useAssignChatLabelMutation`, on the
+  /// `ChatAPisV2` slice, baseUrl `/v1/chat`) and its call site:
+  /// `V({contactNumber: ..., labelId: W})`.
+  Future<void> assignChatLabel({required String contactNumber, required String labelId}) async {
+    await client.post('/chat/labels/assign', body: {'contactNumber': contactNumber, 'labelId': labelId});
+  }
+
+  /// POST /v1/chat/labels/unassign { contactNumber, labelId } — the
+  /// `UnassignChatLabel` counterpart (`useUnassignChatLabelMutation`,
+  /// `q({contactNumber: ..., labelId: _e})`).
+  Future<void> unassignChatLabel({required String contactNumber, required String labelId}) async {
+    await client.post('/chat/labels/unassign', body: {'contactNumber': contactNumber, 'labelId': labelId});
   }
 
   /// GET /v1/chat/history/{offset}/{limit}/{filter}/{search}

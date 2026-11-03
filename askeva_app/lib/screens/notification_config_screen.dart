@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../api/app_scope.dart';
 import '../api/dto.dart';
+import '../api/ticketing_repository.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
@@ -237,28 +238,23 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
       Map<String, String> mappings = {};
       bool enabled = true;
 
-      final ac = cfg[widget.alertType] ??
-          cfg['businessAlert'] ??
-          cfg['business_alert'] ??
-          cfg['reminderConfiguration'] ??
-          cfg['business'] ??
-          cfg['userAlert'] ??
-          cfg['data'];
-      if (ac is Map && ac.isNotEmpty) {
+      final ac = TicketingRepository.resolveAlertConfig(cfg, widget.alertType);
+      if (ac != null) {
         enabled = ac['enabled'] != false && ac['active'] != false && ac['isAlertEnabled'] != false && ac['isBusinessAlertEnabled'] != false;
-        final tid = (ac['templateId'] ?? ac['id'] ?? ac['_id'] ?? ac['template']?['_id'] ?? ac['template']?['id'] ?? '').toString();
-        final tname = (ac['templateName'] ?? ac['name'] ?? ac['template']?['name'] ?? ac['template'] ?? '').toString();
+        final tpl = ac['template'];
+        final tid = (ac['templateId'] ?? ac['id'] ?? ac['_id'] ?? (tpl is Map ? tpl['_id'] ?? tpl['id'] : null) ?? '').toString();
+        final tname = (ac['templateName'] ?? ac['name'] ?? (tpl is Map ? tpl['name'] : tpl) ?? '').toString();
         found = tpls.cast<TemplateDto?>().firstWhere(
             (t) => (tid.isNotEmpty && t!.id == tid) ||
                    (tname.isNotEmpty && (t!.name.toLowerCase() == tname.toLowerCase() || t.name.replaceAll('_', '').toLowerCase() == tname.replaceAll('_', '').toLowerCase())),
             orElse: () => null);
-        final rawMap = ac['variableMappings'] ?? ac['formData']?['variableMappings'] ?? ac['mappings'] ?? ac['variables'] ?? ac['variableMapping'];
+        final rawMap = ac['variableMappings'] ?? ac['mappings'] ?? ac['variables'] ?? ac['variableMapping'];
         if (rawMap is Map) {
           mappings = Map<String, String>.from(
             rawMap.map((k, v) => MapEntry(k.toString(), v.toString())),
           );
         }
-        final savedRecipient = (ac['recipientNumber'] ?? ac['recipient'] ?? ac['formData']?['recipientNumber'] ?? '').toString();
+        final savedRecipient = (ac['recipientNumber'] ?? ac['recipient'] ?? '').toString();
         if (savedRecipient.isNotEmpty) {
           _recipientCtrl.text = savedRecipient;
         }
@@ -307,6 +303,16 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
     return _fields.first.$1;
   }
 
+  /// Only this card's alert key is sent — saving the User Alert used to also
+  /// write its template into `businessAlert`, clobbering the agent alert.
+  Map<String, dynamic> _savePayload(Map<String, dynamic> configData) => {
+        'eventType': _apiEventType,
+        'alertType': widget.alertType,
+        'configData': configData,
+        widget.alertType: configData,
+        if (widget.alertType == 'businessAlert') 'reminderConfiguration': configData,
+      };
+
   Future<void> _save() async {
     if (_tpl == null) {
       appToast(context, 'Please select a WhatsApp template first', isError: true);
@@ -317,10 +323,6 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
         appToast(context, 'Please map the variable "$v"', isError: true);
         return;
       }
-    }
-    if (widget.alertType == 'businessAlert' && _recipientCtrl.text.trim().isEmpty) {
-      appToast(context, 'Please enter an agent phone number for Business Alert', isError: true);
-      return;
     }
     setState(() => _saving = true);
     final scope = AppScope.of(context);
@@ -338,17 +340,11 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
         'isAlertEnabled': _enabled,
         'isBusinessAlertEnabled': _enabled,
         'actions': _tpl!.actions,
-        if (_recipientCtrl.text.trim().isNotEmpty)
+        if (widget.alertType == 'businessAlert')
           'recipientNumber': _recipientCtrl.text.trim(),
       };
 
-      await scope.ticketing.saveReminderConfiguration({
-        'eventType': _apiEventType,
-        'alertType': widget.alertType,
-        'configData': configData,
-        'businessAlert': configData,
-        'reminderConfiguration': configData,
-      });
+      await scope.ticketing.saveReminderConfiguration(_savePayload(configData));
       if (mounted) appToast(context, 'Configuration saved successfully', isSuccess: true);
     } catch (e) {
       if (mounted) appToast(context, 'Failed to save: $e', isError: true);
@@ -412,15 +408,11 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
           'fileUrl': '',
           'actions': _tpl!.actions,
         },
+        if (widget.alertType == 'businessAlert')
+          'recipientNumber': _recipientCtrl.text.trim(),
       };
 
-      await scope.ticketing.saveReminderConfiguration({
-        'eventType': _apiEventType,
-        'alertType': widget.alertType,
-        'configData': configData,
-        'businessAlert': configData,
-        'reminderConfiguration': configData,
-      });
+      await scope.ticketing.saveReminderConfiguration(_savePayload(configData));
       if (mounted) appToast(context, '${widget.alertType == "businessAlert" ? "Business Alert" : "User Alert"} is now ${value ? "ON" : "OFF"}', isSuccess: true);
     } catch (e) {
       if (mounted) setState(() => _enabled = prev);
@@ -566,7 +558,7 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
               style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
               decoration: InputDecoration(
                 hintText: 'e.g. +91 9876543210',
-                helperText: 'Leave empty to automatically send to the assigned agent\'s phone',
+                helperText: 'Optional. The assigned agent always gets this alert; add a number to notify someone else too',
                 helperMaxLines: 2,
                 prefixIcon: const Icon(Icons.phone_outlined, size: 18, color: AppColors.evaGreenDeep),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),

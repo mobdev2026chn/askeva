@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api/app_scope.dart';
 import '../api/reports_repository.dart';
 import '../shell/app_nav.dart';
+import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
@@ -153,19 +154,34 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Future<void> _downloadReport() async {
-    try {
-      final repo = AppScope.of(context).reports;
-      final currentList = _activeTab == 0
-          ? _broadcastCampaigns
-          : (_activeTab == 1 ? _apiCampaigns : _scheduleCampaigns);
-      if (currentList.isEmpty) {
-        appToast(context, 'No campaign records available to download.');
+    final repo = AppScope.of(context).reports;
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+
+    // Detail view: the per-contact log of the open campaign, like the web.
+    final campaign = _selectedCampaign;
+    if (campaign != null) {
+      if (_campaignDetails.isEmpty) {
+        appToast(context, 'No log records available to download.');
         return;
       }
-      final csvContent = repo.generateCsvReport(currentList);
-      final tabName = _activeTab == 0 ? 'Broadcast' : (_activeTab == 1 ? 'API' : 'Schedule');
-      final fileName = 'AskEva_${tabName}_Report_${DateTime.now().millisecondsSinceEpoch}.csv';
+      final safeName = campaign.campaignName.replaceAll(RegExp(r'[^\w-]+'), '_');
+      await _saveCsv(repo.generateDetailCsvReport(_campaignDetails), 'AskEva_${safeName}_Logs_$stamp.csv');
+      return;
+    }
 
+    final currentList = _activeTab == 0
+        ? _broadcastCampaigns
+        : (_activeTab == 1 ? _apiCampaigns : _scheduleCampaigns);
+    if (currentList.isEmpty) {
+      appToast(context, 'No campaign records available to download.');
+      return;
+    }
+    final tabName = _activeTab == 0 ? 'Broadcast' : (_activeTab == 1 ? 'API' : 'Schedule');
+    await _saveCsv(repo.generateCsvReport(currentList), 'AskEva_${tabName}_Report_$stamp.csv');
+  }
+
+  Future<void> _saveCsv(String csvContent, String fileName) async {
+    try {
       Directory? targetDir;
       if (Platform.isAndroid) {
         final publicDownload = Directory('/storage/emulated/0/Download');
@@ -349,12 +365,22 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
+  static const _tabLabels = ['Broadcast Logs', 'API Logs', 'Schedule Logs'];
+
   @override
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
     final mq = MediaQuery.of(context);
     final topPad = mq.padding.top;
     final bottomPad = mq.padding.bottom;
+    final tabs = allowedTabs(context, AppRoute.reports, _tabLabels);
+    if (!tabs.contains(_activeTab)) {
+      _activeTab = tabs.first;
+      _selectedCampaign = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadData();
+      });
+    }
     return Scaffold(
       backgroundColor: AppColors.evaGreenDeep,
       body: Column(
@@ -400,11 +426,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   ],
                 ),
                 if (_selectedCampaign == null) ...[
-                  const SizedBox(height: 14),
+                  if (tabs.length > 1) const SizedBox(height: 14),
                   GreenSegmented(
-                    items: const ['Broadcast Logs', 'API Logs', 'Schedule Logs'],
-                    selected: _activeTab,
-                    onChanged: (i) {
+                    items: [for (final t in tabs) _tabLabels[t]],
+                    selected: tabs.indexOf(_activeTab),
+                    onChanged: (pos) {
+                      final i = tabs[pos];
                       if (_activeTab != i) {
                         setState(() {
                           _activeTab = i;
@@ -1313,33 +1340,42 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
-  // Detailed Phone Log View for a selected campaign (matches Web Screenshots 1, 2, 3 & 4)
+  // Web broadcast-logs detail table: (header, width) per column.
+  static const _logCols = <(String, double)>[
+    ('S.No.', 56),
+    ('Mobile Number', 136),
+    ('Failed', 68),
+    ('Sent', 60),
+    ('Delivered', 88),
+    ('Read', 60),
+    ('Replied', 76),
+    ('Reason', 72),
+    ('Actions', 76),
+  ];
+  static final double _logTableWidth = _logCols.fold(0.0, (sum, col) => sum + col.$2);
+  static const _logStages = ['Failed', 'Sent', 'Delivered', 'Read', 'Replied'];
+
+  // Detailed phone log view for a selected campaign — mirrors the web's
+  // Broadcast-Logs detail table (one tick per row in its delivery-stage column).
   Widget _buildCampaignDetailView() {
     final c = _selectedCampaign!;
-    final filteredDetails = _campaignDetails.where((r) {
-      if (_searchQuery.isEmpty) return true;
-      final q = _searchQuery.toLowerCase().trim();
-      return r.mobileNumber.toLowerCase().contains(q) ||
-          r.formattedPublishDate.toLowerCase().contains(q) ||
-          r.reason.toLowerCase().contains(q);
-    }).toList();
-
-    // The campaign summary from the reports list API is the authoritative
-    // breakdown (what the web app shows). Per-row flags are only a heuristic
-    // derived from each log's status, so use them solely when searching or
-    // when the campaign carries no summary at all.
-    final hasSummary = c.sent > 0 || c.delivered > 0 || c.read > 0 || c.failedUsers > 0;
-    final useSummary = _searchQuery.isEmpty && hasSummary;
-    final sentCount = useSummary ? c.sent : filteredDetails.where((r) => r.sent).length;
-    final deliveredCount = useSummary ? c.delivered : filteredDetails.where((r) => r.delivered).length;
-    final readCount = useSummary ? c.read : filteredDetails.where((r) => r.read).length;
-    final failedCount = useSummary ? c.failedUsers : filteredDetails.where((r) => r.failed).length;
+    final q = _searchQuery.toLowerCase().trim();
+    final rows = q.isEmpty
+        ? _campaignDetails
+        : _campaignDetails
+            .where((r) =>
+                r.mobileNumber.toLowerCase().contains(q) ||
+                r.formattedPublishDate.toLowerCase().contains(q) ||
+                r.reason.toLowerCase().contains(q))
+            .toList();
 
     final tabLabel = _tabLabel;
 
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
+    return Padding(
+      padding: EdgeInsets.fromLTRB(14, 14, 14, MediaQuery.of(context).padding.bottom + 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
         // Breadcrumb Header like Web
         Row(
           children: [
@@ -1379,208 +1415,195 @@ class _ReportsScreenState extends State<ReportsScreen> {
         ),
         const SizedBox(height: 10),
 
-        // Top Action Bar with Back button, Search Contact, and Download Report
+        // Back + Download Report (web keeps these on one bar; search wraps below on phones)
         Row(
           children: [
             ElevatedButton.icon(
               onPressed: () => setState(() => _selectedCampaign = null),
-              icon: const Icon(Icons.arrow_back_rounded, size: 16, color: Colors.white),
-              label: Text('Back', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
+              icon: const Icon(Icons.keyboard_return_rounded, size: 17, color: Colors.white),
+              label: Text('Back', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: Colors.white)),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.evaGreen,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 elevation: 0,
               ),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: TextField(
-                onChanged: (val) => setState(() => _searchQuery = val),
-                decoration: InputDecoration(
-                  hintText: 'Search Contact...',
-                  hintStyle: AppText.poppins(size: 12, color: AppColors.ink3),
-                  prefixIcon: const Icon(Icons.search_rounded, size: 16, color: AppColors.ink3),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  filled: true,
-                  fillColor: Colors.white,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.evaGreen)),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
+            const Spacer(),
             ElevatedButton.icon(
               onPressed: _downloadReport,
-              icon: const Icon(Icons.download_rounded, size: 15, color: Colors.white),
-              label: Text('Report', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white)),
+              icon: const Icon(Icons.download_rounded, size: 17, color: Colors.white),
+              label: Text('Download Report', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: Colors.white)),
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF10AC84),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                backgroundColor: AppColors.evaGreen,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 elevation: 0,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 12),
-
-        // Summary Metric Badges (Web style breakdown)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.line),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _buildMetricPill('Sent', '$sentCount', Icons.check_circle_outline_rounded, AppColors.evaGreen),
-              _buildMetricPill('Delivered', '$deliveredCount', Icons.done_all_rounded, AppColors.evaGreen),
-              _buildMetricPill('Read', '$readCount', Icons.done_all_rounded, const Color(0xFF10AC84)),
-              _buildMetricPill('Failed', '$failedCount', Icons.cancel_outlined, Colors.red),
-            ],
+        const SizedBox(height: 10),
+        TextField(
+          onChanged: (val) => setState(() => _searchQuery = val),
+          style: AppText.poppins(size: 13, color: AppColors.ink),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Search Contact',
+            hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
+            prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink4),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            filled: true,
+            fillColor: Colors.white,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
+            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.evaGreen)),
           ),
         ),
         const SizedBox(height: 12),
 
-        // Web-Style Table Container
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.line),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Logs for "${c.campaignName}"', style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink)),
-              const SizedBox(height: 12),
+        // Web log table — scrolls sideways on phones, header stays put
+        Flexible(
+          child: Container(
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.line),
+            ),
+            child: LayoutBuilder(
+              builder: (ctx, box) {
+                final scale = box.maxWidth > _logTableWidth ? box.maxWidth / _logTableWidth : 1.0;
+                final widths = [for (final col in _logCols) col.$2 * scale];
 
-              // Web Table Headers
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  children: [
-                    SizedBox(width: 28, child: Text('S.No.', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3))),
-                    const SizedBox(width: 8),
-                    Expanded(child: Text('Mobile Number', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3))),
-                    Text('Status', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-                    const SizedBox(width: 14),
-                    Text('Actions', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
-
-              if (_loadingDetails)
-                const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(color: AppColors.evaGreen)))
-              else if (filteredDetails.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Center(
-                    child: Text('No log records found.', style: AppText.poppins(size: 13, color: AppColors.ink3)),
-                  ),
-                )
-              else
-                ListView.separated(
-                  padding: EdgeInsets.zero,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: filteredDetails.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.line),
-                  itemBuilder: (ctx, idx) {
-                    final rec = filteredDetails[idx];
-                    return InkWell(
-                      onTap: () => _showPhonePreviewModal(context, c, rec),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-                        child: Row(
-                          children: [
-                            SizedBox(
-                              width: 28,
-                              child: Text(
-                                '${idx + 1}',
-                                style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(rec.mobileNumber, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
-                                  Text(rec.formattedPublishDate, style: AppText.poppins(size: 10.5, color: AppColors.ink4)),
-                                ],
-                              ),
-                            ),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (rec.failed) ...[
-                                  const Icon(Icons.cancel_rounded, size: 16, color: Colors.red),
-                                  const SizedBox(width: 4),
-                                  Tooltip(
-                                    message: rec.reason.isNotEmpty ? rec.reason : 'Failed to send message',
-                                    child: const Icon(Icons.info_outline_rounded, size: 16, color: Colors.redAccent),
-                                  ),
-                                ] else ...[
-                                  Icon(rec.sent ? Icons.check_circle_rounded : Icons.check_rounded, size: 16, color: rec.sent ? AppColors.evaGreen : AppColors.ink4),
-                                  const SizedBox(width: 3),
-                                  Icon(rec.delivered ? Icons.done_all_rounded : Icons.check_rounded, size: 16, color: rec.delivered ? AppColors.evaGreen : AppColors.ink4),
-                                  const SizedBox(width: 3),
-                                  Icon(rec.read ? Icons.done_all_rounded : Icons.check_rounded, size: 16, color: rec.read ? const Color(0xFF10AC84) : AppColors.ink4),
-                                ],
-                              ],
-                            ),
-                            const SizedBox(width: 14),
-                            // Web Green Eye Icon (Actions)
-                            InkWell(
-                              onTap: () => _showPhonePreviewModal(context, c, rec),
-                              borderRadius: BorderRadius.circular(20),
-                              child: Container(
-                                padding: const EdgeInsets.all(6),
-                                decoration: BoxDecoration(
-                                  color: AppColors.evaGreen.withOpacity(0.1),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(Icons.visibility_rounded, size: 16, color: AppColors.evaGreenDeep),
-                              ),
-                            ),
-                          ],
-                        ),
+                if (_loadingDetails || rows.isEmpty) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: _buildLogHeader(widths),
                       ),
-                    );
-                  },
-                ),
-            ],
+                      Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: _loadingDetails
+                            ? const CircularProgressIndicator(color: AppColors.evaGreen)
+                            : Text('No log records found.', style: AppText.poppins(size: 13, color: AppColors.ink3)),
+                      ),
+                    ],
+                  );
+                }
+
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(
+                    width: _logTableWidth * scale,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _buildLogHeader(widths),
+                        Flexible(
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            padding: EdgeInsets.zero,
+                            itemCount: rows.length,
+                            separatorBuilder: (_, _) => const Divider(height: 1, color: AppColors.line),
+                            itemBuilder: (_, i) => _buildLogRow(c, rows[i], i + 1, widths),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
         ),
-      ],
+        ],
+      ),
     );
   }
 
-  Widget _buildMetricPill(String label, String value, IconData icon, Color color) {
-    return Column(
-      children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
+  Widget _logCell(double width, Widget child, {bool center = false}) => SizedBox(
+        width: width,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Align(alignment: center ? Alignment.center : Alignment.centerLeft, child: child),
+        ),
+      );
+
+  Widget _buildLogHeader(List<double> widths) {
+    return Container(
+      height: 48,
+      decoration: const BoxDecoration(
+        color: AppColors.surface2,
+        border: Border(bottom: BorderSide(color: AppColors.line)),
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < _logCols.length; i++)
+            _logCell(
+              widths[i],
+              Text(_logCols[i].$1,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink)),
+              center: i >= 2,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLogRow(BroadcastCampaign c, CampaignDetailRecord rec, int sno, List<double> widths) {
+    final stage = rec.stage;
+    return InkWell(
+      onTap: () => _showPhonePreviewModal(context, c, rec),
+      child: SizedBox(
+        height: 56,
+        child: Row(
           children: [
-            Icon(icon, size: 14, color: color),
-            const SizedBox(width: 4),
-            Text(value, style: AppText.poppins(size: 13, weight: FontWeight.w800, color: color)),
+            _logCell(widths[0], Text('$sno', style: AppText.poppins(size: 13, color: AppColors.ink2))),
+            _logCell(
+              widths[1],
+              Text(rec.mobileNumber,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink)),
+            ),
+            for (var s = 0; s < _logStages.length; s++)
+              _logCell(
+                widths[2 + s],
+                stage == _logStages[s]
+                    ? const Icon(Icons.check_rounded, size: 22, color: AppColors.evaGreen)
+                    : const SizedBox.shrink(),
+                center: true,
+              ),
+            _logCell(
+              widths[7],
+              rec.failed
+                  ? Tooltip(
+                      message: rec.reason.isNotEmpty ? rec.reason : 'Failed to send message',
+                      triggerMode: TooltipTriggerMode.tap,
+                      showDuration: const Duration(seconds: 4),
+                      child: const Icon(Icons.info_outline_rounded, size: 22, color: AppColors.danger),
+                    )
+                  : const SizedBox.shrink(),
+              center: true,
+            ),
+            _logCell(
+              widths[8],
+              IconButton(
+                onPressed: () => _showPhonePreviewModal(context, c, rec),
+                tooltip: 'Preview message',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.visibility_outlined, size: 22, color: AppColors.evaGreen),
+              ),
+              center: true,
+            ),
           ],
         ),
-        Text(label, style: AppText.poppins(size: 10, weight: FontWeight.w500, color: AppColors.ink3)),
-      ],
+      ),
     );
   }
 
@@ -2097,6 +2120,8 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
       csvFileUrl: widget.item.csvFileUrl,
       totalContacts: widget.item.totalContacts,
       body: widget.item.body,
+      method: widget.item.method,
+      groups: widget.item.groups,
     );
 
     try {
@@ -2140,8 +2165,9 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
           _readOnlyField(widget.item.campaignName),
           const SizedBox(height: 12),
 
-          // CSV File (bulk/CSV-based schedules) — matches web's "CSV File" + Export row
-          if (widget.item.csvFileName.isNotEmpty) ...[
+          // CSV File / Group / Phone Number — matches the web's exact
+          // branch: `method` decides which of the three this schedule used.
+          if (widget.item.method == 'csv') ...[
             _fieldLabel('CSV File'),
             const SizedBox(height: 4),
             Row(
@@ -2176,19 +2202,23 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
                 ),
               ],
             ),
+            const SizedBox(height: 8),
+            Text(
+              'Total Contacts: ${widget.item.totalContacts}',
+              style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+            ),
             const SizedBox(height: 12),
-          ],
-
-          // Total Contacts (CSV/bulk schedules)
-          if (widget.item.csvFileName.isNotEmpty) ...[
-            _fieldLabel('Total Contacts'),
+          ] else if (widget.item.method == 'group') ...[
+            _fieldLabel('Group'),
             const SizedBox(height: 4),
-            _readOnlyField('${widget.item.totalContacts}'),
+            _readOnlyField(widget.item.groups.isNotEmpty ? widget.item.groups.join(', ') : 'N/A'),
+            const SizedBox(height: 8),
+            Text(
+              'Total Contacts: ${widget.item.totalContacts}',
+              style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+            ),
             const SizedBox(height: 12),
-          ],
-
-          // Phone Number (single-recipient schedules only)
-          if (widget.item.csvFileName.isEmpty) ...[
+          ] else ...[
             _fieldLabel('Phone Number'),
             const SizedBox(height: 4),
             _readOnlyField(widget.item.phoneNumber),

@@ -2760,11 +2760,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (raw == null) return true;
       final s = raw.toString().trim().toLowerCase();
       if (s.isEmpty) return true;
-      return s == 'no data' ||
-          s == 'no-data' ||
-          s == 'no_data' ||
-          s == 'nodata' ||
-          s == 'n/a' ||
+      // Broad match (not just exact) — backend values seen in the wild
+      // include variants like "No Data", "No Data Available", "No data
+      // found", "No Data.", which an exact-equality check misses.
+      if (s.contains('no data') || s.replaceAll(RegExp(r'[\s_-]'), '') == 'nodata') return true;
+      return s == 'n/a' ||
           s == 'na' ||
           s == 'none' ||
           s == 'null' ||
@@ -3036,7 +3036,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       children: [
                         detailRow('Description', reason),
                         detailRow('Date', dateStr),
-                        detailRow('Transaction ID', (t['transactionId'] ?? t['txnId'] ?? t['razorpay_payment_id'] ?? id).toString()),
                         detailRow('Status', label),
                         detailRow('Account No', accountNo),
                         detailRow('Payer Name', payerName),

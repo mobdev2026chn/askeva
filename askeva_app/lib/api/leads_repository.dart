@@ -3,7 +3,9 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
+import 'business_alert_recipients.dart';
 import 'dto.dart';
+import 'record_scope.dart';
 import 'session.dart';
 
 /// Leads, field options, and dashboard analytics — against
@@ -14,7 +16,11 @@ class LeadsRepository {
   LeadsRepository(this.client, this.session);
 
   /// GET /v1/lead-configuration/leads?page=&limit=&q=  -> { data:[], total }
-  Future<LeadsPage> fetchLeads({int page = 1, int limit = 30, String? q, String? department}) async {
+  ///
+  /// Agent logins get only their own leads ([RecordScope]); pass
+  /// `scoped: false` for workspace-wide lookups (duplicate checks, matching a
+  /// chat number to its lead).
+  Future<LeadsPage> fetchLeads({int page = 1, int limit = 30, String? q, String? department, bool scoped = true}) async {
     final res = await client.get('/lead-configuration/leads', query: {
       'page': page,
       'limit': limit,
@@ -26,8 +32,13 @@ class LeadsRepository {
     });
     final map = (res is Map) ? res.cast<String, dynamic>() : <String, dynamic>{};
     final list = (map['data'] as List?) ?? (res is List ? res : const []);
-    final leads = list.whereType<Map>().map((m) => LeadDto.fromJson(m.cast<String, dynamic>())).toList();
-    final total = (map['total'] as num?)?.toInt() ?? leads.length;
+    final scope = scoped ? RecordScope.of(session) : null;
+    final leads = list
+        .whereType<Map>()
+        .where((m) => scope == null || scope.ownsLead(m))
+        .map((m) => LeadDto.fromJson(m.cast<String, dynamic>()))
+        .toList();
+    final total = scope != null ? leads.length : ((map['total'] as num?)?.toInt() ?? leads.length);
     return LeadsPage(leads, total);
   }
 
@@ -147,60 +158,21 @@ class LeadsRepository {
         final template = businessAlert['template'] as Map<String, dynamic>?;
         final mappings = (businessAlert['formData']?['variableMappings'] ?? businessAlert['variableMappings']) as Map<String, dynamic>?;
 
-        // Resolve agent mobile number dynamically
-        String rawAgentMobile = (businessAlert['recipientNumber'] ?? businessAlert['formData']?['recipientNumber'] ?? '').toString();
-        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
-          rawAgentMobile = (leadData['agentMobile'] ??
+        // Configured number plus the lead's assigned agent
+        final recipients = await resolveBusinessAlertRecipients(
+          client,
+          configured: (businessAlert['recipientNumber'] ?? businessAlert['formData']?['recipientNumber'] ?? '').toString(),
+          agentMobile: (leadData['agentMobile'] ??
                   leadData['agentPhone'] ??
                   leadData['agentNumber'] ??
                   leadData['assignedAgentMobile'] ??
                   leadData['assignedAgentPhone'] ??
                   '')
-              .toString();
-        }
-        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
-          final assignedTo = (leadData['assignedTo'] ?? leadData['assigned'] ?? '').toString().trim();
-          if (assignedTo.replaceAll(RegExp(r'\D'), '').length >= 10) {
-            rawAgentMobile = assignedTo;
-          } else if (assignedTo.isNotEmpty) {
-            try {
-              final agentsRes = await client.get('/agents/agents', query: {'activeOnly': 'true'});
-              List rawList = [];
-              if (agentsRes is Map && agentsRes['data'] is List) {
-                rawList = agentsRes['data'];
-              } else if (agentsRes is List) {
-                rawList = agentsRes;
-              }
-              final match = rawList.firstWhere(
-                (a) => a is Map && (
-                  (a['name']?.toString().toLowerCase() == assignedTo.toLowerCase()) ||
-                  (a['email']?.toString().toLowerCase() == assignedTo.toLowerCase()) ||
-                  (a['displayName']?.toString().toLowerCase() == assignedTo.toLowerCase()) ||
-                  (a['id']?.toString() == assignedTo) ||
-                  (a['_id']?.toString() == assignedTo)
-                ),
-                orElse: () => null,
-              );
-              if (match != null && match is Map) {
-                rawAgentMobile = (match['mobile'] ?? match['phone'] ?? match['contactNumber'] ?? '').toString();
-              }
-            } catch (_) {}
-          }
-        }
-        if (rawAgentMobile.replaceAll(RegExp(r'\D'), '').length < 6) {
-          try {
-            final userRes = await client.get('/users/profile');
-            if (userRes is Map) {
-              final u = (userRes['data'] is Map) ? userRes['data'] : userRes;
-              rawAgentMobile = (u['mobile'] ?? u['phone'] ?? u['contactNumber'] ?? '').toString();
-            }
-          } catch (_) {}
-        }
+              .toString(),
+          assigned: (leadData['assignedTo'] ?? leadData['assigned'] ?? '').toString(),
+        );
 
-        final (cleanMob, cleanCc) = _cleanMobileAndCountryCode(rawAgentMobile, '91');
-        final agentMobile = cleanMob.isNotEmpty ? '+$cleanCc$cleanMob' : '';
-
-        if (template != null && agentMobile.length > 5) {
+        if (template != null) {
           final variables = <String, dynamic>{};
           if (mappings != null) {
             mappings.forEach((varKey, fieldKey) {
@@ -210,14 +182,20 @@ class LeadsRepository {
             });
           }
 
-          await sendTemplateMessage({
-            'templateName': template['name'] ?? template['id'],
-            'recipient': agentMobile,
-            'variables': variables,
-            'language': template['language'] ?? 'en',
-          });
-          if (kDebugMode) {
-            debugPrint('[LeadsRepository] Business Alert template dispatched to agent $agentMobile');
+          for (final agentMobile in recipients) {
+            try {
+              await sendTemplateMessage({
+                'templateName': template['name'] ?? template['id'],
+                'recipient': agentMobile,
+                'variables': variables,
+                'language': template['language'] ?? 'en',
+              });
+              if (kDebugMode) {
+                debugPrint('[LeadsRepository] Business Alert template dispatched to agent $agentMobile');
+              }
+            } catch (e) {
+              if (kDebugMode) debugPrint('[LeadsRepository] Business Alert to $agentMobile failed: $e');
+            }
           }
         }
       }
@@ -569,7 +547,7 @@ class LeadsRepository {
 
     // Client-side fallback sync: Fetch WhatsApp chats/contacts & create unique missing contacts as leads
     try {
-      final existingLeadsPage = await fetchLeads(limit: 500);
+      final existingLeadsPage = await fetchLeads(limit: 500, scoped: false);
       final existingMobiles = existingLeadsPage.leads.map((l) => formatCleanMobileNumber(l.mobile)).where((m) => m.isNotEmpty).toSet();
 
       int createdCount = 0;

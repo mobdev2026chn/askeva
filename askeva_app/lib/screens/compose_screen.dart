@@ -69,6 +69,31 @@ class _ComposeScreenState extends State<ComposeScreen> {
   String? _mediaName;
   bool _uploadingMedia = false;
 
+  // CTA URL Dynamic — the fill-in value for a template's URL button whose
+  // link ends in a variable placeholder (e.g. https://askeva.io/{{1}}).
+  final _ctaUrl = TextEditingController();
+
+  /// True when the current template has a URL call-to-action button whose
+  /// value contains a `{{n}}` placeholder — mirrors the web app's "CTA URL
+  /// Dynamic" field, which only appears for that kind of button.
+  bool get _hasDynamicCtaUrl => _ctaUrlFieldKey != null;
+
+  /// The exact body key the backend expects for the CTA URL fill-in value —
+  /// confirmed from the web app's source: `{{1}}_action_${actionIndex}`,
+  /// merged into the same variables object as the template's own `{{n}}`
+  /// body placeholders (not a separate top-level field).
+  String? get _ctaUrlFieldKey {
+    final t = _template;
+    if (t == null) return null;
+    for (var i = 0; i < t.actions.length; i++) {
+      final a = t.actions[i];
+      final type = (a['type'] ?? a['actionType'] ?? '').toString().toLowerCase();
+      final url = (a['url'] ?? a['value'] ?? '').toString();
+      if (type == 'url' && url.contains('{{1}}')) return '{{1}}_action_$i';
+    }
+    return null;
+  }
+
   // CSV tab.
   String? _csvUrl;
   String? _csvName;
@@ -95,6 +120,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
   void dispose() {
     _mobile.dispose();
     _campaign.dispose();
+    _ctaUrl.dispose();
     super.dispose();
   }
 
@@ -172,6 +198,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
         _templatePicker(),
         _variableInputs(),
         _mediaUpload(),
+        _ctaUrlInput(),
         const SizedBox(height: 16),
         _label('Campaign Name'),
         _campaignField(),
@@ -191,6 +218,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
         _templatePicker(),
         _variableInputs(),
         _mediaUpload(),
+        _ctaUrlInput(),
         const SizedBox(height: 16),
         _label('Campaign Name'),
         _campaignField(),
@@ -264,6 +292,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
           _templatePicker(),
           _variableInputs(),
           _mediaUpload(),
+          _ctaUrlInput(),
           const SizedBox(height: 16),
           _label('Campaign Name'),
           _campaignField(),
@@ -457,16 +486,32 @@ class _ComposeScreenState extends State<ComposeScreen> {
               )
             : Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(15),
                 decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.evaGreen200)),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(children: [
-                    Flexible(child: Container(padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3), decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(999)), child: Text(_template!.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)))),
-                    const Spacer(),
-                    const Icon(Icons.edit_outlined, size: 16, color: AppColors.ink3),
-                  ]),
-                  const SizedBox(height: 8),
-                  Text(_template!.message.isEmpty ? '[${_template!.headerType} template]' : _template!.message, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2, height: 1.4)),
+                child: Stack(children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(15, 15, 40, 15),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(999)),
+                        child: Text(_template!.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(_template!.message.isEmpty ? '[${_template!.headerType} template]' : _template!.message, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2, height: 1.4)),
+                    ]),
+                  ),
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: InkWell(
+                      onTap: _pickTemplate,
+                      borderRadius: BorderRadius.circular(8),
+                      child: const Padding(
+                        padding: EdgeInsets.all(6),
+                        child: Icon(Icons.edit_outlined, size: 16, color: AppColors.ink3),
+                      ),
+                    ),
+                  ),
                 ]),
               ),
       ),
@@ -788,6 +833,15 @@ class _ComposeScreenState extends State<ComposeScreen> {
     ]);
   }
 
+  Widget _ctaUrlInput() {
+    if (!_hasDynamicCtaUrl) return const SizedBox.shrink();
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const SizedBox(height: 16),
+      _label('CTA URL Dynamic'),
+      _input(_ctaUrl, 'Enter the dynamic part of the button URL'),
+    ]);
+  }
+
   // ---------------- uploads ----------------
   Future<void> _pickMedia() async {
     final t = _template;
@@ -1029,6 +1083,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     final campaign = _campaign.text.trim();
     if (campaign.isEmpty) return appToast(context, 'Enter a campaign name');
     if (t.needsMedia && (_mediaUrl == null || _mediaUrl!.isEmpty)) return appToast(context, 'Upload the ${t.headerType} header first');
+    if (_hasDynamicCtaUrl && _ctaUrl.text.trim().isEmpty) return appToast(context, 'Please provide a value for CTA Url dynamic');
     if (_scheduled) {
       if (_scheduleAt == null) return appToast(context, 'Pick a schedule date & time');
       if (!_scheduleAt!.isAfter(DateTime.now().subtract(const Duration(minutes: 1)))) {
@@ -1050,19 +1105,20 @@ class _ComposeScreenState extends State<ComposeScreen> {
         if ((_vars[v] ?? '').trim().isEmpty) return appToast(context, '$v is required');
       }
       attributesMap = Map<String, dynamic>.from(_vars);
+      // Matches the web app's Compose submit body exactly (traced from its
+      // chunk bundle) — scheduling is signaled purely by `scheduleData`
+      // having a non-empty timeZone/dateAndTime; sending extra top-level
+      // flags like `scheduled`/`isScheduled`/`trigger` that the backend
+      // doesn't expect on a single send was causing the request to be
+      // rejected, which is why "Schedule" failed here before.
       body = {
         'countryCode': _cc,
         'contactNumber': '$_cc$mobile',
         'method': 'single',
         ..._vars,
+        if (_hasDynamicCtaUrl) _ctaUrlFieldKey!: _ctaUrl.text.trim(),
         'campaignId': campaign,
-        'campaignName': campaign,
         'scheduleData': _scheduleData(),
-        'scheduled': _scheduled,
-        'isScheduled': _scheduled,
-        'schedule': _scheduled,
-        'trigger': _scheduled,
-        'scheduledAt': _scheduleAt?.toIso8601String(),
         'header': header,
         'cards': const [],
       };
@@ -1073,19 +1129,14 @@ class _ComposeScreenState extends State<ComposeScreen> {
         if ((_vars[v] ?? '').isEmpty) return appToast(context, 'Map an attribute for $v');
       }
       attributesMap = Map<String, dynamic>.from(_vars);
+      if (_hasDynamicCtaUrl) attributesMap[_ctaUrlFieldKey!] = _ctaUrl.text.trim();
       body = {
         'method': 'group',
         'groups': _groups,
         'attributesMap': attributesMap,
         'header': header,
         'campaignId': campaign,
-        'campaignName': campaign,
         'scheduleData': _scheduleData(),
-        'scheduled': _scheduled,
-        'isScheduled': _scheduled,
-        'schedule': _scheduled,
-        'trigger': _scheduled,
-        'scheduledAt': _scheduleAt?.toIso8601String(),
         'cards': const [],
         'retrigger': {'flag': false, 'type': '', 'prevCampaignId': ''},
       };
@@ -1099,6 +1150,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
       }
       attributesMap = {
         ..._vars,
+        if (_hasDynamicCtaUrl) _ctaUrlFieldKey!: _ctaUrl.text.trim(),
         'countryCode': _csvCcCol,
         'phoneNumber': _csvMobileCol,
         'mobileNumber': _csvMobileCol,
@@ -1111,13 +1163,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
         'filename': _csvUrl,
         'header': header,
         'campaignId': campaign,
-        'campaignName': campaign,
         'scheduleData': _scheduleData(),
-        'scheduled': _scheduled,
-        'isScheduled': _scheduled,
-        'schedule': _scheduled,
-        'trigger': _scheduled,
-        'scheduledAt': _scheduleAt?.toIso8601String(),
         'cards': const [],
         'retrigger': {'flag': false, 'type': '', 'prevCampaignId': ''},
       };
@@ -1325,6 +1371,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
     }
     if (t.needsMedia && (_mediaUrl == null || _mediaUrl!.isEmpty)) {
       appToast(context, 'Upload the ${t.headerType} header first', isError: true);
+      return false;
+    }
+    if (_hasDynamicCtaUrl && _ctaUrl.text.trim().isEmpty) {
+      appToast(context, 'Please provide a value for CTA Url dynamic', isError: true);
       return false;
     }
 
@@ -1567,6 +1617,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
       _csvCols = const [];
       _csvCcCol = null;
       _csvMobileCol = null;
+      _ctaUrl.clear();
       _campaign.text = 'CAMP-${DateTime.now().millisecondsSinceEpoch % 100000}';
     });
     if (!silent) appToast(context, 'Cleared');
@@ -1684,13 +1735,22 @@ class _ComposeScreenState extends State<ComposeScreen> {
                 onSelected: (v) {
                   if (v == 'now') {
                     setState(() { _scheduled = false; _scheduleAt = null; });
-                  } else {
+                  } else if (v == 'schedule') {
+                    if (AppScope.sessionOf(context).isScheduleCampaignBlocked) {
+                      appToast(context, 'Schedule Campaign is not available on the Standard plan. Please upgrade to use this feature.');
+                      return;
+                    }
                     _openScheduleSheet();
                   }
                 },
                 itemBuilder: (_) => [
                   _sendOption('now', Icons.send_rounded, 'Send Now'),
-                  _sendOption('schedule', Icons.schedule_rounded, 'Schedule for later'),
+                  _sendOption(
+                    'schedule',
+                    Icons.schedule_rounded,
+                    'Schedule for later',
+                    disabled: AppScope.sessionOf(context).isScheduleCampaignBlocked,
+                  ),
                 ],
               ),
             ]),
@@ -1700,9 +1760,18 @@ class _ComposeScreenState extends State<ComposeScreen> {
     ]);
   }
 
-  PopupMenuItem<String> _sendOption(String v, IconData icon, String label) => PopupMenuItem(
+  PopupMenuItem<String> _sendOption(String v, IconData icon, String label, {bool disabled = false}) => PopupMenuItem(
         value: v,
-        child: Row(children: [Icon(icon, size: 18, color: AppColors.evaGreenDeep), const SizedBox(width: 12), Text(label, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink))]),
+        enabled: !disabled,
+        child: Row(children: [
+          Icon(icon, size: 18, color: disabled ? AppColors.ink4 : AppColors.evaGreenDeep),
+          const SizedBox(width: 12),
+          Text(label, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: disabled ? AppColors.ink4 : AppColors.ink)),
+          if (disabled) ...[
+            const SizedBox(width: 8),
+            Icon(Icons.lock_outline_rounded, size: 14, color: AppColors.ink4),
+          ],
+        ]),
       );
 
   String _fmtSchedule(DateTime d) {

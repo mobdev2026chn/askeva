@@ -14,7 +14,7 @@ class ApiConfig {
   /// (askeva-react .env.production / .env.staging) and were verified live
   /// (200 OK on POST /v1/users/login). Default to production so the app talks
   /// to the same backend you sign in to on my.askeva.io.
-  static const AppEnv env = AppEnv.development; // Production — same backend as my.askeva.io (apiv2.askeva.io)
+  static const AppEnv env = AppEnv.production; // Same backend as my.askeva.io (apiv2.askeva.io)
   static bool get isDev => env == AppEnv.development;
 
 
@@ -22,9 +22,9 @@ class ApiConfig {
   static const Map<AppEnv, _Env> _envs = {
     // Hosted staging/dev server (.env.staging in the web app).
     AppEnv.development: _Env(
-      base: 'https://apiv2.askeva.io',
-      socket: 'https://socket.askeva.io',
-      webhook: 'https://webhook.askeva.io/v1',
+      base: 'https://api.askeva.net',
+      socket: 'https://socket.askeva.net',
+      webhook: 'https://webhook.askeva.net/v1/',
     ), 
     // Production (.env.production in the web app).
     AppEnv.production: _Env(
@@ -33,6 +33,20 @@ class ApiConfig {
       webhook: 'https://webhook.askeva.io/v1',
     ),
   };
+  // static const Map<AppEnv, _Env> _envs = {
+  //   // Hosted staging/dev server (.env.staging in the web app).
+  //   AppEnv.development: _Env(
+  //     base: 'https://apiv2.askeva.io',
+  //     socket: 'https://socket.askeva.io',
+  //     webhook: 'https://webhook.askeva.io/v1',
+  //   ), 
+  //   // Production (.env.production in the web app).
+  //   AppEnv.production: _Env(
+  //     base: 'https://apiv2.askeva.io',
+  //     socket: 'https://socket.askeva.io',
+  //     webhook: 'https://webhook.askeva.io/v1',
+  //   ),
+  // };
   
 
   static _Env get _active => _envs[env]!;

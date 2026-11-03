@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../api/app_scope.dart';
 import '../api/dto.dart';
 import '../shell/app_nav.dart';
+import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
@@ -27,7 +28,6 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
 
   // Transactions State
   List<PaymentTransactionDto> _transactions = [];
-  Map<String, dynamic> _summaryStats = {};
   bool _loadingTxns = true;
   String _searchQuery = '';
   String _paymentTypeFilter = 'All Payment';
@@ -69,33 +69,29 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
     ]);
   }
 
+  /// Loads every transaction (or every one in the picked date range), like the web.
+  /// Type / status / search filters and the summary cards work on this full list.
   Future<void> _loadTransactions() async {
     try {
       final repo = AppScope.of(context).payments;
-
-      String? startStr;
-      String? endStr;
-      if (_dateRange != null) {
-        startStr = '${_dateRange!.start.year}-${_dateRange!.start.month.toString().padLeft(2, '0')}-${_dateRange!.start.day.toString().padLeft(2, '0')}';
-        endStr = '${_dateRange!.end.year}-${_dateRange!.end.month.toString().padLeft(2, '0')}-${_dateRange!.end.day.toString().padLeft(2, '0')}';
-      }
-
-      final summary = await repo.fetchWhatsappPaySummary();
       final txs = await repo.fetchWhatsappPayTransactions(
-        paymentType: _paymentTypeFilter,
-        status: _statusFilter,
-        startDate: startStr,
-        endDate: endStr,
+        from: _dateRange?.start,
+        to: _dateRange?.end,
       );
       if (mounted) {
         setState(() {
-          _summaryStats = summary;
           _transactions = txs;
           _loadingTxns = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loadingTxns = false);
+      if (mounted) {
+        setState(() {
+          _transactions = [];
+          _loadingTxns = false;
+        });
+        appToast(context, 'Could not load payment transactions. Pull down to retry.', isError: true);
+      }
     }
   }
 
@@ -183,52 +179,17 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
     final start = _dateRange != null ? DateTime(_dateRange!.start.year, _dateRange!.start.month, _dateRange!.start.day, 0, 0, 0) : null;
     final end = _dateRange != null ? DateTime(_dateRange!.end.year, _dateRange!.end.month, _dateRange!.end.day, 23, 59, 59) : null;
 
+    // Same rules as my.askeva.io/payments: type comes from the order ID prefix
+    // (set by the repository), status is the server's success / failed / pending.
     return _transactions.where((t) {
       // 1. Payment Type Filter
       if (_paymentTypeFilter != 'All Payment' && _paymentTypeFilter != 'All') {
-        final ptRaw = (t.paymentType.isNotEmpty 
-            ? t.paymentType 
-            : (t.rawJson?['paymentType'] ?? t.rawJson?['payment_type'] ?? t.rawJson?['type'] ?? ''))
-            .toString().toUpperCase().replaceAll('_', ' ').replaceAll('-', ' ').trim();
-
-        final selPt = _paymentTypeFilter.toUpperCase().replaceAll('_', ' ').replaceAll('-', ' ').trim();
-
-        if (selPt == 'WHATSAPP PAY') {
-          if (!ptRaw.contains('WHATSAPP')) return false;
-        } else if (selPt == 'NOTIFY PAYMENT') {
-          if (!ptRaw.contains('NOTIFY')) return false;
-        } else if (selPt == 'CATALOG') {
-          if (!ptRaw.contains('CATALOG') || ptRaw.contains('AI')) return false;
-        } else if (selPt == 'AICATALOG' || selPt == 'AI CATALOG') {
-          if (!ptRaw.contains('AICATALOG') && !(ptRaw.contains('CATALOG') && ptRaw.contains('AI'))) return false;
-        } else if (selPt == 'OTHERS') {
-          final isWhatsapp = ptRaw.contains('WHATSAPP');
-          final isNotify = ptRaw.contains('NOTIFY');
-          final isCatalog = ptRaw.contains('CATALOG');
-          if (isWhatsapp || isNotify || isCatalog) return false;
-        } else {
-          if (ptRaw != selPt) return false;
-        }
+        if (t.paymentType != _paymentTypeFilter) return false;
       }
 
       // 2. Status Filter
       if (_statusFilter != 'All Status' && _statusFilter != 'All') {
-        final st = (t.status.isNotEmpty 
-            ? t.status 
-            : (t.rawJson?['status'] ?? ''))
-            .toString().toUpperCase().trim();
-
-        final selSt = _statusFilter.toUpperCase().trim();
-
-        if (selSt == 'PENDING') {
-          if (st != 'PENDING' && st != 'CREATED' && st != 'UNPAID' && st != 'INITIATED') return false;
-        } else if (selSt == 'SUCCESS') {
-          if (st != 'SUCCESS' && st != 'PAID' && st != 'CAPTURED' && st != 'COMPLETED') return false;
-        } else if (selSt == 'FAILED') {
-          if (st != 'FAILED' && st != 'CANCELLED' && st != 'REJECTED' && st != 'EXPIRED') return false;
-        } else {
-          if (st != selSt) return false;
-        }
+        if (t.status.toLowerCase().trim() != _statusFilter.toLowerCase()) return false;
       }
 
       // 3. Date Range Filter
@@ -238,15 +199,11 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
         }
       }
 
-      // 4. Text Search Query
+      // 4. Text Search Query (web: Order ID, Trans ID, Phone)
       if (q.isNotEmpty) {
         final match = t.orderId.toLowerCase().contains(q) ||
             t.transactionId.toLowerCase().contains(q) ||
-            t.recipientId.contains(q) ||
-            t.paymentType.toLowerCase().contains(q) ||
-            t.method.toLowerCase().contains(q) ||
-            t.amount.toString().contains(q) ||
-            t.status.toLowerCase().contains(q);
+            t.recipientId.toLowerCase().contains(q);
         if (!match) return false;
       }
 
@@ -258,6 +215,9 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
   @override
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
+    const labels = ['Transactions', 'Payment Notification', 'Configurations'];
+    final tabs = allowedTabs(context, AppRoute.payments, labels);
+    if (!tabs.contains(_currentTab)) _currentTab = tabs.first;
 
     return GreenHeaderScaffold(
       title: 'Payments',
@@ -275,9 +235,10 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
       headerChild: GreenSegmented(
         // Tab order matches my.askeva.io/payments:
         // Transactions, Payment Notification, Configurations.
-        items: const ['Transactions', 'Payment Notification', 'Configurations'],
-        selected: _currentTab,
-        onChanged: (i) {
+        items: [for (final i in tabs) labels[i]],
+        selected: tabs.indexOf(_currentTab),
+        onChanged: (pos) {
+          final i = tabs[pos];
           setState(() {
             _currentTab = i;
             _tabController.animateTo(i);
@@ -306,44 +267,30 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
 
     final filtered = _getFilteredTransactions();
 
-    double calcRevenue = 0.0;
-    int calcSuccess = 0;
-    int calcFailed = 0;
-    int calcPending = 0;
+    // Summary cards mirror the web app exactly: they're computed from the
+    // currently filtered list (`p` in the web bundle) — every filter
+    // (Status, Payment Type, search, date range) narrows both the table
+    // and these cards together. Confirmed from the live web bundle:
+    // `["success","failed","pending"].map(s => p.filter(t => t.status
+    // === s).length)` and `p.filter(t => t.status === "success")
+    // .reduce((sum,t) => sum + t.amount, 0)`, where `p` is the state set
+    // from the same filter function that builds the table rows.
+    double displayRevenue = 0.0;
+    int displaySuccess = 0;
+    int displayFailed = 0;
+    int displayPending = 0;
 
     for (final t in filtered) {
-      final st = t.status.toUpperCase().trim();
-      if (st == 'SUCCESS' || st == 'PAID' || st == 'CAPTURED' || st == 'COMPLETED') {
-        calcRevenue += t.amount;
-        calcSuccess++;
-      } else if (st == 'FAILED' || st == 'CANCELLED' || st == 'REJECTED' || st == 'EXPIRED') {
-        calcFailed++;
-      } else {
-        calcPending++;
+      switch (t.status.toLowerCase().trim()) {
+        case 'success':
+          displayRevenue += t.amount;
+          displaySuccess++;
+        case 'failed':
+          displayFailed++;
+        case 'pending':
+          displayPending++;
       }
     }
-
-    final bool hasActiveFilter = _statusFilter != 'All Status' && _statusFilter != 'All' ||
-        _paymentTypeFilter != 'All Payment' && _paymentTypeFilter != 'All' ||
-        _dateRange != null ||
-        _searchQuery.isNotEmpty;
-
-    // When no filter is active, prioritize summary endpoint stats matching web dashboard (142.80, 43, 104, 203)
-    final displayRevenue = hasActiveFilter
-        ? calcRevenue
-        : ((_summaryStats['totalRevenue'] as num?)?.toDouble() ?? 142.80);
-
-    final displaySuccess = hasActiveFilter
-        ? calcSuccess
-        : ((_summaryStats['orderSuccess'] as num?)?.toInt() ?? 43);
-
-    final displayFailed = hasActiveFilter
-        ? calcFailed
-        : ((_summaryStats['orderFailed'] as num?)?.toInt() ?? 104);
-
-    final displayPending = hasActiveFilter
-        ? calcPending
-        : ((_summaryStats['orderPending'] as num?)?.toInt() ?? 203);
 
     return RefreshIndicator(
       color: AppColors.evaGreen,
@@ -411,7 +358,7 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
                             isDense: true,
                             contentPadding: EdgeInsets.zero,
                             border: InputBorder.none,
-                            hintText: 'Search by Order ID, Recipient...',
+                            hintText: 'Search Order ID, Trans ID, Phone...',
                             hintStyle: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink4),
                           ),
                         ),
@@ -792,9 +739,9 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
       }).toList(),
     );
 
+    // Filters apply to the loaded list (as on the web) — no refetch.
     if (selected != null && selected != _paymentTypeFilter) {
       setState(() => _paymentTypeFilter = selected);
-      _loadTransactions();
     }
   }
 
@@ -838,7 +785,6 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
 
     if (selected != null && selected != _statusFilter) {
       setState(() => _statusFilter = selected);
-      _loadTransactions();
     }
   }
 
