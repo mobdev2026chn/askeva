@@ -35,6 +35,10 @@ class BackgroundNotificationService with WidgetsBindingObserver {
   /// Initialize WorkManager and register periodic background task
   static Future<void> init() async {
     if (_initialized) return;
+    // iOS would need BGTaskScheduler identifiers in Info.plist and AppDelegate
+    // registration, and even then runs refresh only when the OS decides to.
+    // Closed-app alerts on iOS need APNs push instead.
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
       await Workmanager().initialize(
         callbackDispatcher,

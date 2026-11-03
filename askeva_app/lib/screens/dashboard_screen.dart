@@ -341,22 +341,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ],
             ),
           ),
-          Material(
-            color: AppColors.evaGreen,
-            borderRadius: BorderRadius.circular(12),
-            child: InkWell(
+          if (kInAppPayments)
+            Material(
+              color: AppColors.evaGreen,
               borderRadius: BorderRadius.circular(12),
-              onTap: () => showAddFundSheet(
-                context,
-                onCredit: (amt) => kWalletBalance.value = kWalletBalance.value + amt,
-                toast: nav.toast,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
-                child: Text('Add Fund', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: Colors.white)),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => showAddFundSheet(
+                  context,
+                  onCredit: (amt) => kWalletBalance.value = kWalletBalance.value + amt,
+                  toast: nav.toast,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+                  child: Text('Add Fund', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: Colors.white)),
+                ),
               ),
             ),
-          ),
         ],
       ),
     );
@@ -451,7 +452,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           const Spacer(),
-          if (!isHighestUnlimited)
+          if (!isHighestUnlimited && kInAppPayments)
             Material(
               color: Colors.white,
               borderRadius: BorderRadius.circular(12),

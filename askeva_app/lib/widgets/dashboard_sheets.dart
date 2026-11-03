@@ -1,4 +1,5 @@
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -435,6 +436,12 @@ class _SuccessOverlayState extends State<_SuccessOverlay> {
 // ---------------------------------------------------------------------------
 // Add Fund
 // ---------------------------------------------------------------------------
+
+/// Wallet recharge and plan renew/upgrade are paid through PayU or bank
+/// challan. App Store guideline 3.1.1 allows only Apple in-app purchase for
+/// digital services on iOS, so every buy/renew/recharge entry point is hidden
+/// there and iOS customers pay on my.askeva.io.
+bool get kInAppPayments => defaultTargetPlatform != TargetPlatform.iOS;
 
 enum _PayKind { online, bank }
 

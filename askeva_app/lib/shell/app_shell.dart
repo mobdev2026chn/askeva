@@ -24,7 +24,7 @@ import '../screens/login_screen.dart';
 import 'app_nav.dart';
 import 'app_sidebar.dart';
 import 'nav_access.dart';
-import '../widgets/dashboard_sheets.dart' show appToast, showLogoutDialog;
+import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments, showLogoutDialog;
 import '../widgets/password_dialogs.dart' show showSetNewPasswordDialog;
 import '../widgets/settings_extra.dart' show SecurityScreen, consumeLegacyLocal2fa;
 
@@ -187,7 +187,7 @@ class _AppShellState extends State<AppShell> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      'Wallet balance is low. Recharge the wallet ASAP.',
+                      kInAppPayments ? 'Wallet balance is low. Recharge the wallet ASAP.' : 'Wallet balance is low.',
                       style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
                     ),
                   ),

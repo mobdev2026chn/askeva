@@ -6,7 +6,7 @@ import '../shell/app_nav.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
-import '../widgets/dashboard_sheets.dart' show appToast;
+import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments;
 import '../widgets/eva_brand.dart';
 import '../widgets/profile_sheets.dart';
 import 'package:image_picker/image_picker.dart';
@@ -2445,7 +2445,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       : (endStr != '—' ? 'Next billing on $endStr' : ' ')),
               style: AppText.poppins(size: 12, weight: FontWeight.w600, color: Colors.white.withValues(alpha: 0.9)),
             ),
-            if (!isEcommerceUnlimited) ...[
+            if (!isEcommerceUnlimited && kInAppPayments) ...[
               const SizedBox(height: 14),
               GestureDetector(
                 onTap: () => showRenewPlanSheet(context, planName: isLowerUnlimited ? 'ecommerce' : rawName),
@@ -2484,8 +2484,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
       const SizedBox(height: 12),
       Row(children: [
-        Expanded(child: OutlinedButton.icon(onPressed: _compare, icon: const Icon(Icons.compare_arrows_rounded, size: 18), label: const Text('Check other plans'), style: OutlinedButton.styleFrom(foregroundColor: AppColors.evaGreenDeep, side: const BorderSide(color: AppColors.evaGreen200), padding: const EdgeInsets.symmetric(vertical: 13), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))))),
-        const SizedBox(width: 10),
+        if (kInAppPayments) ...[
+          Expanded(child: OutlinedButton.icon(onPressed: _compare, icon: const Icon(Icons.compare_arrows_rounded, size: 18), label: const Text('Check other plans'), style: OutlinedButton.styleFrom(foregroundColor: AppColors.evaGreenDeep, side: const BorderSide(color: AppColors.evaGreen200), padding: const EdgeInsets.symmetric(vertical: 13), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))))),
+          const SizedBox(width: 10),
+        ],
         Expanded(child: OutlinedButton.icon(onPressed: _billingHistory, icon: const Icon(Icons.receipt_long_outlined, size: 18), label: const Text('Billing'), style: OutlinedButton.styleFrom(foregroundColor: AppColors.ink2, side: const BorderSide(color: AppColors.line), padding: const EdgeInsets.symmetric(vertical: 13), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))))),
       ]),
       const SizedBox(height: 14),

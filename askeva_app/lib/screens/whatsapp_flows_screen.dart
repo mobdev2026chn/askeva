@@ -272,25 +272,27 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                     style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 22),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: () => showRenewPlanSheet(context, planName: 'enterprises'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.evaGreen,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        elevation: 0,
-                      ),
-                      icon: const Icon(Icons.upgrade_rounded, size: 20, color: Colors.white),
-                      label: Text(
-                        'Renew Now',
-                        style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white),
+                  if (kInAppPayments) ...[
+                    const SizedBox(height: 22),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: () => showRenewPlanSheet(context, planName: 'enterprises'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.evaGreen,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          elevation: 0,
+                        ),
+                        icon: const Icon(Icons.upgrade_rounded, size: 20, color: Colors.white),
+                        label: Text(
+                          'Renew Now',
+                          style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white),
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),

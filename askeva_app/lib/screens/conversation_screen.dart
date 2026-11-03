@@ -22,7 +22,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
 import '../widgets/conversation_profile_sheet.dart';
-import '../widgets/dashboard_sheets.dart' show appToast;
+import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../shell/app_sidebar.dart' show kUnreadChatsCount, refreshUnreadChatsCount;
@@ -3647,23 +3647,25 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 Text(_fmtRs(totalAmount), style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
               ],
             ),
-            const SizedBox(height: 24),
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: ElevatedButton(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  _launchPayUCheckout(totalAmount);
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  elevation: 0,
+            if (kInAppPayments) ...[
+              const SizedBox(height: 24),
+              SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: ElevatedButton(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _launchPayUCheckout(totalAmount);
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.evaGreen,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    elevation: 0,
+                  ),
+                  child: Text('Continue to pay - ${_fmtRs(totalAmount)}', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: Colors.white)),
                 ),
-                child: Text('Continue to pay - ${_fmtRs(totalAmount)}', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: Colors.white)),
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -4856,20 +4858,22 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                     child: Center(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Text('Review and pay', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                        child: Text(kInAppPayments ? 'Review and pay' : 'View order', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
                       ),
                     ),
                   ),
-                  const Divider(height: 1, color: AppColors.line),
-                  InkWell(
-                    onTap: () => _launchPayUCheckout(totalAmount),
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Text('Pay now', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                  if (kInAppPayments) ...[
+                    const Divider(height: 1, color: AppColors.line),
+                    InkWell(
+                      onTap: () => _launchPayUCheckout(totalAmount),
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Text('Pay now', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),

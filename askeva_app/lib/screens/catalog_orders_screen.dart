@@ -12,7 +12,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
 import '../shell/app_nav.dart';
-import '../widgets/dashboard_sheets.dart' show appToast, showAppSheet;
+import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments, showAppSheet;
 import '../widgets/date_range_sheet.dart';
 import '../widgets/leads_sheets.dart' show SelectTemplateBottomSheet;
 import '../widgets/profile_sheets.dart' show showRenewPlanSheet;
@@ -513,21 +513,23 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                     style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 22),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: () => showRenewPlanSheet(context, planName: 'enterprises'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.evaGreen,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  if (kInAppPayments) ...[
+                    const SizedBox(height: 22),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: () => showRenewPlanSheet(context, planName: 'enterprises'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.evaGreen,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: const Icon(Icons.workspace_premium_rounded, size: 18),
+                        label: Text('Upgrade Plan', style: AppText.poppins(size: 13.5, weight: FontWeight.w700)),
                       ),
-                      icon: const Icon(Icons.workspace_premium_rounded, size: 18),
-                      label: Text('Upgrade Plan', style: AppText.poppins(size: 13.5, weight: FontWeight.w700)),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -549,7 +551,7 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (isBelowEcommerceUnlimited) ...[
+                if (isBelowEcommerceUnlimited && kInAppPayments) ...[
                   _buildPlanRenewBanner(),
                   const SizedBox(height: 14),
                 ],
