@@ -49,4 +49,18 @@ post_install do |installer|
       ]
     end
   end
+
+  # Google's ML Kit pods only ship arm64-iphoneos and x86_64-iphonesimulator
+  # slices and exclude arm64 from simulator builds. iOS 26+ simulators are
+  # arm64-only, so that exclusion makes the Runner target build x86_64 while the
+  # Swift package plugins build arm64, which fails with "Unsupported Swift
+  # architecture". google_mlkit_commons ships an opt-in helper that relabels the
+  # arm64 slice per build and strips the exclusion from the pod xcconfigs.
+  # Required here (not at the top of the file) because the .symlinks directory
+  # is refreshed by flutter_install_all_ios_pods during Podfile evaluation.
+  require File.expand_path(
+    '.symlinks/plugins/google_mlkit_commons/ios/scripts/apple_silicon_simulator',
+    __dir__,
+  )
+  mlkit_apple_silicon_simulator_patch(installer)
 end

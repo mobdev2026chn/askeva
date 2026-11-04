@@ -44,24 +44,6 @@ class _TicketingScreenState extends State<TicketingScreen> {
       title: 'Ticketing',
       onMenu: nav.openDrawer,
       actions: [
-        if (_top == 1)
-          GlassIconButton(
-            icon: Icons.build_circle_outlined,
-            tooltip: 'Repair ticket data',
-            onTap: () async {
-              final messenger = ScaffoldMessenger.of(context);
-              messenger.showSnackBar(const SnackBar(content: Text('Checking tickets for corrupted data…')));
-              try {
-                final fixed = await AppScope.of(context).ticketing.repairCorruptedAssignedTo();
-                messenger.showSnackBar(SnackBar(
-                  content: Text(fixed.isEmpty ? 'No corrupted tickets found.' : 'Repaired ${fixed.length} ticket(s): ${fixed.join(', ')}'),
-                ));
-                _ticketsKey.currentState?._loadAll();
-              } catch (e) {
-                messenger.showSnackBar(SnackBar(content: Text('Repair failed: $e')));
-              }
-            },
-          ),
         if (_top != 2)
           GlassIconButton(
             icon: Icons.refresh_rounded,
