@@ -286,51 +286,6 @@ class TicketingRepository {
     }
   }
 
-  /// One-time cleanup: scans every ticket, finds any whose `assignedTo` (or
-  /// `department_field`) the backend saved as a List/Map instead of a plain
-  /// string — the corruption caused by the old generic-update reassignment
-  /// path — and re-saves it through [switchTicketAgent] so the stored value
-  /// becomes a plain string, matching the web contract. Returns the ids of
-  /// tickets it fixed.
-  Future<List<String>> repairCorruptedAssignedTo() async {
-    final res = await client.get('/ticketing/', query: {'page': 1, 'limit': 10000});
-    _notify('GET', '/v1/ticketing/', query: {'page': 1, 'limit': 10000});
-    final raw = _list(res);
-    final fixedIds = <String>[];
-    for (final t in raw) {
-      final assignedRaw = t['assignedTo'];
-      final deptRaw = t['department_field'] ?? t['department'];
-      final isBad = assignedRaw is List || assignedRaw is Map || deptRaw is List || deptRaw is Map;
-      if (!isBad) continue;
-      final tid = (t['_id'] ?? t['id'] ?? t['ticketId'] ?? '').toString();
-      if (tid.isEmpty) continue;
-      String plainAssigned(dynamic v) {
-        if (v == null) return 'Unassigned';
-        if (v is String) return v.isEmpty ? 'Unassigned' : v;
-        if (v is List) return v.isEmpty ? 'Unassigned' : plainAssigned(v.first);
-        if (v is Map) return (v['name'] ?? v['username'] ?? v['email'] ?? 'Unassigned').toString();
-        return v.toString();
-      }
-      String? plainDept(dynamic v) {
-        if (v == null) return null;
-        if (v is String) return v.isEmpty ? null : v;
-        if (v is List) return v.isEmpty ? null : plainDept(v.first);
-        if (v is Map) return (v['name'] ?? v['department'] ?? '').toString();
-        return v.toString();
-      }
-      try {
-        await switchTicketAgent(
-          tid,
-          department: plainDept(deptRaw),
-          assignedTo: plainAssigned(assignedRaw),
-          reason: 'Repaired corrupted assignedTo/department_field format',
-        );
-        fixedIds.add((t['ticketId'] ?? t['ticketNumber'] ?? tid).toString());
-      } catch (_) {}
-    }
-    return fixedIds;
-  }
-
   /// PATCH /v1/ticketing/tickets/{id}/switch-agent — body: {department, assignedTo, reason}
   ///
   /// The dedicated endpoint the web app uses to reassign a ticket's agent.

@@ -50,7 +50,9 @@ dependencies:
   # Pick the bank-transaction challan (jpg/png/pdf) for /filehandler upload.
   file_picker: ^8.1.6
   camera: ^0.12.0+1
-  google_mlkit_text_recognition: ^0.15.1
+  # 0.16+ ships an opt-in Podfile helper (see ios/Podfile) that lets Google's
+  # ML Kit pods build on Apple Silicon iOS 26+ simulators.
+  google_mlkit_text_recognition: ^0.17.1
   image_picker: ^1.2.3
   crypto: ^3.0.7
   package_info_plus: ^9.0.1
