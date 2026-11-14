@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:record/record.dart';
-import 'package:permission_handler/permission_handler.dart';
+import '../widgets/mic_permission.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:async';
 import 'package:url_launcher/url_launcher.dart';
@@ -12,6 +12,8 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:open_filex/open_filex.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:crypto/crypto.dart' show md5;
+import 'package:http/http.dart' as http;
 
 import '../api/app_scope.dart';
 import '../api/dto.dart';
@@ -1604,17 +1606,19 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         } else {
           downloadDir = await getDownloadsDirectory();
         }
-      } else {
+      } else if (!Platform.isIOS) {
         downloadDir = await getDownloadsDirectory();
       }
+      // On iOS the Documents folder is what the Files app shows under AskEva.
       downloadDir ??= await getApplicationDocumentsDirectory();
+      final savedWhere = Platform.isIOS ? 'Files › AskEva' : downloadDir.path;
       
       final sanitizedNumber = widget.number.replaceAll(RegExp(r'[^0-9]'), '');
       
       if (format == '.TXT') {
         final file = File("${downloadDir.path}/chat_$sanitizedNumber.txt");
         await file.writeAsString(history);
-        _snack('Saved to: ${file.path}');
+        _snack('Saved to $savedWhere: ${file.uri.pathSegments.last}');
         
         try {
           await OpenFilex.open(file.path);
@@ -1657,7 +1661,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         
         final file = File("${downloadDir.path}/chat_$sanitizedNumber.pdf");
         await file.writeAsBytes(await pdf.save());
-        _snack('Saved to: ${file.path}');
+        _snack('Saved to $savedWhere: ${file.uri.pathSegments.last}');
         
         try {
           await OpenFilex.open(file.path);
@@ -2084,11 +2088,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
 
   Future<void> _startRecording() async {
     try {
-      final status = await Permission.microphone.request();
-      if (!status.isGranted) {
-        _snack('Microphone permission denied. Please enable it in Settings.');
-        return;
-      }
+      if (!await ensureMicPermission(context, _audioRecorder)) return;
 
       final tempDir = await getTemporaryDirectory();
       // Matches web's recorder exactly (MediaRecorder with mimeType
@@ -5559,7 +5559,7 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
   Future<void> _preloadDuration() async {
     if (widget.url.isEmpty) return;
     try {
-      await _player.setSourceUrl(widget.url, mimeType: _guessMimeType(widget.url));
+      await _player.setSource(await _resolveSource());
       final d = await _player.getDuration();
       if (mounted && d != null) setState(() => _duration = d);
     } catch (_) {
@@ -5596,7 +5596,7 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
       // the platform player from auto-detecting the format — pass an
       // explicit mime hint based on the URL (falling back to audio/mp4,
       // what this app's own voice-note recorder produces).
-      await _player.play(UrlSource(widget.url, mimeType: _guessMimeType(widget.url)));
+      await _player.play(await _resolveSource());
     } catch (e) {
       if (kDebugMode) debugPrint('[VoiceMessagePlayer] play failed for ${widget.url}: $e');
       // Fall back to opening the file in an external app rather than a dead
@@ -5612,6 +5612,44 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<Source>? _source;
+
+  /// Shared by the duration preload and play(), so a voice note is fetched
+  /// and converted at most once per bubble.
+  Future<Source> _resolveSource() => _source ??= _loadSource().catchError((Object e) {
+        _source = null; // let the next tap retry after a network failure
+        throw e;
+      });
+
+  /// iOS's AVPlayer can't open Ogg, the container WhatsApp voice notes come
+  /// in, so on iOS those are downloaded and rewrapped as Opus-in-CAF (which
+  /// it does play) in the temp directory. Everything else streams as before.
+  Future<Source> _loadSource() async {
+    final url = widget.url;
+    final mime = _guessMimeType(url);
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    final hasExtension = RegExp(r'\.\w{2,4}$').hasMatch(path);
+    if (!Platform.isIOS || (mime != 'audio/ogg' && hasExtension)) {
+      return UrlSource(url, mimeType: mime);
+    }
+
+    final dir = await getTemporaryDirectory();
+    final cached = File('${dir.path}/voice_${md5.convert(url.codeUnits)}.caf');
+    if (await cached.exists()) return DeviceFileSource(cached.path);
+
+    final res = await http.get(Uri.parse(url));
+    if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}', uri: Uri.parse(url));
+    final Uint8List caf;
+    try {
+      caf = oggOpusToCaf(res.bodyBytes);
+    } on FormatException {
+      // Not Ogg Opus after all (e.g. an extensionless m4a) — stream it.
+      return UrlSource(url, mimeType: mime);
+    }
+    await cached.writeAsBytes(caf, flush: true);
+    return DeviceFileSource(cached.path);
   }
 
   String _fmt(Duration d) {

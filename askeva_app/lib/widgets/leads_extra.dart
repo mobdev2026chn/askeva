@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'dart:async';
 import 'package:record/record.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'mic_permission.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -1929,11 +1929,7 @@ class _NotesSheetState extends State<_NotesSheet> {
 
   Future<void> _startRecording() async {
     try {
-      final status = await Permission.microphone.request();
-      if (!status.isGranted) {
-        appToast(context, 'Microphone permission is required to record audio.', isError: true);
-        return;
-      }
+      if (!await ensureMicPermission(context, _audioRecorder)) return;
 
       final tempDir = await getTemporaryDirectory();
       final path = '${tempDir.path}/audio_note_${DateTime.now().millisecondsSinceEpoch}.m4a';

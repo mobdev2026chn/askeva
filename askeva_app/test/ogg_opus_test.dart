@@ -198,4 +198,32 @@ void main() {
   test('rejects other containers', () {
     expect(() => toOggOpus(Uint8List.fromList('ftypM4A '.codeUnits)), throwsFormatException);
   });
+
+  test('rewraps Ogg Opus as CAF for iOS playback', () {
+    final audio = _audioPackets(37);
+    final caf = oggOpusToCaf(_androidOgg(_opusHead(), audio));
+    expect(String.fromCharCodes(caf, 0, 4), 'caff');
+    // Reading the CAF back must give the same packets and pre-skip.
+    final pages = _expectValidOggOpus(toOggOpus(caf), audio);
+    final head = ByteData.sublistView(pages[0].packets.single);
+    expect(head.getUint16(10, Endian.little), 312);
+    expect(head.getUint32(12, Endian.little), 48000);
+  });
+
+  test('writes per-packet frame counts when packet durations vary', () {
+    // Every third packet is 60 ms instead of 20 ms.
+    final audio = [
+      for (final (i, p) in _audioPackets(30).indexed)
+        if (i % 3 == 0) Uint8List.fromList([11 << 3, ...p.skip(1)]) else p,
+    ];
+    final caf = oggOpusToCaf(_androidOgg(_opusHead(), audio));
+    expect(ByteData.sublistView(caf).getUint32(8 + 12 + 20), 0, reason: 'variable frames per packet');
+    final pages = _parse(toOggOpus(caf));
+    expect([for (final p in pages.skip(2)) ...p.packets], audio);
+    expect(pages.last.granule, 20 * 960 + 10 * 2880);
+  });
+
+  test('rejects non-Ogg input when rewrapping for iOS', () {
+    expect(() => oggOpusToCaf(Uint8List.fromList('ftypM4A and then some bytes'.codeUnits)), throwsFormatException);
+  });
 }

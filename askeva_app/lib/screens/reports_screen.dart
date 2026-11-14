@@ -196,7 +196,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
       await file.writeAsString(csvContent);
 
       if (mounted) {
-        appToast(context, 'CSV Report saved to Downloads: $fileName', isSuccess: true);
+        appToast(context, 'CSV Report saved to ${Platform.isIOS ? 'Files › AskEva' : 'Downloads'}: $fileName', isSuccess: true);
         await OpenFilex.open(filePath);
       }
     } catch (e) {

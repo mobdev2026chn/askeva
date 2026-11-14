@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:record/record.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
+import '../widgets/mic_permission.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -890,11 +890,7 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
   Future<void> _startRecording() async {
     try {
-      final status = await Permission.microphone.request();
-      if (!status.isGranted) {
-        _snack('Microphone permission is required to record audio.');
-        return;
-      }
+      if (!await ensureMicPermission(context, _audioRecorder)) return;
 
       final tempDir = await getTemporaryDirectory();
       final path = '${tempDir.path}/audio_note_${DateTime.now().millisecondsSinceEpoch}.m4a';

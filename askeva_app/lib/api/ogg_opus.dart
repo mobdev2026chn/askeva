@@ -20,7 +20,95 @@ Uint8List toOggOpus(Uint8List input) {
   throw const FormatException('Unrecognised voice note container');
 }
 
+/// Rewraps an Ogg Opus voice note (what WhatsApp sends) as Opus-in-CAF, the
+/// only Opus container iOS's AVPlayer can play. Packets are copied as-is, so
+/// this is a container swap, not a re-encode.
+Uint8List oggOpusToCaf(Uint8List input) {
+  final packets = _oggPackets(input);
+  final head = packets.firstWhere((p) => _hasMagic(p, 'OpusHead'),
+      orElse: () => throw const FormatException('Missing OpusHead'));
+  if (head.length < 19) throw const FormatException('Truncated OpusHead');
+  final audio = packets.where((p) => p.isNotEmpty && !_hasMagic(p, 'OpusHead') && !_hasMagic(p, 'OpusTags')).toList();
+  if (audio.isEmpty) throw const FormatException('Voice note is empty');
+
+  final channels = head[9];
+  final preSkip = ByteData.sublistView(head).getUint16(10, Endian.little);
+  final frames = audio.map(_opusSamples).toList();
+  final total = frames.fold(0, (a, b) => a + b);
+  // Constant frame counts go in the desc chunk; otherwise the packet table
+  // carries each packet's frame count after its size.
+  final framesPerPacket = frames.every((f) => f == frames.first) ? frames.first : 0;
+
+  final pakt = BytesBuilder(copy: false);
+  void varint(int v) {
+    final bytes = <int>[v & 0x7f];
+    while ((v >>= 7) > 0) {
+      bytes.insert(0, 0x80 | (v & 0x7f));
+    }
+    pakt.add(bytes);
+  }
+
+  for (var i = 0; i < audio.length; i++) {
+    varint(audio[i].length);
+    if (framesPerPacket == 0) varint(frames[i]);
+  }
+  final paktTable = pakt.takeBytes();
+  final dataLength = audio.fold(0, (a, p) => a + p.length);
+
+  final out = Uint8List(8 + (12 + 32) + (12 + 24 + paktTable.length) + (12 + 4 + dataLength));
+  final d = ByteData.sublistView(out);
+  var pos = 0;
+  void tag(String s) {
+    out.setAll(pos, s.codeUnits);
+    pos += 4;
+  }
+
+  void chunk(String type, int size) {
+    tag(type);
+    d.setInt64(pos, size);
+    pos += 8;
+  }
+
+  tag('caff');
+  d.setUint16(pos, 1); // version; flags stay 0
+  pos += 4;
+
+  chunk('desc', 32);
+  d.setFloat64(pos, 48000); // Opus always decodes at 48 kHz
+  pos += 8;
+  tag('opus');
+  pos += 4; // format flags
+  pos += 4; // bytes per packet: 0 = variable
+  d.setUint32(pos, framesPerPacket);
+  d.setUint32(pos + 4, channels);
+  pos += 12; // frames per packet, channels, bits per channel (0)
+
+  chunk('pakt', 24 + paktTable.length);
+  d.setInt64(pos, audio.length);
+  d.setInt64(pos + 8, max(0, total - preSkip)); // valid frames
+  d.setInt32(pos + 16, preSkip); // priming frames; remainder stays 0
+  pos += 24;
+  out.setAll(pos, paktTable);
+  pos += paktTable.length;
+
+  chunk('data', 4 + dataLength);
+  pos += 4; // edit count
+  for (final p in audio) {
+    out.setAll(pos, p);
+    pos += p.length;
+  }
+  return out;
+}
+
 Uint8List _fromOgg(Uint8List b) {
+  final packets = _oggPackets(b);
+  final head = packets.firstWhere((p) => _hasMagic(p, 'OpusHead'),
+      orElse: () => throw const FormatException('Missing OpusHead'));
+  final audio = packets.where((p) => p.isNotEmpty && !_hasMagic(p, 'OpusHead') && !_hasMagic(p, 'OpusTags')).toList();
+  return _writeOggOpus(head, audio);
+}
+
+List<Uint8List> _oggPackets(Uint8List b) {
   final packets = <Uint8List>[];
   final pending = BytesBuilder(copy: false);
   var pos = 0;
@@ -39,11 +127,7 @@ Uint8List _fromOgg(Uint8List b) {
     }
     pos = body;
   }
-
-  final head = packets.firstWhere((p) => _hasMagic(p, 'OpusHead'),
-      orElse: () => throw const FormatException('Missing OpusHead'));
-  final audio = packets.where((p) => p.isNotEmpty && !_hasMagic(p, 'OpusHead') && !_hasMagic(p, 'OpusTags')).toList();
-  return _writeOggOpus(head, audio);
+  return packets;
 }
 
 Uint8List _fromCaf(Uint8List b) {
