@@ -34,6 +34,10 @@
 		<string>https</string>
 		<string>http</string>
 	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -44,6 +48,8 @@
 	<string>AskEva needs access to your music library so you can attach audio files to chats.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>AskEva uses the camera to scan business cards into leads and to take photos you send in chats.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>AskEva does not track your location. The photo picker can add the place a photo was taken when you choose to include it in a chat.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>AskEva uses the microphone to record voice notes for chats and leads.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

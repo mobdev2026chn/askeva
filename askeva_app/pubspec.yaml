@@ -68,6 +68,8 @@ dependencies:
   flutter_local_notifications: ^18.0.1
   workmanager: ^0.9.0+3
   pointycastle: ^4.0.0
+  firebase_core: ^5.1.0
+  firebase_messaging: ^17.0.1
 dependency_overrides:
   path_provider_foundation: 2.4.1
   camera_android_camerax: 0.7.4+2

@@ -643,7 +643,10 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
 
           const SizedBox(height: 24),
           _buildFooterLinkAndBranding(),
-          SizedBox(height: MediaQuery.of(context).viewInsets.bottom + MediaQuery.of(context).padding.bottom),
+          // Only the home-indicator inset: the Scaffold already resizes the
+          // body above the keyboard, so adding viewInsets here left a
+          // keyboard-height blank area to scroll into.
+          SizedBox(height: MediaQuery.of(context).padding.bottom),
         ],
       ),
     );

@@ -5,6 +5,7 @@ import 'api/app_scope.dart';
 import 'api/background_notification_service.dart';
 import 'api/global_notification_poller.dart';
 import 'api/local_notification_service.dart';
+import 'api/push_service.dart';
 import 'api/session.dart';
 import 'api/ticketing_repository.dart';
 import 'theme/app_theme.dart';
@@ -50,6 +51,7 @@ Future<void> main() async {
 
   final services = AppServices(session);
   GlobalNotificationPoller.start(services);
+  PushService.init(services); // not awaited: waits on APNs, which can lag launch
 
   runApp(AskEvaApp(services: services));
 }
