@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,6 +6,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 class LocalNotificationService {
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
+
+  /// Payload of the notification the user last tapped, until the app shell
+  /// opens what it points to (see [ChatNotifier.chatPayload]).
+  static final ValueNotifier<String?> tapped = ValueNotifier(null);
 
   static Future<void> init() async {
     if (_initialized) return;
@@ -25,7 +30,13 @@ class LocalNotificationService {
         requestSoundPermission: true,
       );
       const settings = InitializationSettings(android: androidSettings, iOS: iosSettings);
-      await _plugin.initialize(settings);
+      await _plugin.initialize(
+        settings,
+        onDidReceiveNotificationResponse: (r) => tapped.value = r.payload,
+      );
+      // A tap that launched the app from closed is reported here instead.
+      final launch = await _plugin.getNotificationAppLaunchDetails();
+      if (launch?.didNotificationLaunchApp ?? false) tapped.value = launch!.notificationResponse?.payload;
 
       final androidImpl = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
       if (androidImpl != null) {
@@ -77,6 +88,7 @@ class LocalNotificationService {
     required String title,
     required String body,
     String? email,
+    String? payload,
   }) async {
     await init();
     try {
@@ -141,7 +153,7 @@ class LocalNotificationService {
       final details = NotificationDetails(android: androidDetails, iOS: iosDetails);
       final notifId = id ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
 
-      await _plugin.show(notifId, title, body, details);
+      await _plugin.show(notifId, title, body, details, payload: payload);
     } catch (_) {}
   }
 

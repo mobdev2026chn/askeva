@@ -592,54 +592,22 @@ class ChatRepository {
     return indexed.map((e) => e.value).toList();
   }
 
-  /// POST /v1/templates/send/{templateId}/{method}  { toNumber, ... }
+  /// POST /v1/templates/send/{templateId}/intervene — the web live chat's own
+  /// template send: full number in contactNumber, method "single", campaignId
+  /// "chat-send". That is the call that records the template in the
+  /// conversation; the Leads endpoint (/lead-configuration/send-template) this
+  /// used to try first sent it as a lead message, so it never showed in chat.
   Future<void> sendTemplate(String templateId, Map<String, dynamic> data, {String method = 'intervene'}) async {
-    final rawNumber = (data['contactNumber'] ?? data['mobile'] ?? data['toNumber'] ?? '').toString();
-    final cleanDigits = rawNumber.replaceAll(RegExp(r'\D'), '');
+    final digits = (data['toNumber'] ?? data['fullMobile'] ?? data['contactNumber'] ?? '').toString().replaceAll(RegExp(r'\D'), '');
+    final fullNumber = digits.length == 10 ? '91$digits' : digits;
 
-    String countryCode = (data['countryCode'] ?? '91').toString();
-    String mobile = cleanDigits;
-
-    if (cleanDigits.startsWith('91') && cleanDigits.length == 12) {
-      countryCode = '91';
-      mobile = cleanDigits.substring(2);
-    } else if (cleanDigits.startsWith('1') && cleanDigits.length == 11) {
-      countryCode = '1';
-      mobile = cleanDigits.substring(1);
-    } else if (cleanDigits.length == 10) {
-      countryCode = '91';
-      mobile = cleanDigits;
-    }
-
-    final fullMobile = cleanDigits.length == 10 ? '$countryCode$mobile' : cleanDigits;
-
-    final body = Map<String, dynamic>.from(data);
-    body['templateId'] = templateId;
-    body['countryCode'] = countryCode;
-    body['contactNumber'] = mobile;
-    body['mobile'] = mobile;
-    body['toNumber'] = fullMobile;
-    body['fullMobile'] = fullMobile;
-    body['userNumber'] = fullMobile;
-
-    final endpoints = [
-      '/lead-configuration/send-template',
-      '/templates/send/$templateId/$method',
-      '/templates/send/$templateId/single',
-      '/templates/send/$templateId/intervene',
-      '/templates/send/$templateId/broadcast',
-    ];
-
-    Object? lastErr;
-    for (final ep in endpoints) {
-      try {
-        await client.post(ep, body: body);
-        return;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-    if (lastErr != null) throw lastErr;
+    final body = Map<String, dynamic>.from(data)
+      ..removeWhere((k, _) => const {'mobile', 'toNumber', 'fullMobile', 'userNumber', 'templateId'}.contains(k))
+      ..['countryCode'] = (data['countryCode'] ?? '91').toString()
+      ..['contactNumber'] = fullNumber
+      ..['method'] = 'single'
+      ..['campaignId'] = 'chat-send';
+    await client.post('/templates/send/$templateId/$method', body: body);
   }
 
   /// GET /v1/exotel/call-logs?page=&limit= -> { data:[] }

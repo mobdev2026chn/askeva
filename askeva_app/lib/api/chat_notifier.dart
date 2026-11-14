@@ -89,6 +89,23 @@ class ChatNotifier {
     };
   }
 
+  /// Notification payload that opens [number]'s chat when tapped.
+  static String chatPayload(String number, String name) => jsonEncode({'chat': number, 'name': name});
+
+  /// The chat a tapped notification's payload points to, if any.
+  static ({String number, String name})? chatFromPayload(String? payload) {
+    if (payload == null) return null;
+    try {
+      final m = jsonDecode(payload);
+      final number = m is Map ? '${m['chat'] ?? ''}' : '';
+      if (number.isEmpty) return null;
+      final name = '${m['name'] ?? ''}'.trim();
+      return (number: number, name: name.isEmpty ? number : name);
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> rememberNotified(String number, String text) async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(lastNotifiedKey);
@@ -126,6 +143,7 @@ class ChatNotifier {
         title: name.isNotEmpty ? name : number,
         body: body,
         email: _session?.email,
+        payload: chatPayload(number, name),
       );
       await rememberNotified(number, body);
     } catch (_) {}

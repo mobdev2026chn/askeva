@@ -189,7 +189,13 @@ class ApiClient {
     if (kDebugMode) debugPrint('API POST(text) $uri -> ${resp.statusCode}');
     if (resp.statusCode >= 200 && resp.statusCode < 300) return resp.body;
     _handleAuthFailure(resp.statusCode, _errorCode(resp.body), auth: auth);
-    throw ApiException('Request failed (${resp.statusCode})', statusCode: resp.statusCode);
+    var msg = 'Request failed (${resp.statusCode})';
+    try {
+      final b = jsonDecode(resp.body);
+      final m = b is Map ? (b['message'] ?? b['msg'] ?? b['error']) : null;
+      if (m is String && m.isNotEmpty) msg = m;
+    } catch (_) {}
+    throw ApiException(msg, statusCode: resp.statusCode);
   }
 
   /// Multipart upload of [bytes] under form field [field]; returns decoded JSON.

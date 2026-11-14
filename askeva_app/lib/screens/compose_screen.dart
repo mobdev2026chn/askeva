@@ -487,32 +487,19 @@ class _ComposeScreenState extends State<ComposeScreen> {
             : Container(
                 width: double.infinity,
                 decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.evaGreen200)),
-                child: Stack(children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(15, 15, 40, 15),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                        decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(999)),
-                        child: Text(_template!.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(_template!.message.isEmpty ? '[${_template!.headerType} template]' : _template!.message, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2, height: 1.4)),
-                    ]),
-                  ),
-                  Positioned(
-                    top: 4,
-                    right: 4,
-                    child: InkWell(
-                      onTap: _pickTemplate,
-                      borderRadius: BorderRadius.circular(8),
-                      child: const Padding(
-                        padding: EdgeInsets.all(6),
-                        child: Icon(Icons.edit_outlined, size: 16, color: AppColors.ink3),
-                      ),
+                // Tapping the box re-opens the template picker.
+                child: Padding(
+                  padding: const EdgeInsets.all(15),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(999)),
+                      child: Text(_template!.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
                     ),
-                  ),
-                ]),
+                    const SizedBox(height: 8),
+                    Text(_template!.message.isEmpty ? '[${_template!.headerType} template]' : _template!.message, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2, height: 1.4)),
+                  ]),
+                ),
               ),
       ),
     ]);

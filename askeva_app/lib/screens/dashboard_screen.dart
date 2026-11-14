@@ -234,7 +234,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final isGreen = quality.toUpperCase() == 'GREEN';
     final tier = (p['tier'] ?? 'tier_3').toString();
     final limit = tierMsgLimit(tier);
-    final tierText = limit == null ? '$tier: UNLIMITED' : '$tier: MSG_$limit LIMIT';
+    final tierText = limit == null ? 'Unlimited' : '$limit';
     Widget item(IconData icon, String k, Widget v, {required bool right, required bool bottom}) {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 17),
@@ -310,7 +310,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Row(
               children: [
                 Expanded(child: item(Icons.flag_rounded, 'Quality Rating', val(qualityLabel, dot: isGreen ? AppColors.evaGreen : AppColors.warning, live: true), right: true, bottom: false)),
-                Expanded(child: item(Icons.forum_rounded, 'Messaging Tier', val(tierText, maxLines: 2), right: false, bottom: false)),
+                Expanded(child: item(Icons.forum_rounded, 'Messaging Tier', val(tierText), right: false, bottom: false)),
               ],
             ),
           ),
@@ -937,36 +937,19 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
           Row(
             children: [
               Expanded(child: Text(_reportLabel(), style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink))),
-              GestureDetector(
-                onTap: _pickRange,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE8F6F2),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFFB5E4D8)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _range == null
-                            ? 'Start .. → End d...'
-                            : '${_range!.start.month}/${_range!.start.day} → ${_range!.end.month}/${_range!.end.day}',
-                        style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-                      ),
-                      const SizedBox(width: 6),
-                      if (_range == null)
-                        const Icon(Icons.calendar_today_rounded, size: 13, color: Color(0xFF0E8779))
-                      else
-                        GestureDetector(
-                          onTap: () {
-                            setState(() => _range = null);
-                            _load();
-                          },
-                          child: const Icon(Icons.close_rounded, size: 14, color: Color(0xFF0E8779)),
-                        ),
-                    ],
+              // The picked range shows in the label; a ⋮ period clears it.
+              Tooltip(
+                message: 'Choose dates',
+                child: GestureDetector(
+                  onTap: _pickRange,
+                  child: Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: _range == null ? const Color(0xFFE8F6F2) : const Color(0xFF0E8779),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: _range == null ? const Color(0xFFB5E4D8) : const Color(0xFF0E8779)),
+                    ),
+                    child: Icon(Icons.calendar_today_rounded, size: 16, color: _range == null ? const Color(0xFF0E8779) : Colors.white),
                   ),
                 ),
               ),

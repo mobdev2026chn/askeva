@@ -5,6 +5,7 @@ import '../theme/app_typography.dart';
 
 import '../api/app_scope.dart';
 import '../api/chat_notifier.dart';
+import '../api/local_notification_service.dart';
 import '../api/session.dart';
 import '../theme/app_theme.dart';
 import '../screens/dashboard_screen.dart';
@@ -24,6 +25,7 @@ import '../screens/login_screen.dart';
 import 'app_nav.dart';
 import 'app_sidebar.dart';
 import 'nav_access.dart';
+import '../widgets/conversation_launch.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments, showLogoutDialog;
 import '../widgets/password_dialogs.dart' show showSetNewPasswordDialog;
 import '../widgets/settings_extra.dart' show SecurityScreen, consumeLegacyLocal2fa;
@@ -62,8 +64,28 @@ class _AppShellState extends State<AppShell> {
       AppScope.of(context).auth.fetchUserRole().catchError((_) => <String, dynamic>{});
       // Phone notifications for incoming chat messages, on every screen.
       ChatNotifier.start(AppScope.of(context).session);
+      // Tapped chat notifications open that chat, including the tap that
+      // launched the app.
+      LocalNotificationService.tapped.addListener(_openTappedChat);
+      _openTappedChat();
       _checkPasswordAndSecurity();
     });
+  }
+
+  @override
+  void dispose() {
+    LocalNotificationService.tapped.removeListener(_openTappedChat);
+    super.dispose();
+  }
+
+  void _openTappedChat() {
+    final chat = ChatNotifier.chatFromPayload(LocalNotificationService.tapped.value);
+    if (chat == null || !mounted) return;
+    LocalNotificationService.tapped.value = null;
+    if (!_canOpen(AppScope.of(context).session, AppRoute.chats)) return;
+    final open = ChatNotifier.openConversation;
+    if (open != null && ChatNotifier.sameNumber(open, chat.number)) return; // already on screen
+    openConversationByNumber(context, name: chat.name, number: chat.number);
   }
 
   /// After a forgot-password OTP sign-in, the web app's blocking "Set a New

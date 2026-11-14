@@ -543,8 +543,23 @@ class ReportsRepository {
     return null;
   }
 
-  /// GET /v1/campaigns  or  GET /v1/users/campaigns
+  /// Broadcast Logs: every campaign except the ones that came from a schedule,
+  /// which belong to Schedule Reports instead.
   Future<List<BroadcastCampaign>> fetchBroadcastCampaigns() async {
+    final res = await Future.wait([_fetchAllCampaigns(), _fetchScheduledCampaignIds()]);
+    final all = res[0] as List<BroadcastCampaign>;
+    final scheduledIds = res[1] as Set<String>;
+    return all.where((c) => !_isScheduled(c, scheduledIds)).toList();
+  }
+
+  /// Schedules name their campaign by campaignId (e.g. CAMP-41735), which a
+  /// campaign record carries as its id or only as its name.
+  static bool _isScheduled(BroadcastCampaign c, Set<String> scheduledIds) =>
+      scheduledIds.contains(c.id) || scheduledIds.contains(c.campaignName);
+
+  /// GET /v1/campaigns  or  GET /v1/users/campaigns — broadcast and scheduled
+  /// campaigns alike.
+  Future<List<BroadcastCampaign>> _fetchAllCampaigns() async {
     final paths = [
       '/campaigns',
       '${ApiConfig.baseUrl}/v1/campaigns',
@@ -947,7 +962,7 @@ class ReportsRepository {
   }
 
   /// "Schedule Reports" on the web app is NOT its own record set — it's the
-  /// same campaign list Broadcast Logs uses, narrowed down to only the
+  /// full campaign list, narrowed down to only the
   /// campaigns that originated from a schedule (GET
   /// /v1/templates/getSchedules/..., excluding cancelled). Reusing the raw
   /// "all campaigns" list without that filter — which is what the old
@@ -957,8 +972,8 @@ class ReportsRepository {
     try {
       final scheduledIds = await _fetchScheduledCampaignIds();
       if (scheduledIds.isNotEmpty) {
-        final allCampaigns = await fetchBroadcastCampaigns();
-        final filtered = allCampaigns.where((c) => scheduledIds.contains(c.id)).toList();
+        final allCampaigns = await _fetchAllCampaigns();
+        final filtered = allCampaigns.where((c) => _isScheduled(c, scheduledIds)).toList();
         if (filtered.isNotEmpty) return filtered;
       }
     } catch (e) {

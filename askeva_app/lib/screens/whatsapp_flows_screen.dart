@@ -519,7 +519,7 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                       DataColumn(label: Text('Flow name', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
                       DataColumn(label: Text('Status', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
                       DataColumn(label: Text('Responses', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
-                      DataColumn(label: Text('Action', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
+                      // No Action column in the app: publishing and deleting flows happen on the web.
                     ],
                     rows: pageFlows.map((flow) {
                       return DataRow(cells: [
@@ -539,7 +539,6 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                             ),
                           ),
                         ),
-                        DataCell(_flowActionMenu(flow)),
                       ]);
                     }).toList(),
                   ),

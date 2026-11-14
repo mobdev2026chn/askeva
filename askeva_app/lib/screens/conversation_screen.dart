@@ -17,6 +17,7 @@ import '../api/app_scope.dart';
 import '../api/dto.dart';
 import '../api/chat_notifier.dart';
 import '../api/local_notification_service.dart';
+import '../api/ogg_opus.dart';
 import '../theme/app_assets.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
@@ -229,10 +230,20 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     _scrollToBottom(force: true);
   }
 
+  /// Contact details, from the header's avatar or name.
+  Future<void> _openContactProfile() async {
+    await showConversationProfile(context, name: widget.name, number: widget.number, sessionClosed: _sessionClosed);
+    if (mounted) {
+      await _checkMuted();
+      _reload();
+    }
+  }
+
+  // The message list is reversed: offset 0 is the latest message.
   bool get _isNearBottom {
     if (!_scrollController.hasClients) return true;
     final pos = _scrollController.position;
-    return pos.pixels >= (pos.maxScrollExtent - 120);
+    return pos.pixels <= pos.minScrollExtent + 120;
   }
 
   void _onScroll() {
@@ -254,32 +265,19 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     }
   }
 
+  /// Back to the latest message. The list is reversed, so that is offset 0 and
+  /// stays put while images/videos/audio above it finish loading and grow.
   void _scrollToBottom({bool animate = false, bool force = false}) {
     if (!force && !_isNearBottom) return;
-    void jumpToMax() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
-      final max = _scrollController.position.maxScrollExtent;
+      final bottom = _scrollController.position.minScrollExtent;
       if (animate) {
-        _scrollController.animateTo(max, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+        _scrollController.animateTo(bottom, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
       } else {
-        _scrollController.jumpTo(max);
+        _scrollController.jumpTo(bottom);
       }
-    }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) => jumpToMax());
-    if (!force) return;
-    // Bubbles with images/videos/audio players grow taller after their own
-    // async content finishes loading — a single post-frame jump lands at
-    // the bottom of that moment's (shorter) layout, then new height gets
-    // added above the viewport once media loads, which looked like opening
-    // the chat scrolled into "past" messages instead of the true latest.
-    // Re-snap a few more times shortly after to catch that late growth.
-    for (final delay in const [120, 300, 600, 1000]) {
-      Future.delayed(Duration(milliseconds: delay), () {
-        if (!mounted || !_scrollController.hasClients) return;
-        if (_isNearBottom) jumpToMax();
-      });
-    }
+    });
   }
 
   void _updateSearchOccurrences(String query) {
@@ -399,7 +397,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     if (targetIndex != -1 && _scrollController.hasClients) {
       final total = msgs.length;
       final max = _scrollController.position.maxScrollExtent;
-      final targetOffset = (total > 1 ? (targetIndex / (total - 1)) * max : 0.0).clamp(0.0, max);
+      // Offsets count up from the latest message (reversed list).
+      final fromLatest = total - 1 - targetIndex;
+      final targetOffset = (total > 1 ? (fromLatest / (total - 1)) * max : 0.0).clamp(0.0, max);
       _scrollController.animateTo(
         targetOffset,
         duration: const Duration(milliseconds: 280),
@@ -688,6 +688,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 title: widget.name,
                 body: body,
                 email: email,
+                payload: ChatNotifier.chatPayload(widget.number, widget.name),
               );
               ChatNotifier.rememberNotified(widget.number, body);
             }
@@ -904,17 +905,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                       : Row(
                           children: [
                             IconButton(onPressed: () => Navigator.of(context).pop(_templateSent || _manuallyIntervened), icon: const Icon(Icons.chevron_left_rounded, color: Colors.white, size: 28)),
-                            InitialsAvatar(initials: _initials(widget.name), color: color, size: 40, radius: 20),
+                            GestureDetector(
+                              onTap: _openContactProfile,
+                              child: InitialsAvatar(initials: _initials(widget.name), color: color, size: 40, radius: 20),
+                            ),
                             const SizedBox(width: 10),
                             Expanded(
                               child: GestureDetector(
-                                onTap: () async {
-                                  await showConversationProfile(context, name: widget.name, number: widget.number, sessionClosed: _sessionClosed);
-                                  if (mounted) {
-                                    await _checkMuted();
-                                    _reload();
-                                  }
-                                },
+                                onTap: _openContactProfile,
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   mainAxisAlignment: MainAxisAlignment.center,
@@ -1007,11 +1005,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                                       setState(() => _reactingMessageId = null);
                                     }
                                   },
+                                  // Reversed so the chat opens on, and stays anchored to, the
+                                  // latest message like WhatsApp; children are newest-first.
                                   child: ListView(
                                     controller: _scrollController,
+                                    reverse: true,
                                     physics: const AlwaysScrollableScrollPhysics(),
                                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-                                    children: _withSeparators(msgs),
+                                    children: _withSeparators(msgs).reversed.toList(),
                                   ),
                                 ),
                               );
@@ -2097,7 +2098,10 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       // but the backend's voice-note upload path only accepts OGG/Opus,
       // which is why every mobile-recorded clip failed with "Media upload
       // error" while web-recorded ones (already OGG/Opus) went through.
-      final path = '${tempDir.path}/audio_${DateTime.now().millisecondsSinceEpoch}.ogg';
+      // iOS can only record Opus into CAF; both platforms' files are rebuilt
+      // as proper Ogg Opus before upload (see toOggOpus).
+      final ext = Platform.isIOS ? 'caf' : 'ogg';
+      final path = '${tempDir.path}/audio_${DateTime.now().millisecondsSinceEpoch}.$ext';
 
       await _audioRecorder.start(
         const RecordConfig(encoder: AudioEncoder.opus, sampleRate: 16000, numChannels: 1),
@@ -2176,8 +2180,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         return;
       }
 
-      final bytes = await file.readAsBytes();
-      final filename = path.split('/').last;
+      final bytes = toOggOpus(await file.readAsBytes());
+      final filename = path.split('/').last.replaceFirst(RegExp(r'\.\w+$'), '.ogg');
 
       setState(() => _sending = true);
       _snack('Uploading voice note...');
@@ -2549,10 +2553,15 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (context, setSheetState) {
+          // Sit above the keyboard, no taller than the space left beside it.
+          final media = MediaQuery.of(context);
+          final keyboard = media.viewInsets.bottom;
+          final room = media.size.height - keyboard - media.padding.top - 16;
           return Container(
+            margin: EdgeInsets.only(bottom: keyboard),
             decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-            padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(sheetCtx).padding.bottom + 20),
-            constraints: BoxConstraints(maxHeight: MediaQuery.of(sheetCtx).size.height * 0.8),
+            padding: EdgeInsets.fromLTRB(16, 16, 16, keyboard > 0 ? 16 : media.padding.bottom + 20),
+            constraints: BoxConstraints(maxHeight: room < media.size.height * 0.8 ? room : media.size.height * 0.8),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2588,130 +2597,141 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                     ],
                   ),
                   const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEAF9E6),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0xFFD3F2CD)),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 42, height: 42,
-                          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
-                          alignment: Alignment.center,
-                          child: const Icon(Icons.text_fields_rounded, color: AppColors.evaGreenDeep, size: 20),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text((_activeTemplate!['name'] ?? 'template').toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                              const SizedBox(height: 2),
-                              Text('${_activeTemplate!['category'] ?? 'Marketing'} · ${(_activeTemplate!['components'] is List ? _extractVariables((_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? '').length : 1)} variable', style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: _extractVariables((_activeTemplate!['components'] is List)
-                        ? (_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? ''
-                        : (_activeTemplate!['message'] ?? _activeTemplate!['text'] ?? '').toString()).map((v) {
-                      final isSel = _selectedVariable == v;
-                      return GestureDetector(
-                        onTap: () {
-                          setSheetState(() {
-                            _selectedVariable = v;
-                          });
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: isSel ? const Color(0xFFEAF9E6) : Colors.transparent,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(color: isSel ? AppColors.evaGreenDeep : AppColors.line, width: 1.2),
-                          ),
-                          child: Text(
-                            '{{$v}}',
-                            style: AppText.poppins(
-                              size: 12.5,
-                              weight: isSel ? FontWeight.w800 : FontWeight.w600,
-                              color: isSel ? AppColors.evaGreenDeep : AppColors.ink3,
+                  // The form scrolls between the fixed header and the Use template
+                  // button, so the field being typed in stays above the keyboard.
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEAF9E6),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFD3F2CD)),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 42, height: 42,
+                                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
+                                  alignment: Alignment.center,
+                                  child: const Icon(Icons.text_fields_rounded, color: AppColors.evaGreenDeep, size: 20),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text((_activeTemplate!['name'] ?? 'template').toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
+                                      const SizedBox(height: 2),
+                                      Text('${_activeTemplate!['category'] ?? 'Marketing'} · ${(_activeTemplate!['components'] is List ? _extractVariables((_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? '').length : 1)} variable', style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: AppColors.line),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.edit_outlined, size: 14, color: AppColors.ink3),
-                            const SizedBox(width: 6),
-                            Text('Enter value', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
-                            const SizedBox(width: 4),
-                            const Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: AppColors.ink3),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextField(
-                          key: ValueKey(_selectedVariable),
-                          controller: TextEditingController(text: _variableValues[_selectedVariable] ?? '')
-                            ..selection = TextSelection.fromPosition(TextPosition(offset: (_variableValues[_selectedVariable] ?? '').length)),
-                          onChanged: (val) {
-                            setSheetState(() {
-                              _variableValues[_selectedVariable] = val;
-                            });
-                          },
-                          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                          decoration: InputDecoration(
-                            hintText: 'Value for {{$_selectedVariable}}',
-                            hintStyle: AppText.poppins(size: 12.5, color: AppColors.ink4),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                            filled: true,
-                            fillColor: AppColors.surface2,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                          const SizedBox(height: 16),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
+                            children: _extractVariables((_activeTemplate!['components'] is List)
+                                ? (_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? ''
+                                : (_activeTemplate!['message'] ?? _activeTemplate!['text'] ?? '').toString()).map((v) {
+                              final isSel = _selectedVariable == v;
+                              return GestureDetector(
+                                onTap: () {
+                                  setSheetState(() {
+                                    _selectedVariable = v;
+                                  });
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: isSel ? const Color(0xFFEAF9E6) : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(18),
+                                    border: Border.all(color: isSel ? AppColors.evaGreenDeep : AppColors.line, width: 1.2),
+                                  ),
+                                  child: Text(
+                                    '{{$v}}',
+                                    style: AppText.poppins(
+                                      size: 12.5,
+                                      weight: isSel ? FontWeight.w800 : FontWeight.w600,
+                                      color: isSel ? AppColors.evaGreenDeep : AppColors.ink3,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
                           ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Text('Preview', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                  const SizedBox(height: 6),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEAF9E6),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: RichText(
-                      text: TextSpan(
-                        children: _buildPreviewSpans(
-                          ((_activeTemplate!['components'] is List)
-                              ? (_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? ''
-                              : (_activeTemplate!['message'] ?? _activeTemplate!['text'] ?? '').toString()).toString(),
-                          _variableValues,
-                        ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surface,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: AppColors.line),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.edit_outlined, size: 14, color: AppColors.ink3),
+                                    const SizedBox(width: 6),
+                                    Text('Enter value', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
+                                    const SizedBox(width: 4),
+                                    const Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: AppColors.ink3),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: TextField(
+                                  key: ValueKey(_selectedVariable),
+                                  controller: TextEditingController(text: _variableValues[_selectedVariable] ?? '')
+                                    ..selection = TextSelection.fromPosition(TextPosition(offset: (_variableValues[_selectedVariable] ?? '').length)),
+                                  onChanged: (val) {
+                                    setSheetState(() {
+                                      _variableValues[_selectedVariable] = val;
+                                    });
+                                  },
+                                  style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
+                                  decoration: InputDecoration(
+                                    hintText: 'Value for {{$_selectedVariable}}',
+                                    hintStyle: AppText.poppins(size: 12.5, color: AppColors.ink4),
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                    filled: true,
+                                    fillColor: AppColors.surface2,
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          Text('Preview', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
+                          const SizedBox(height: 6),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEAF9E6),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: RichText(
+                              text: TextSpan(
+                                children: _buildPreviewSpans(
+                                  ((_activeTemplate!['components'] is List)
+                                      ? (_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? ''
+                                      : (_activeTemplate!['message'] ?? _activeTemplate!['text'] ?? '').toString()).toString(),
+                                  _variableValues,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -2762,7 +2782,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                             'toNumber': rawNumber.length == 10 ? '91$mobile' : rawNumber,
                             'fullMobile': rawNumber.length == 10 ? '91$mobile' : rawNumber,
                             'method': 'single',
-                            'campaignId': 'intervene-send',
+                            'campaignId': 'chat-send',
                             'header': finalSentence,
                             'templateId': id,
                             ..._variableValues,
@@ -2997,7 +3017,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                                              'toNumber': rawNumber.length == 10 ? '91$mobile' : rawNumber,
                                              'fullMobile': rawNumber.length == 10 ? '91$mobile' : rawNumber,
                                              'method': 'single',
-                                             'campaignId': 'intervene-send',
+                                             'campaignId': 'chat-send',
                                              'header': body.toString(),
                                              'templateId': id,
                                            };

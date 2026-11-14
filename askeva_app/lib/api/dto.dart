@@ -1704,6 +1704,11 @@ class NotificationDto {
 
   factory NotificationDto.fromJson(Map<String, dynamic> j) {
     final typeStr = (j['type'] ?? j['notificationType'] ?? j['data']?['actionType'] ?? 'general').toString().toLowerCase();
+    // Like the web: the title and grouping follow `type`, which can be just the
+    // module ("appointment"), but the message follows the specific event in
+    // `notificationType` ("appointment_created"). Wording it by `type` alone
+    // left such records with only the generic fallback text.
+    final eventStr = (j['notificationType'] ?? j['type'] ?? j['data']?['actionType'] ?? 'general').toString().toLowerCase();
     final isReadVal = j['isRead'] ?? false;
     final rawCreated = j['createdAt'] ?? j['sentAt'];
     DateTime? created;
@@ -1758,7 +1763,7 @@ class NotificationDto {
     // Compute UI Body if empty
     var finalBody = (j['body'] ?? j['message'] ?? j['description'] ?? '').toString();
     if (finalBody.isEmpty) {
-      finalBody = _generateBody(typeStr, nestedData);
+      finalBody = _generateBody(eventStr, nestedData);
     }
     if (finalBody.isEmpty) {
       finalBody = 'A recent system event occurred';

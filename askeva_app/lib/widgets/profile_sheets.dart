@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../api/api_client.dart' show ApiException;
 import '../api/app_scope.dart';
 import '../screens/payment_webview_screen.dart';
 import '../theme/app_colors.dart';
@@ -80,13 +83,16 @@ int planPriceValue(String name, String validity, String startDate) {
   return table[3]!;
 }
 
-Future<void> showRenewPlanSheet(BuildContext context, {String planName = 'ecommerce'}) {
-  return showModalBottomSheet(
+/// Completes once any online payment started from the sheet has left the
+/// gateway, so the caller can refresh the plan afterwards.
+Future<void> showRenewPlanSheet(BuildContext context, {String planName = 'ecommerce'}) async {
+  final payment = await showModalBottomSheet<Future<void>>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
     builder: (_) => _RenewPlanSheet(planName: planName),
   );
+  await payment;
 }
 
 class _RenewPlanSheet extends StatefulWidget {
@@ -96,22 +102,33 @@ class _RenewPlanSheet extends StatefulWidget {
   State<_RenewPlanSheet> createState() => _RenewPlanSheetState();
 }
 
-class _RenewPlanSheetState extends State<_RenewPlanSheet> {
+class _RenewPlanSheetState extends State<_RenewPlanSheet> with _PlanPayment<_RenewPlanSheet> {
   int _option = 2; // 3 / 6 / 12 months
   int _method = 1; // Wallet / Online
 
   static const _termMonths = [3, 6, 12];
+  // The web's billing period for each of _termMonths.
+  static const _terms = ['3month', '6month', 'yearly'];
 
-  String get _planTitle {
-    final n = widget.planName;
-    if (n.isEmpty) return 'Plan';
-    return '${n[0].toUpperCase()}${n.substring(1)}';
+  /// Catalog key of the plan being bought; unknown names show (and pay) ecommerce.
+  String get _planKey {
+    final n = widget.planName.toLowerCase();
+    return kPlanPrices.containsKey(n) ? n : 'ecommerce';
   }
+
+  String get _planTitle => _cap(_planKey);
+
+  @override
+  String get currentPlan => AppScope.of(context).session.planName;
+
+  // The sheet also serves upgrades (e.g. Standard → Enterprises from Catalog).
+  @override
+  bool get isRenewal => _planKey == currentPlan;
 
   /// Per-term options computed from the real catalog (savings vs the 3-month
   /// monthly rate), so totals match the web exactly (e.g. ecommerce 12mo ₹23,988).
   List<({String months, String perMo, String total, String? save})> get _options {
-    final table = kPlanPrices[widget.planName.toLowerCase()] ?? kPlanPrices['ecommerce']!;
+    final table = kPlanPrices[_planKey]!;
     final base = table[3]! / 3; // 3-month monthly rate = baseline
     return [
       for (final t in _termMonths)
@@ -228,16 +245,12 @@ class _RenewPlanSheetState extends State<_RenewPlanSheet> {
                   color: Colors.transparent,
                   child: InkWell(
                     borderRadius: BorderRadius.circular(14),
-                    onTap: () async {
-                      final months = _options[_option].months;
-                      try {
-                        await AppScope.of(context).auth.fetchProfile();
-                        await AppScope.of(context).auth.fetchUserPlan();
-                      } catch (_) {}
-                      if (!context.mounted) return;
-                      Navigator.of(context).pop();
-                      appToast(context, 'Plan renewed · $months ($total)', isSuccess: true);
-                    },
+                    onTap: _busy
+                        ? null
+                        : () {
+                            final term = _terms[_option];
+                            _method == 0 ? _payWallet(_planKey, term) : _payOnline(_planKey, term);
+                          },
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 16),
                       child: Row(
@@ -345,6 +358,7 @@ class _RenewPlanSheetState extends State<_RenewPlanSheet> {
 
 /// [currentPlan] / [validity] / [startDate] come from the live user plan;
 /// renewal shows the current tier and above, upgrade shows strictly higher.
+/// Completes once any online payment has left the gateway.
 Future<void> showPlansSheet(
   BuildContext context, {
   required String currentPlan,
@@ -352,8 +366,8 @@ Future<void> showPlansSheet(
   required String startDate,
   required void Function(String) toast,
   bool isRenewal = true,
-}) {
-  return showModalBottomSheet(
+}) async {
+  final payment = await showModalBottomSheet<Future<void>>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
@@ -365,6 +379,7 @@ Future<void> showPlansSheet(
       isRenewal: isRenewal,
     ),
   );
+  await payment;
 }
 
 class _PlansSheet extends StatefulWidget {
@@ -382,12 +397,18 @@ class _PlansSheet extends StatefulWidget {
   State<_PlansSheet> createState() => _PlansSheetState();
 }
 
-class _PlansSheetState extends State<_PlansSheet> {
+class _PlansSheetState extends State<_PlansSheet> with _PlanPayment<_PlansSheet> {
   String _term = '3month';
   String? _selected;
-  bool _busy = false;
 
-  void _toast(String m) => appToast(context, m);
+  @override
+  bool get isRenewal => widget.isRenewal;
+
+  @override
+  String get currentPlan => widget.currentPlan;
+
+  @override
+  void notifyClosed(BuildContext pageContext, String message) => widget.toast(message);
 
   int _level(String name) => kPlanMeta[name.toLowerCase()]?.level ?? 0;
 
@@ -455,9 +476,9 @@ class _PlansSheetState extends State<_PlansSheet> {
                       for (final p in plans) ...[_planCard(p), const SizedBox(height: 14)],
                       const SizedBox(height: 4),
                       Row(children: [
-                        Expanded(child: _payButton('Pay with Wallet', Icons.account_balance_wallet_rounded, _payWallet)),
+                        Expanded(child: _payButton('Pay with Wallet', Icons.account_balance_wallet_rounded, () => _payWallet(_selected!, _term))),
                         const SizedBox(width: 12),
-                        Expanded(child: _payButton('Pay Online', Icons.credit_card_rounded, _payOnline)),
+                        Expanded(child: _payButton('Pay Online', Icons.credit_card_rounded, () => _payOnline(_selected!, _term))),
                       ]),
                       const SizedBox(height: 20),
                       _featuresTable(plans),
@@ -608,13 +629,37 @@ class _PlansSheetState extends State<_PlansSheet> {
     );
   }
 
+}
+
+/// Pay with Wallet / Pay Online for a plan term — the web RateLimitModal
+/// (POST /users/paywallet and /users/pay-online), shared by the Renew Plan and
+/// Plans sheets. An online payment closes the sheet with the gateway visit as
+/// its result, so whoever opened the sheet can wait for it.
+mixin _PlanPayment<T extends StatefulWidget> on State<T> {
+  bool _busy = false;
+
+  /// Renewing the current plan, as opposed to moving to another one.
+  bool get isRenewal;
+  String get currentPlan;
+
+  /// Feedback once the sheet has closed, on the page underneath.
+  void notifyClosed(BuildContext pageContext, String message) => appToast(pageContext, message);
+
+  Future<void> _refreshPlan(BuildContext context) async {
+    final auth = AppScope.of(context).auth;
+    try {
+      await auth.fetchProfile();
+      await auth.fetchUserPlan();
+    } catch (_) {}
+  }
+
   Future<bool> _confirm(String body) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         backgroundColor: AppColors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(widget.isRenewal ? 'Confirm Renewal' : 'Confirm Upgrade', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+        title: Text(isRenewal ? 'Confirm Renewal' : 'Confirm Upgrade', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
         content: Text(body, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5)),
         actions: [
           TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.danger))),
@@ -625,72 +670,76 @@ class _PlansSheetState extends State<_PlansSheet> {
     return ok ?? false;
   }
 
-  Future<void> _payWallet() async {
-    final name = _selected;
-    if (name == null) return;
-    final price = kPlanPrices[name]![_termMonthsOf(_term)]!;
-    if (!await _confirm('${widget.isRenewal ? 'Renew' : 'Upgrade to'} the $name plan for ${_termLabel(_term)}?\n\nAmount: ${inr(price)} (from wallet)\n\nThe wallet amount cannot be reverted.')) return;
+  /// [term] is the web billing period: '3month', '6month' or 'yearly'.
+  Future<void> _payWallet(String name, String term) async {
+    final price = kPlanPrices[name]![_termMonthsOf(term)]!;
+    if (!await _confirm('${isRenewal ? 'Renew' : 'Upgrade to'} the $name plan for ${_termLabel(term)}?\n\nAmount: ${inr(price)} (from wallet)\n\nThe wallet amount cannot be reverted.')) return;
     if (!mounted) return;
     setState(() => _busy = true);
     try {
       final res = await AppScope.of(context).payments.payWithWallet(
             planName: name,
             price: price,
-            billingPeriod: _term,
-            isSamePlan: name.toLowerCase() == widget.currentPlan.toLowerCase(),
+            billingPeriod: term,
+            isSamePlan: name.toLowerCase() == currentPlan.toLowerCase(),
           );
       if (!mounted) return;
       final ok = res['success'] == true;
-      if (ok) {
-        try {
-          await AppScope.of(context).auth.fetchProfile();
-          await AppScope.of(context).auth.fetchUserPlan();
-        } catch (_) {}
-      }
+      if (ok) await _refreshPlan(context);
       if (!mounted) return;
-      Navigator.of(context).pop();
-      widget.toast(ok ? (res['message']?.toString() ?? 'Plan ${widget.isRenewal ? 'renewed' : 'upgraded'} successfully') : (res['message']?.toString() ?? 'Payment failed'));
-    } catch (_) {
+      final navigator = Navigator.of(context);
+      navigator.pop();
+      notifyClosed(navigator.context, ok ? (res['message']?.toString() ?? 'Plan ${isRenewal ? 'renewed' : 'upgraded'} successfully') : (res['message']?.toString() ?? 'Payment failed'));
+    } catch (e) {
       if (mounted) {
         setState(() => _busy = false);
-        _toast('Payment failed. Please try again.');
+        appToast(context, e is ApiException ? e.message : 'Payment failed. Please try again.');
       }
     }
   }
 
-  Future<void> _payOnline() async {
-    final name = _selected;
-    if (name == null) return;
-    final base = kPlanPrices[name]![_termMonthsOf(_term)]!;
+  Future<void> _payOnline(String name, String term) async {
+    final base = kPlanPrices[name]![_termMonthsOf(term)]!;
+    // Same amounts as the web: 2.5% gateway charge, then 18% GST on plan + charge.
     final gateway = double.parse((base * 0.025).toStringAsFixed(2));
-    final gst = double.parse((base * 0.18).toStringAsFixed(2));
-    final displayGst = double.parse((gateway + gst).toStringAsFixed(2));
-    final total = double.parse((base + displayGst).toStringAsFixed(2));
-    if (!await _confirm('${widget.isRenewal ? 'Renew' : 'Upgrade to'} the $name plan for ${_termLabel(_term)}?\n\nPlan Amount: ${inr(base)}\nGateway Charges: ${inr(gateway)}\nGST (18%): ${inr(displayGst)}\nTotal to Pay: ${inr(total)}\n\nYou will be redirected to the PayU gateway.')) return;
+    final gst = double.parse(((base + gateway) * 0.18).toStringAsFixed(2));
+    final total = double.parse((base + gateway + gst).toStringAsFixed(2));
+    if (!await _confirm('${isRenewal ? 'Renew' : 'Upgrade to'} the $name plan for ${_termLabel(term)}?\n\nPlan Amount: ${inr(base)}\nGateway Charges: ${inr(gateway)}\nGST (18%): ${inr(gst)}\nTotal to Pay: ${inr(total)}\n\nYou will be redirected to the PayU gateway.')) return;
     if (!mounted) return;
     setState(() => _busy = true);
     try {
       final html = await AppScope.of(context).payments.payOnline(
             planName: name,
             price: base,
-            billingPeriod: _term,
+            billingPeriod: term,
             gatewayCharges: gateway,
             gstAmount: gst,
-            displayGst: displayGst,
+            displayGst: gst,
             totalWithGst: total,
-            isSamePlan: name.toLowerCase() == widget.currentPlan.toLowerCase(),
+            isSamePlan: name.toLowerCase() == currentPlan.toLowerCase(),
           );
+      // The web checks the same: the gateway page carries a payment_post form.
+      if (!html.contains('payment_post')) throw ApiException('No payment form received from server');
       if (!mounted) return;
       final navigator = Navigator.of(context);
       final pageContext = navigator.context;
-      navigator.pop();
-      final opened = await openGatewayInApp(pageContext, html, title: 'Renew Plan');
-      widget.toast(opened ? 'Payment window closed' : 'Could not open the payment page. Please try again.');
-    } catch (_) {
+      final visit = Completer<void>();
+      navigator.pop(visit.future);
+      visit.complete(_visitGateway(pageContext, html));
+    } catch (e) {
       if (mounted) {
         setState(() => _busy = false);
-        _toast('Failed to initialize payment. Please try again.');
+        appToast(context, e is ApiException ? e.message : 'Failed to initialize payment. Please try again.');
       }
+    }
+  }
+
+  Future<void> _visitGateway(BuildContext pageContext, String html) async {
+    final opened = await openGatewayInApp(pageContext, html, title: isRenewal ? 'Renew Plan' : 'Upgrade Plan');
+    // PayU confirms the payment to the backend; pick up the new plan.
+    if (opened && pageContext.mounted) await _refreshPlan(pageContext);
+    if (pageContext.mounted) {
+      notifyClosed(pageContext, opened ? 'Payment window closed' : 'Could not open the payment page. Please try again.');
     }
   }
 }

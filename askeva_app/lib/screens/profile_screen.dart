@@ -686,7 +686,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     GlassIconButton(icon: Icons.menu_rounded, onTap: nav.openDrawer),
                     const SizedBox(width: 12),
                     Expanded(child: Text('Profile', style: AppText.screenTitle.copyWith(color: Colors.white))),
-                    GlassIconButton(icon: Icons.notifications_none_rounded, onTap: () => nav.toast('No new notifications')),
                   ],
                 ),
               ),
@@ -1598,12 +1597,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             const SizedBox(width: 8),
 
-            // Right: Actions (View, Edit, Delete)
+            // Right: Actions (Edit, Delete)
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _actionBtn(Icons.visibility_outlined, () => _viewMember(a)),
-                const SizedBox(width: 6),
                 _actionBtn(Icons.edit_outlined, () => _memberForm(existing: a)),
                 const SizedBox(width: 6),
                 _actionBtn(Icons.delete_outline_rounded, () => _deleteMember(a), danger: true),
@@ -1615,157 +1612,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  void _viewMember(_Member a) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        return FutureBuilder<Map<String, dynamic>>(
-          future: AppScope.of(context).auth.fetchTeamMember(a.id),
-          builder: (ctx, snapshot) {
-            final loading = snapshot.connectionState == ConnectionState.waiting;
-            final data = snapshot.data;
-            final error = snapshot.error;
-
-            String name = a.name;
-            String cc = a.countryCode;
-            String mob = a.mobile;
-            String role = a.role;
-
-            if (data != null) {
-              name = (data['name'] ?? name).toString();
-              cc = (data['countryCode'] ?? cc).toString();
-              mob = (data['mobile'] ?? mob).toString();
-              role = (data['role'] ?? role).toString();
-            }
-
-            return Container(
-              decoration: const BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-              ),
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 42,
-                      height: 5,
-                      decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Container(
-                        width: 52,
-                        height: 52,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: a.color.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(26),
-                        ),
-                        child: Text(
-                          a.initial,
-                          style: AppText.poppins(size: 20, weight: FontWeight.w800, color: a.color),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              name,
-                              style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              role,
-                              style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  if (loading)
-                    const Center(
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(vertical: 20),
-                        child: CircularProgressIndicator(color: AppColors.evaGreen),
-                      ),
-                    )
-                  else if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Text(
-                        'Failed to load details: $error',
-                        style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.danger),
-                      ),
-                    )
-                  else ...[
-                    _viewRow(Icons.person_outline_rounded, 'Full Name', name),
-                    _viewRow(Icons.public_rounded, 'Country Code', '+$cc'),
-                    _viewRow(Icons.phone_outlined, 'Mobile Number', mob),
-                    _viewRow(Icons.badge_outlined, 'Role', role),
-                  ],
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _viewRow(IconData icon, String k, String v) => Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF5F6F8),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: AppColors.evaGreen50,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Icon(icon, size: 16, color: AppColors.evaGreenDeep),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(k, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4)),
-                  const SizedBox(height: 3),
-                  Text(v, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
-
   void _deleteMember(_Member a) {
     final authRepo = AppScope.of(context).auth;
+    // Same wording and buttons as the web's Delete Member confirm.
     showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Remove member', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text('Remove ${a.name} from the team?', style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2)),
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        titlePadding: const EdgeInsets.fromLTRB(20, 16, 10, 0),
+        contentPadding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        title: Row(
+          children: [
+            Expanded(child: Text('Delete Member', style: AppText.poppins(size: 16, weight: FontWeight.w700, color: AppColors.ink))),
+            IconButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
+        content: Text.rich(
+          TextSpan(
+            style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2),
+            children: [
+              const TextSpan(text: 'Are you sure you want to delete '),
+              TextSpan(text: a.name, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
+              const TextSpan(text: '?'),
+            ],
+          ),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text('Remove', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.danger))),
+          OutlinedButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.ink,
+              side: const BorderSide(color: AppColors.line),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.evaGreen,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text('Delete', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
+          ),
         ],
       ),
     ).then((ok) async {
@@ -1773,9 +1669,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
         try {
           await authRepo.deleteTeamMember(a.id);
           _loadTeam();
-          _snack('${a.name} removed');
+          _snack('${a.name} deleted');
         } catch (e) {
-          _snack('Failed to remove member: $e');
+          _snack('Failed to delete member: $e');
         }
       }
     });
@@ -2448,7 +2344,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
             if (!isEcommerceUnlimited && kInAppPayments) ...[
               const SizedBox(height: 14),
               GestureDetector(
-                onTap: () => showRenewPlanSheet(context, planName: isLowerUnlimited ? 'ecommerce' : rawName),
+                onTap: () async {
+                  await showRenewPlanSheet(context, planName: isLowerUnlimited ? 'ecommerce' : rawName);
+                  if (mounted) _handleRefresh();
+                },
                 child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(vertical: 12),

@@ -134,6 +134,7 @@ class BackgroundNotificationService with WidgetsBindingObserver {
         title: room.userName,
         body: room.lastMsg.isNotEmpty ? room.lastMsg : 'New message',
         email: email,
+        payload: ChatNotifier.chatPayload(room.userNumber, room.userName),
       );
       await ChatNotifier.rememberNotified(room.userNumber, room.lastMsg);
     }
@@ -155,6 +156,9 @@ class BackgroundNotificationService with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('[BackgroundNotificationService] Chat poll error: $e');
     }
+
+    // While the app is open, GlobalNotificationPoller raises these.
+    if (prefs.getBool(_kAppInForeground) ?? false) return;
 
     final rawNotified = prefs.getStringList('notified_bg_ids') ?? [];
     final notifiedSet = Set<String>.from(rawNotified);
@@ -186,23 +190,19 @@ class BackgroundNotificationService with WidgetsBindingObserver {
       bool updatedNotified = false;
       for (final item in items) {
         if (item is! Map) continue;
-        final id = item['id']?.toString() ?? item['_id']?.toString();
-        if (id == null || id.isEmpty) continue;
+        // Same id, title and wording as the foreground poller, so one record
+        // never shows up as two differently titled notifications.
+        final n = NotificationDto.fromJson(item.cast<String, dynamic>());
+        if (n.id.isEmpty || notifiedSet.contains(n.id)) continue;
+        notifiedSet.add(n.id);
+        updatedNotified = true;
 
-        if (!notifiedSet.contains(id)) {
-          notifiedSet.add(id);
-          updatedNotified = true;
-
-          final title = (item['title'] ?? item['subject'] ?? 'Lead Notification').toString().trim();
-          final body = (item['body'] ?? item['message'] ?? 'New notification received').toString().trim();
-
-          await LocalNotificationService.showNotification(
-            id: id.hashCode.abs() % 2147483647,
-            title: title.isNotEmpty ? title : 'Lead Notification',
-            body: body.isNotEmpty ? body : 'New notification received',
-            email: email,
-          );
-        }
+        await LocalNotificationService.showNotification(
+          id: n.id.hashCode.abs() % 2147483647,
+          title: n.title,
+          body: n.body,
+          email: email,
+        );
       }
 
       if (updatedNotified) {
