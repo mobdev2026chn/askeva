@@ -5,11 +5,13 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/app_scope.dart';
+import '../api/commerce_repository.dart';
 import '../api/dto.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'common.dart';
 import 'dashboard_sheets.dart' show appToast;
+import 'skeleton.dart';
 
 bool _profileSheetOpen = false;
 
@@ -57,6 +59,36 @@ class _ConversationProfileSheet extends StatefulWidget {
 
   @override
   State<_ConversationProfileSheet> createState() => _ConversationProfileSheetState();
+}
+
+/// The Groups / Labels value in Status Details: chips that wrap onto new
+/// lines with the ⊕ always last and visible. They used to sit in a
+/// sideways-scrolling row, which pushed the ⊕ off-screen once a contact had
+/// two or three labels, so adding one looked impossible.
+class ChipsWithAddButton extends StatelessWidget {
+  const ChipsWithAddButton({super.key, required this.chips, required this.onAdd, required this.addTooltip});
+
+  final List<Widget> chips;
+  final VoidCallback onAdd;
+  final String addTooltip;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          ...chips,
+          IconButton(
+            icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen, size: 22),
+            tooltip: addTooltip,
+            onPressed: onAdd,
+            padding: const EdgeInsets.all(2),
+            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+          ),
+        ],
+      );
 }
 
 class _PaymentProductItem {
@@ -577,13 +609,8 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
     // 3. Load catalogs and products (matches Web / LMS Commerce profile)
     try {
       final allCatalogs = await commerceService.fetchCatalogs();
-      final connectedOnly = allCatalogs.where((c) {
-        final isConnected = c['isConnected'];
-        if (isConnected == null) return true; // Default to true if field omitted
-        final str = isConnected.toString().toLowerCase().trim();
-        return str == 'true' || str == '1';
-      }).toList();
-      catalogs = connectedOnly.isNotEmpty ? connectedOnly : allCatalogs;
+      // Like the web: connected catalogs only, none if none are connected.
+      catalogs = CommerceRepository.connectedCatalogs(allCatalogs);
       debugPrint('[Profile] Catalogs total=${allCatalogs.length} active=${catalogs.length}');
       
       for (final catalog in catalogs) {
@@ -1601,16 +1628,28 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
     final assignedLabels = _currentAssignedLabelObjects;
     final freeTagsList = _currentFreeTagsList;
     final groupsList = _currentGroupsList;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
 
     return Material(
       color: Colors.transparent,
-      child: Container(
+      // iOS number pads (discount, shipping, tax…) have no Done key: a tap on
+      // blank space puts the keyboard away, as does scrolling the list.
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+        child: Container(
         height: double.infinity,
         decoration: const BoxDecoration(
           color: AppColors.surface,
           borderRadius: BorderRadius.horizontal(left: Radius.circular(24)),
         ),
-        child: SafeArea(
+        // A dialog has no Scaffold to make room for the keyboard, so the
+        // panel ends at its top; otherwise the list ran on underneath and
+        // Send Payment Link could never be scrolled into view.
+        child: Padding(
+          padding: EdgeInsets.only(bottom: keyboard),
+          child: SafeArea(
+          bottom: keyboard == 0,
           child: Column(
             children: [
               Padding(
@@ -1626,9 +1665,40 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
               const Divider(height: 1, color: AppColors.line),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+                // Avatar, name and number, the Call / Mute pills, then the sections.
+                ? SkeletonView(
+                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 30),
+                    children: [
+                      const Center(child: SkeletonBox.circle(76)),
+                      const SizedBox(height: 12),
+                      const Center(child: SkeletonBox(width: 150, height: 16)),
+                      const SizedBox(height: 8),
+                      const Center(child: SkeletonBox(width: 110, height: 12)),
+                      const SizedBox(height: 16),
+                      const Row(children: [
+                        Expanded(child: SkeletonBox(height: 46, radius: 13)),
+                        SizedBox(width: 12),
+                        Expanded(child: SkeletonBox(height: 46, radius: 13)),
+                      ]),
+                      for (var i = 0; i < 5; i++) ...[
+                        const SizedBox(height: 22),
+                        const Row(children: [
+                          SkeletonBox(width: 28, height: 28, radius: 8),
+                          SizedBox(width: 9),
+                          SkeletonBox(width: 130, height: 14),
+                        ]),
+                        const SizedBox(height: 12),
+                        const Row(children: [
+                          SkeletonBox(width: 96, height: 28, radius: 14),
+                          SizedBox(width: 8),
+                          SkeletonBox(width: 72, height: 28, radius: 14),
+                        ]),
+                      ],
+                    ],
+                  )
                 : ListView(
                     padding: const EdgeInsets.fromLTRB(18, 18, 18, 30),
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Center(
                         child: Column(
@@ -1802,131 +1872,29 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                           _kv('Template Messages', systemNonInteractiveCount.toString()),
                           _kv('Session Messages', userCount.toString()),
                           _kv('First User Message', firstUserMessageText),
-                          _kv('Assigned Agent', '', trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (_assignedAgents.isNotEmpty)
-                                ..._assignedAgents.map((agent) => Padding(
-                                  padding: const EdgeInsets.only(right: 6.0),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.evaGreen50,
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(color: AppColors.evaGreen200),
-                                    ),
-                                    child: Text(
-                                      (agent['username'] ?? agent['name'] ?? 'Agent').toString(),
-                                      style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                                    ),
-                                  ),
-                                )),
-                              IconButton(
-                                icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen, size: 20),
-                                onPressed: _showAddAgentDialog,
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                              ),
-                            ],
-                          )),
                           _kv('Lead Status', '', trailing: _buildLeadStatusPill()),
-                          _kv('Groups', '', trailing: Flexible(
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (groupsList.isNotEmpty)
-                                    ...groupsList.map((g) => Padding(
-                                      padding: const EdgeInsets.only(right: 6.0),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          color: AppColors.surface2,
-                                          borderRadius: BorderRadius.circular(6),
-                                          border: Border.all(color: AppColors.line),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Text(
-                                              g,
-                                              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            GestureDetector(
-                                              onTap: () async {
-                                                final newGroups = groupsList.where((x) => x != g).toList();
-                                                await _updateGroups(newGroups);
-                                              },
-                                              child: const Icon(Icons.close_rounded, size: 12, color: AppColors.ink3),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    )),
-                                  IconButton(
-                                    icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen, size: 20),
-                                    onPressed: _showAddGroupDialog,
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(),
-                                  ),
-                                ],
-                              ),
-                            ),
+                          _kv('Groups', '', trailing: _chipsWithAdd(
+                            chips: [
+                              for (final g in groupsList)
+                                _removableChip(
+                                  label: g,
+                                  onRemove: () => _updateGroups(groupsList.where((x) => x != g).toList()),
+                                ),
+                            ],
+                            onAdd: _showAddGroupDialog,
+                            addTooltip: 'Add to group',
                           )),
-                          _kv('Labels', '', trailing: Flexible(
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (assignedLabels.isNotEmpty)
-                                    ...assignedLabels.map((label) {
-                                      final dotColor = _parseHexColor(label.color) ?? AppColors.evaGreen;
-                                      return Padding(
-                                        padding: const EdgeInsets.only(right: 6.0),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.surface2,
-                                            borderRadius: BorderRadius.circular(6),
-                                            border: Border.all(color: AppColors.line),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Container(
-                                                width: 7,
-                                                height: 7,
-                                                decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
-                                              ),
-                                              const SizedBox(width: 5),
-                                              Text(
-                                                label.name,
-                                                style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2),
-                                              ),
-                                              const SizedBox(width: 4),
-                                              GestureDetector(
-                                                onTap: () async {
-                                                  await _unassignLabel(label.name);
-                                                },
-                                                child: Icon(Icons.close_rounded, size: 12, color: AppColors.ink3),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      );
-                                    }),
-                                  IconButton(
-                                    icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen, size: 20),
-                                    onPressed: _showAddLabelDialog,
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(),
-                                  ),
-                                ],
-                              ),
-                            ),
+                          _kv('Labels', '', trailing: _chipsWithAdd(
+                            chips: [
+                              for (final label in assignedLabels)
+                                _removableChip(
+                                  label: label.name,
+                                  dot: _parseHexColor(label.color) ?? AppColors.evaGreen,
+                                  onRemove: () => _unassignLabel(label.name),
+                                ),
+                            ],
+                            onAdd: _showAddLabelDialog,
+                            addTooltip: 'Add label',
                           )),
                         ],
                       )),
@@ -2342,6 +2310,8 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       ),
     ),
   ),
+  ),
+  ),
 );
 }
 
@@ -2447,6 +2417,38 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       ),
     );
   }
+
+  Widget _chipsWithAdd({required List<Widget> chips, required VoidCallback onAdd, required String addTooltip}) =>
+      Flexible(flex: 2, child: ChipsWithAddButton(chips: chips, onAdd: onAdd, addTooltip: addTooltip));
+
+  Widget _removableChip({required String label, Color? dot, required Future<void> Function() onRemove}) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: AppColors.surface2,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: AppColors.line),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (dot != null) ...[
+              Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+              const SizedBox(width: 5),
+            ],
+            Flexible(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2)),
+            ),
+            const SizedBox(width: 4),
+            GestureDetector(
+              onTap: onRemove,
+              child: const Icon(Icons.close_rounded, size: 12, color: AppColors.ink3),
+            ),
+          ],
+        ),
+      );
 
   Widget _kv(String k, String v, {Widget? trailing}) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 7),

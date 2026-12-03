@@ -17,6 +17,7 @@ import '../widgets/async_view.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart';
 import '../widgets/profile_sheets.dart' show showRenewPlanSheet;
+import '../widgets/skeleton.dart';
 
 class WhatsAppFlowsScreen extends StatefulWidget {
   const WhatsAppFlowsScreen({super.key});
@@ -165,6 +166,7 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                 child: AsyncView<List<WhatsAppFlowResponseDto>>(
                   future: future,
                   onRetry: () => _reloadResponses(),
+                  loading: const SkeletonTable(rows: 8, columns: 4, padding: EdgeInsets.zero),
                   builder: (responses) {
                     // Real API data only — an empty flow shows an empty state,
                     // never sample rows.
@@ -431,6 +433,19 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
     return AsyncView<List<WhatsAppFlowDto>>(
       future: _flowsFuture,
       onRetry: _reloadFlows,
+      // Search and status filter, then the flows table.
+      loading: const SkeletonView(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          Row(children: [
+            SkeletonBox(width: 140, height: 40, radius: 10),
+            SizedBox(width: 8),
+            SkeletonBox(width: 120, height: 40, radius: 10),
+          ]),
+          SizedBox(height: 14),
+          SkeletonTable(rows: 8, columns: 4, padding: EdgeInsets.zero),
+        ],
+      ),
       builder: (flows) {
         // Smooth client-side search filtering without triggering loading spinners on every keypress
         final filteredFlows = flows.where((flow) {
@@ -906,6 +921,19 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
     return AsyncView<List<WhatsAppFlowResponseDto>>(
       future: _responsesFuture,
       onRetry: _reloadResponses,
+      // Title and search box, then the responses table.
+      loading: const SkeletonView(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          Row(children: [
+            SkeletonBox(width: 130, height: 16),
+            Spacer(),
+            SkeletonBox(width: 170, height: 40, radius: 10),
+          ]),
+          SizedBox(height: 14),
+          SkeletonTable(rows: 8, columns: 4, padding: EdgeInsets.zero),
+        ],
+      ),
       builder: (responses) {
         // Smooth client-side search filtering without triggering loading spinners on every keypress
         final filteredResponses = responses.where((r) {
@@ -1614,6 +1642,26 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
   // ==========================================
   // RESPONSE DETAILS MODAL / BOTTOM SHEET
   // ==========================================
+
+  /// One row of the Response Details table: a narrow S.No column, and Field
+  /// and Value sharing the rest of the width (Value gets more).
+  Widget _responseRow({required Widget sno, required Widget field, required Widget value, Color? color}) {
+    return Container(
+      color: color,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(width: 40, child: sno),
+          const SizedBox(width: 8),
+          Expanded(flex: 2, child: field),
+          const SizedBox(width: 12),
+          Expanded(flex: 3, child: value),
+        ],
+      ),
+    );
+  }
+
   void _showResponseDetailsModal(WhatsAppFlowResponseDto response) {
     showModalBottomSheet(
       context: context,
@@ -1626,7 +1674,8 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
             color: Colors.white,
             borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
           ),
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          // Clear of the phone's gesture bar / home indicator.
+          padding: EdgeInsets.fromLTRB(20, 16, 20, 20 + MediaQuery.of(ctx).padding.bottom),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1686,73 +1735,83 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                 ],
               ),
               const Divider(height: 24, color: AppColors.line),
+              // Full-width table: the header stays put while the answers
+              // scroll, and long answers wrap instead of being cut off.
               Flexible(
-                child: SingleChildScrollView(
-                  child: Container(
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: DataTable(
-                          headingRowHeight: 40,
-                          dataRowMinHeight: 44,
-                          dataRowMaxHeight: 52,
-                          headingRowColor: WidgetStateProperty.all(AppColors.surface),
-                          horizontalMargin: 14,
-                          columnSpacing: 24,
-                          columns: [
-                            DataColumn(label: Text('S.No', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
-                            DataColumn(label: Text('Field', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
-                            DataColumn(label: Text('Value', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
-                          ],
-                          rows: response.responseData.entries.toList().asMap().entries.map((entryIdx) {
-                            final idx = entryIdx.key + 1;
-                            final entry = entryIdx.value;
-                            final valStr = '${entry.value}';
-                            final isUrl = valStr.startsWith('http://') || valStr.startsWith('https://');
-                            return DataRow(
-                              cells: [
-                                DataCell(Text('$idx', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2))),
-                                DataCell(Text(entry.key, style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2))),
-                                DataCell(
-                                  isUrl
-                                      ? GestureDetector(
-                                          onTap: () async {
-                                            final uri = Uri.tryParse(valStr);
-                                            if (uri != null && await canLaunchUrl(uri)) {
-                                              await launchUrl(uri, mode: LaunchMode.externalApplication);
-                                            }
-                                          },
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              const Icon(Icons.link_rounded, size: 14, color: AppColors.evaGreen),
-                                              const SizedBox(width: 4),
-                                              Flexible(
-                                                child: Text(
-                                                  valStr,
-                                                  style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)
-                                                      .copyWith(decoration: TextDecoration.underline),
-                                                  overflow: TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        )
-                                      : Text(valStr, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                                ),
-                              ],
-                            );
-                          }).toList(),
-                        ),
+                child: Container(
+                  width: double.infinity,
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.line),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _responseRow(
+                        color: AppColors.surface2,
+                        sno: Text('S.No', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2)),
+                        field: Text('Field', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2)),
+                        value: Text('Value', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2)),
                       ),
-                    ),
+                      const Divider(height: 1, color: AppColors.line),
+                      if (response.responseData.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Text('No answers in this response.',
+                              textAlign: TextAlign.center,
+                              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+                        )
+                      else
+                        Flexible(
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            padding: EdgeInsets.zero,
+                            itemCount: response.responseData.length,
+                            separatorBuilder: (_, _) => const Divider(height: 1, color: AppColors.line),
+                            itemBuilder: (_, i) {
+                              final entry = response.responseData.entries.elementAt(i);
+                              final valStr = '${entry.value}';
+                              final isUrl = valStr.startsWith('http://') || valStr.startsWith('https://');
+                              return _responseRow(
+                                sno: Text('${i + 1}', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
+                                field: Text(entry.key, style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2)),
+                                value: isUrl
+                                    ? GestureDetector(
+                                        onTap: () async {
+                                          final uri = Uri.tryParse(valStr);
+                                          if (uri != null && await canLaunchUrl(uri)) {
+                                            await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                          }
+                                        },
+                                        child: Row(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            const Padding(
+                                              padding: EdgeInsets.only(top: 2),
+                                              child: Icon(Icons.link_rounded, size: 14, color: AppColors.evaGreen),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Expanded(
+                                              child: Text(
+                                                valStr,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)
+                                                    .copyWith(decoration: TextDecoration.underline),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      )
+                                    : Text(valStr, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
+                              );
+                            },
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),

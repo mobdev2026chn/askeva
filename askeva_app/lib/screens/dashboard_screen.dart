@@ -11,9 +11,11 @@ import '../shell/app_sidebar.dart';
 import '../theme/app_assets.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import '../widgets/account_alerts.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart';
 import '../widgets/date_range_sheet.dart';
+import '../widgets/skeleton.dart';
 import '../widgets/trend_chart.dart';
 
 /// Live wallet balance, shared so the Add Fund flow can bump it on success.
@@ -134,6 +136,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _handleRefresh() async {
+    // Like reloading the web dashboard: low-balance and plan-expiry popups.
+    unawaited(showAccountAlerts(context));
     try {
       final s = AppScope.of(context);
       await Future.wait([
@@ -341,8 +345,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ],
             ),
           ),
-          if (kInAppPayments)
-            Material(
+          // Add Fund shows on iOS too: see kInAppPayments.
+          Material(
               color: AppColors.evaGreen,
               borderRadius: BorderRadius.circular(12),
               child: InkWell(
@@ -452,7 +456,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           const Spacer(),
-          if (!isHighestUnlimited && kInAppPayments)
+          if (!isHighestUnlimited) // shown on iOS too: see kInAppPayments
             Material(
               color: Colors.white,
               borderRadius: BorderRadius.circular(12),
@@ -967,7 +971,7 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
           ),
           const SizedBox(height: 8),
           if (_loading && _data == null)
-            const SizedBox(height: 200, child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)))
+            const SizedBox(height: 200, child: SkeletonView(children: [SkeletonBox(height: 200, radius: 12)]))
           else if (_data == null && _error != null)
             SizedBox(
               height: 200,

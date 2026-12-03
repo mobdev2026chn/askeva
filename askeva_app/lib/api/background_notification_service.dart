@@ -9,6 +9,7 @@ import 'api_config.dart';
 import 'chat_notifier.dart';
 import 'dto.dart';
 import 'local_notification_service.dart';
+import 'notification_alerts.dart';
 
 const String kBackgroundNotificationTaskKey = 'askeva_background_notification_task';
 const String kBackgroundFetchNotificationsName = 'askeva_fetch_notifications';
@@ -160,9 +161,6 @@ class BackgroundNotificationService with WidgetsBindingObserver {
     // While the app is open, GlobalNotificationPoller raises these.
     if (prefs.getBool(_kAppInForeground) ?? false) return;
 
-    final rawNotified = prefs.getStringList('notified_bg_ids') ?? [];
-    final notifiedSet = Set<String>.from(rawNotified);
-
     // Only the active host: the bearer token is issued by that backend and
     // must never be sent to a different environment.
     final url = '${ApiConfig.apiV1}/users/notifications?isRead=false&limit=20';
@@ -187,26 +185,18 @@ class BackgroundNotificationService with WidgetsBindingObserver {
         items = data['data'];
       }
 
-      bool updatedNotified = false;
-      for (final item in items) {
-        if (item is! Map) continue;
-        // Same id, title and wording as the foreground poller, so one record
-        // never shows up as two differently titled notifications.
-        final n = NotificationDto.fromJson(item.cast<String, dynamic>());
-        if (n.id.isEmpty || notifiedSet.contains(n.id)) continue;
-        notifiedSet.add(n.id);
-        updatedNotified = true;
-
+      // Same id, title and wording as the foreground poller, so one record
+      // never shows up as two differently titled notifications.
+      final unread = [
+        for (final item in items.whereType<Map>()) NotificationDto.fromJson(item.cast<String, dynamic>()),
+      ];
+      for (final n in await NotificationAlerts.takeNew(prefs, unread)) {
         await LocalNotificationService.showNotification(
           id: n.id.hashCode.abs() % 2147483647,
           title: n.title,
           body: n.body,
           email: email,
         );
-      }
-
-      if (updatedNotified) {
-        await prefs.setStringList('notified_bg_ids', notifiedSet.toList());
       }
     } catch (e) {
       debugPrint('[BackgroundNotificationService] Poll error on $url: $e');

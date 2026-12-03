@@ -10,6 +10,7 @@ import '../theme/app_typography.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart';
 import '../widgets/settings_extra.dart'; // For SettingsSubScaffold
+import '../widgets/skeleton.dart';
 
 /// Shared helper to dispatch notification alerts respecting user settings.
 Future<void> dispatchNotificationAlert(
@@ -292,7 +293,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
     return SettingsSubScaffold(
       title: 'Notifications',
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+          ? const SkeletonList(itemCount: 6, avatarSize: 36, padding: EdgeInsets.only(top: 18))
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 18, 16, 30),
               children: [

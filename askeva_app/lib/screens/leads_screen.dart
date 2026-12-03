@@ -31,6 +31,7 @@ import '../widgets/dashboard_sheets.dart';
 import '../widgets/donut_chart.dart';
 import '../widgets/leads_extra.dart';
 import '../widgets/leads_sheets.dart';
+import '../widgets/skeleton.dart';
 
 class LeadsScreen extends StatefulWidget {
   const LeadsScreen({super.key});
@@ -295,6 +296,7 @@ class _LeadsScreenState extends State<LeadsScreen> {
                       child: AsyncView<LeadsPage>(
                         future: _future,
                         onRetry: _reload,
+                        loading: const SkeletonList(lines: 3, dividers: false, padding: EdgeInsets.only(top: 8)),
                         builder: (page) {
                           _page = page;
                           return switch (_sub) {
@@ -1663,11 +1665,27 @@ class _LeadsScreenState extends State<LeadsScreen> {
           ? AsyncView<AnalyticsDto>(
               future: _overviewFuture,
               onRetry: () => setState(() => _overviewFuture = _loadOverview()),
+              loading: const SkeletonView(
+                padding: EdgeInsets.fromLTRB(16, 14, 16, 0),
+                children: [
+                  SkeletonStats(count: 6, padding: EdgeInsets.zero),
+                  SizedBox(height: 16),
+                  SkeletonCards(count: 2, lines: 4, padding: EdgeInsets.zero),
+                ],
+              ),
               builder: (data) => _overviewLayout(data),
             )
           : AsyncView<AnalyticsDto>(
               future: _perfFuture,
               onRetry: () => setState(() => _perfFuture = _loadPerf()),
+              loading: const SkeletonView(
+                padding: EdgeInsets.fromLTRB(16, 14, 16, 0),
+                children: [
+                  SkeletonCards(count: 3, chips: false, padding: EdgeInsets.zero),
+                  SizedBox(height: 16),
+                  SkeletonTable(rows: 4, columns: 3, padding: EdgeInsets.zero),
+                ],
+              ),
               builder: (data) => _performanceLayout(data),
             ),
     );
@@ -4018,7 +4036,7 @@ class _DashboardFilterSheetState extends State<_DashboardFilterSheet> {
       ),
       padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(context).padding.bottom + 24),
       child: _loading
-          ? const SizedBox(height: 200, child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)))
+          ? const SizedBox(height: 200, child: SkeletonForm(fields: 3, button: false, padding: EdgeInsets.zero))
           : Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -4310,10 +4328,7 @@ class _CompanyCustomersScreenState extends State<_CompanyCustomersScreen> {
           ),
           const SizedBox(height: 16),
           if (_loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 40),
-              child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
-            )
+            const SkeletonList(itemCount: 4, lines: 3, dividers: false)
           else if (_tab == 0) ...[
             if (widget.leads.isEmpty)
               Padding(

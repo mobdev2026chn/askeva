@@ -14,6 +14,7 @@ import '../theme/app_typography.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart' show showAppSheet, appToast;
 import '../widgets/leads_extra.dart' show sheetScaffold, formSelect;
+import '../widgets/skeleton.dart';
 
 /// Schedule timezones (label, IANA zone). The backend stores the IANA zone in
 /// `scheduleData.timeZone`; the label is just for display. India first to match
@@ -152,7 +153,13 @@ class _ComposeScreenState extends State<ComposeScreen> {
       title: 'Compose Message',
       onMenu: nav.openDrawer,
       sheet: _loading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+          // The compose form card: number, template and campaign fields, then Send.
+          ? const SkeletonView(
+              padding: EdgeInsets.fromLTRB(18, 14, 18, 30),
+              children: [
+                AppCard(padding: EdgeInsets.all(18), child: SkeletonForm(fields: 3, padding: EdgeInsets.zero)),
+              ],
+            )
           : Column(
               children: [
                 AppTabBar(

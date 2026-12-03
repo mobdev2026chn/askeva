@@ -16,6 +16,7 @@ import 'package:crypto/crypto.dart' show md5;
 import 'package:http/http.dart' as http;
 
 import '../api/app_scope.dart';
+import '../api/commerce_repository.dart';
 import '../api/dto.dart';
 import '../api/chat_notifier.dart';
 import '../api/local_notification_service.dart';
@@ -26,18 +27,82 @@ import '../theme/app_typography.dart';
 import '../widgets/common.dart';
 import '../widgets/conversation_profile_sheet.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments;
+import '../widgets/media_viewer.dart';
+import '../widgets/skeleton.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../shell/app_sidebar.dart' show kUnreadChatsCount, refreshUnreadChatsCount;
 import 'payment_webview_screen.dart';
 import '../api/socket_service.dart';
 
+/// 'image', 'video' or 'file' when an approved template's header is media
+/// that has to be uploaded before sending (the web's "Upload image" step),
+/// else ''.
+@visibleForTesting
+String templateMediaKind(Map<String, dynamic> t) {
+  String kind(String v) => switch (v.toLowerCase()) {
+        'image' => 'image',
+        'video' => 'video',
+        'file' || 'document' => 'file',
+        _ => '',
+      };
+  final fromHeaderType = kind((t['headerType'] ?? '').toString());
+  if (fromHeaderType.isNotEmpty) return fromHeaderType;
+  final comps = t['components'];
+  if (comps is List) {
+    for (final c in comps) {
+      if (c is Map && c['type'] == 'HEADER') return kind((c['format'] ?? '').toString());
+    }
+  }
+  return '';
+}
+
+/// Fields a template's buttons need before sending, as the web live chat
+/// asks for them: the `{{1}}` part of a link button
+/// (`{{1}}_action_<button index>`) and a coupon button's "Coupon code".
+/// Without them WhatsApp gets a broken link ("Website unavailable" on tap).
+@visibleForTesting
+List<String> templateButtonVars(Map<String, dynamic> t) {
+  final out = <String>[];
+  final actions = t['actions'];
+  if (actions is! List) return out;
+  for (var i = 0; i < actions.length; i++) {
+    final a = actions[i];
+    if (a is! Map) continue;
+    final type = (a['type'] ?? '').toString().toLowerCase();
+    if (type == 'url' && (a['url'] ?? '').toString().contains('{{1}}')) out.add('{{1}}_action_$i');
+    if (type == 'coupon' && !out.contains('Coupon code')) out.add('Coupon code');
+  }
+  return out;
+}
+
+/// An order item's own picture, as the web reads it (`image.link`), or ''.
+@visibleForTesting
+String orderItemImage(Map item) {
+  for (final v in [item['image'], item['image_url'], item['imageUrl']]) {
+    final url = (v is Map ? (v['link'] ?? v['url'] ?? '') : (v ?? '')).toString().trim();
+    if (url.isNotEmpty && url != 'null') return url;
+  }
+  return '';
+}
+
 /// WhatsApp-style conversation surface backed by the live chat API.
 class ConversationScreen extends StatefulWidget {
   final String name;
   final String number;
   final bool isHistory;
-  const ConversationScreen({super.key, required this.name, required this.number, this.isHistory = false});
+
+  /// Opens with the Catalogue panel showing (tests only).
+  @visibleForTesting
+  final bool debugShowCatalogue;
+
+  const ConversationScreen({
+    super.key,
+    required this.name,
+    required this.number,
+    this.isHistory = false,
+    this.debugShowCatalogue = false,
+  });
 
   @override
   State<ConversationScreen> createState() => _ConversationScreenState();
@@ -87,7 +152,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   static const List<String> _quickReactions = ['👍', '😄', '❤️', '😂', '😮', '🙏'];
   String _selectedTemplateCategory = 'Marketing';
   String _searchTemplateQuery = '';
-  bool _showCatalogue = false;
+  late bool _showCatalogue = widget.debugShowCatalogue;
   List<ProductDto> _catalogProducts = [];
   Map<ProductDto, int> _draftOrderProducts = {};
   String? _topError;
@@ -125,8 +190,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         prefs.setStringList('marked_read_numbers', readList);
       }
       prefs.setInt('read_time_${widget.number}', DateTime.now().millisecondsSinceEpoch);
-      if (mounted) refreshUnreadChatsCount(context);
     }).catchError((_) {});
+    if (!_markedReadOnOpen) {
+      _markedReadOnOpen = true;
+      _markReadOnServer();
+    }
 
     // Check if user is a lead
     AppScope.of(context).leads.fetchLeads(q: widget.number, scoped: false).then((page) {
@@ -224,6 +292,21 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       }
     }).catchError((_) {});
     return f;
+  }
+
+  /// Marks this chat read on the server (as the web does on opening it), then
+  /// refreshes the unread badges, which follow the server's read state.
+  bool _markedReadOnOpen = false;
+
+  Future<void> _markReadOnServer() async {
+    if (widget.number.isEmpty) return;
+    final chat = AppScope.of(context).chat;
+    try {
+      await chat.markRead(widget.number);
+    } catch (e) {
+      if (kDebugMode) debugPrint('[ConversationScreen] markread failed: $e');
+    }
+    if (mounted) refreshUnreadChatsCount(context);
   }
 
   void _reload() {
@@ -664,6 +747,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           _seenMessageIds.add(msg.id);
         }
 
+        if (newIncoming.isNotEmpty && _messages.isNotEmpty && _lifecycleState == AppLifecycleState.resumed) {
+          // Arrived while the user has this chat open: it's read, so the
+          // server shouldn't count it as unread.
+          _markReadOnServer();
+        }
         if (newIncoming.isNotEmpty && _messages.isNotEmpty) {
           // If this chat is muted by the user, suppress all sounds and notifications.
           // Read it fresh: it may have been toggled from the contact profile sheet.
@@ -762,6 +850,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   @override
   Widget build(BuildContext context) {
     final topPad = MediaQuery.of(context).padding.top;
+    // Read here, above the Scaffold: it resizes its body for the keyboard and
+    // reports a zero keyboard height to everything inside it.
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     final color = avatarColorFor(widget.name);
     return PopScope(
       canPop: false,
@@ -972,7 +1063,16 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                             future: _future,
                             builder: (context, snap) {
                               if (snap.connectionState == ConnectionState.waiting && _messages.isEmpty) {
-                                return const Center(child: CircularProgressIndicator(color: AppColors.waHeader));
+                                // Anchored to the bottom like the reversed message list:
+                                // sized to its bubbles and clipped at the top when taller.
+                                return const ClipRect(
+                                  child: OverflowBox(
+                                    alignment: Alignment.bottomCenter,
+                                    minHeight: 0,
+                                    maxHeight: double.infinity,
+                                    child: SkeletonChat(count: 12, padding: EdgeInsets.symmetric(horizontal: 12, vertical: 14)),
+                                  ),
+                                );
                               }
                               if (snap.hasError && _messages.isEmpty) {
                                 return Center(
@@ -1100,9 +1200,15 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                   _closeBar(),
                 ],
                 if (_showCatalogue)
-                  _CatalogueSheet(
-                    onSendProduct: _sendCatalogProduct,
-                    onClose: () => setState(() => _showCatalogue = false),
+                  // Steps aside while the keyboard is up (like WhatsApp's
+                  // panels) and comes back with its catalog filter kept.
+                  Visibility(
+                    visible: !keyboardOpen,
+                    maintainState: true,
+                    child: _CatalogueSheet(
+                      onSendProduct: _sendCatalogProduct,
+                      onClose: () => setState(() => _showCatalogue = false),
+                    ),
                   ),
               ],
             );
@@ -2400,7 +2506,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                     future: chat.fetchQuickReplies(),
                     builder: (ctx, snap) {
                       if (snap.connectionState == ConnectionState.waiting) {
-                        return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+                        return const SkeletonList(itemCount: 4, avatarSize: 40, trailing: false, dividers: false);
                       }
                       var replies = snap.data ?? const [];
                       if (replies.isEmpty) {
@@ -2539,12 +2645,156 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     return spans;
   }
 
+  /// What the user labels a template field by: body variables as `{{name}}`,
+  /// plus the button fields from [templateButtonVars].
+  static String _templateVarLabel(String v) {
+    if (v.startsWith('{{1}}_action_')) return 'Button link';
+    if (v == 'Coupon code') return 'Coupon code';
+    return '{{$v}}';
+  }
+
+  /// A template's body text, from Meta's `components` or the flat `message`.
+  String _templateBodyText(Map<String, dynamic> t) {
+    final comps = t['components'];
+    if (comps is List) {
+      for (final c in comps) {
+        if (c is Map && c['type'] == 'BODY') return (c['text'] ?? '').toString();
+      }
+      return '';
+    }
+    return (t['message'] ?? t['text'] ?? '').toString();
+  }
+
+  static String _mediaKindLabel(String kind) => switch (kind) {
+        'image' => 'image',
+        'video' => 'video',
+        _ => 'document',
+      };
+
+  /// Picks a header file for a media template and uploads it, like the web
+  /// live chat's "Upload image". [onUploading] runs once a file is chosen.
+  /// Returns null if the user cancelled or the file was too big.
+  Future<({String url, String name})?> _uploadTemplateMedia(String kind, {required VoidCallback onUploading}) async {
+    final chat = AppScope.of(context).chat;
+    List<int> bytes;
+    String name;
+    String contentType;
+    if (kind == 'image' || kind == 'video') {
+      final picker = ImagePicker();
+      final file = kind == 'image'
+          ? await picker.pickImage(source: ImageSource.gallery)
+          : await picker.pickVideo(source: ImageSource.gallery);
+      if (file == null) return null;
+      final size = await file.length();
+      if (kind == 'image' && size > 5 * 1024 * 1024) {
+        _snack('Image size must be below 5MB');
+        return null;
+      }
+      if (kind == 'video' && size > 16 * 1024 * 1024) {
+        _snack('Video size must be below 16MB');
+        return null;
+      }
+      onUploading();
+      bytes = await file.readAsBytes();
+      name = file.name;
+      final lower = name.toLowerCase();
+      contentType = kind == 'image'
+          ? (lower.endsWith('.png') ? 'image/png' : 'image/jpeg')
+          : (lower.endsWith('.mov') ? 'video/quicktime' : lower.endsWith('.3gp') ? 'video/3gpp' : 'video/mp4');
+    } else {
+      final res = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: const ['pdf', 'doc', 'docx'], withData: true);
+      if (res == null || res.files.isEmpty) return null;
+      final f = res.files.first;
+      if (f.size > 16 * 1024 * 1024) {
+        _snack('Document size must be below 16MB');
+        return null;
+      }
+      onUploading();
+      bytes = f.bytes ?? (f.path != null ? await File(f.path!).readAsBytes() : (throw Exception('Could not read the file')));
+      name = f.name;
+      contentType = switch ((f.extension ?? '').toLowerCase()) {
+        'pdf' => 'application/pdf',
+        'doc' => 'application/msword',
+        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        _ => 'application/octet-stream',
+      };
+    }
+    final url = await chat.uploadChatFile(bytes, name, contentType);
+    if (url.isEmpty) throw Exception('Upload failed. Please try again.');
+    return (url: url, name: name);
+  }
+
+  /// Sends template [id] to this chat. [header] is the uploaded file's URL for
+  /// image/video/document templates, else the template text, as the web
+  /// live chat sends it.
+  Future<void> _sendChatTemplate(String id, String header, Map<String, String> vars) async {
+    final chat = AppScope.of(context).chat;
+    try {
+      setState(() => _sending = true);
+      final rawNumber = widget.number.split('@').first.replaceAll(RegExp(r'\D'), '');
+      String countryCode = '91';
+      String mobile = rawNumber;
+      if (rawNumber.startsWith('91') && rawNumber.length == 12) {
+        countryCode = '91';
+        mobile = rawNumber.substring(2);
+      } else if (rawNumber.startsWith('1') && rawNumber.length == 11) {
+        countryCode = '1';
+        mobile = rawNumber.substring(1);
+      } else if (rawNumber.length == 10) {
+        countryCode = '91';
+        mobile = rawNumber;
+      }
+
+      final reqBody = {
+        'countryCode': countryCode,
+        'contactNumber': mobile,
+        'mobile': mobile,
+        'toNumber': rawNumber.length == 10 ? '91$mobile' : rawNumber,
+        'fullMobile': rawNumber.length == 10 ? '91$mobile' : rawNumber,
+        'method': 'single',
+        'campaignId': 'chat-send',
+        'header': header,
+        'templateId': id,
+        ...vars,
+        if (vars['Coupon code'] != null) 'coupon_code': vars['Coupon code'],
+      };
+
+      await chat.sendTemplate(id, reqBody);
+
+      // Persist reopened number locally
+      final prefs = await SharedPreferences.getInstance();
+      final reopened = prefs.getStringList('reopened_chat_numbers') ?? [];
+      if (!reopened.contains(widget.number)) {
+        reopened.add(widget.number);
+        if (mobile.isNotEmpty && !reopened.contains(mobile)) reopened.add(mobile);
+        await prefs.setStringList('reopened_chat_numbers', reopened);
+      }
+
+      if (mounted) {
+        setState(() {
+          _templateSent = true;
+          _aiHandling = true;
+          _manuallyIntervened = true;
+        });
+      }
+      _reload();
+      _snack('Template sent successfully');
+    } catch (e) {
+      _snack(e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
   void _pickTemplate() {
     final chat = AppScope.of(context).chat;
-    String _sheetMode = 'list'; // 'list' or 'variables'
+    String _sheetMode = 'list'; // 'list' or 'variables' (variables and/or header media)
     Map<String, dynamic>? _activeTemplate;
     Map<String, String> _variableValues = {};
     String _selectedVariable = '';
+    String? mediaUrl; // uploaded header file, for image/video/document templates
+    String mediaName = '';
+    bool uploadingMedia = false;
     final templatesFuture = chat.fetchApprovedTemplates();
 
     showModalBottomSheet(
@@ -2557,6 +2807,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           final media = MediaQuery.of(context);
           final keyboard = media.viewInsets.bottom;
           final room = media.size.height - keyboard - media.padding.top - 16;
+          final active = _activeTemplate;
+          final activeBody = active == null ? '' : _templateBodyText(active);
+          final activeVars = active == null ? const <String>[] : {..._extractVariables(activeBody), ...templateButtonVars(active)}.toList();
+          final activeMedia = active == null ? '' : templateMediaKind(active);
+          final mediaLabel = _mediaKindLabel(activeMedia);
           return Container(
             margin: EdgeInsets.only(bottom: keyboard),
             decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
@@ -2584,7 +2839,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                         ),
                       ),
                       const SizedBox(width: 12),
-                      Text('Fill variables', style: AppText.poppins(size: 16.5, weight: FontWeight.w800, color: AppColors.ink)),
+                      Text(activeVars.isEmpty ? 'Add $mediaLabel' : 'Fill variables', style: AppText.poppins(size: 16.5, weight: FontWeight.w800, color: AppColors.ink)),
                       const Spacer(),
                       GestureDetector(
                         onTap: () => Navigator.of(sheetCtx).pop(),
@@ -2617,29 +2872,119 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                                   width: 42, height: 42,
                                   decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
                                   alignment: Alignment.center,
-                                  child: const Icon(Icons.text_fields_rounded, color: AppColors.evaGreenDeep, size: 20),
+                                  child: Icon(
+                                    switch (activeMedia) {
+                                      'image' => Icons.image_outlined,
+                                      'video' => Icons.videocam_outlined,
+                                      'file' => Icons.insert_drive_file_outlined,
+                                      _ => Icons.text_fields_rounded,
+                                    },
+                                    color: AppColors.evaGreenDeep,
+                                    size: 20,
+                                  ),
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text((_activeTemplate!['name'] ?? 'template').toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
+                                      Text((active!['name'] ?? 'template').toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
                                       const SizedBox(height: 2),
-                                      Text('${_activeTemplate!['category'] ?? 'Marketing'} · ${(_activeTemplate!['components'] is List ? _extractVariables((_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? '').length : 1)} variable', style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
+                                      Text(
+                                        [
+                                          (active['type'] ?? active['category'] ?? 'Marketing').toString(),
+                                          if (activeMedia.isNotEmpty) '${mediaLabel[0].toUpperCase()}${mediaLabel.substring(1)} header',
+                                          if (activeVars.isNotEmpty) '${activeVars.length} variable${activeVars.length == 1 ? '' : 's'}',
+                                        ].join(' · '),
+                                        style: AppText.poppins(size: 11.5, color: AppColors.ink3),
+                                      ),
                                     ],
                                   ),
                                 ),
                               ],
                             ),
                           ),
+                          if (activeMedia.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            Text('Header $mediaLabel', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
+                            const SizedBox(height: 6),
+                            GestureDetector(
+                              onTap: uploadingMedia
+                                  ? null
+                                  : () async {
+                                      try {
+                                        final r = await _uploadTemplateMedia(
+                                          activeMedia,
+                                          onUploading: () {
+                                            if (context.mounted) setSheetState(() => uploadingMedia = true);
+                                          },
+                                        );
+                                        if (r != null && context.mounted) {
+                                          setSheetState(() {
+                                            mediaUrl = r.url;
+                                            mediaName = r.name;
+                                          });
+                                        }
+                                      } catch (e) {
+                                        _snack(e.toString().replaceFirst('Exception: ', ''));
+                                      } finally {
+                                        if (context.mounted) setSheetState(() => uploadingMedia = false);
+                                      }
+                                    },
+                              child: Container(
+                                width: double.infinity,
+                                decoration: BoxDecoration(
+                                  color: AppColors.surface2,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: mediaUrl != null ? AppColors.evaGreen200 : AppColors.line),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (mediaUrl != null && activeMedia == 'image' && !uploadingMedia)
+                                      Image.network(
+                                        mediaUrl!,
+                                        height: 150,
+                                        width: double.infinity,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                                      ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                                      child: uploadingMedia
+                                          ? const Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.evaGreenDeep)))
+                                          : Row(
+                                              mainAxisAlignment: MainAxisAlignment.center,
+                                              children: [
+                                                Icon(mediaUrl != null ? Icons.check_circle_rounded : Icons.upload_rounded, size: 18, color: AppColors.evaGreenDeep),
+                                                const SizedBox(width: 8),
+                                                Flexible(
+                                                  child: Text(
+                                                    mediaUrl != null ? mediaName : 'Upload $mediaLabel',
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
+                                                  ),
+                                                ),
+                                                if (mediaUrl != null) ...[
+                                                  const SizedBox(width: 10),
+                                                  Text('Change', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                                                ],
+                                              ],
+                                            ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (activeVars.isNotEmpty) ...[
                           const SizedBox(height: 16),
                           Wrap(
                             spacing: 10,
                             runSpacing: 10,
-                            children: _extractVariables((_activeTemplate!['components'] is List)
-                                ? (_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? ''
-                                : (_activeTemplate!['message'] ?? _activeTemplate!['text'] ?? '').toString()).map((v) {
+                            children: activeVars.map((v) {
                               final isSel = _selectedVariable == v;
                               return GestureDetector(
                                 onTap: () {
@@ -2655,7 +3000,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                                     border: Border.all(color: isSel ? AppColors.evaGreenDeep : AppColors.line, width: 1.2),
                                   ),
                                   child: Text(
-                                    '{{$v}}',
+                                    _templateVarLabel(v),
                                     style: AppText.poppins(
                                       size: 12.5,
                                       weight: isSel ? FontWeight.w800 : FontWeight.w600,
@@ -2699,7 +3044,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                                   },
                                   style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
                                   decoration: InputDecoration(
-                                    hintText: 'Value for {{$_selectedVariable}}',
+                                    hintText: _selectedVariable.startsWith('{{1}}_action_')
+                                        ? 'End of the button link'
+                                        : 'Value for ${_templateVarLabel(_selectedVariable)}',
                                     hintStyle: AppText.poppins(size: 12.5, color: AppColors.ink4),
                                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                                     filled: true,
@@ -2710,27 +3057,39 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                               ),
                             ],
                           ),
-                          const SizedBox(height: 16),
-                          Text('Preview', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                          const SizedBox(height: 6),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFEAF9E6),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: RichText(
-                              text: TextSpan(
-                                children: _buildPreviewSpans(
-                                  ((_activeTemplate!['components'] is List)
-                                      ? (_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? ''
-                                      : (_activeTemplate!['message'] ?? _activeTemplate!['text'] ?? '').toString()).toString(),
-                                  _variableValues,
+                          if (_selectedVariable.startsWith('{{1}}_action_')) ...[
+                            const SizedBox(height: 8),
+                            Builder(builder: (_) {
+                              final i = int.tryParse(_selectedVariable.substring('{{1}}_action_'.length)) ?? -1;
+                              final actions = active['actions'];
+                              final a = actions is List && i >= 0 && i < actions.length && actions[i] is Map ? actions[i] as Map : const {};
+                              final url = (a['url'] ?? '').toString();
+                              final value = (_variableValues[_selectedVariable] ?? '').trim();
+                              return Text(
+                                'Link: ${url.replaceAll('{{1}}', value.isEmpty ? '{{1}}' : value)}',
+                                style: AppText.poppins(size: 11.5, color: AppColors.ink3),
+                              );
+                            }),
+                          ],
+                          ],
+                          if (activeBody.trim().isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            Text('Preview', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
+                            const SizedBox(height: 6),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEAF9E6),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: RichText(
+                                text: TextSpan(
+                                  children: _buildPreviewSpans(activeBody, _variableValues),
                                 ),
                               ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),
@@ -2740,80 +3099,28 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                     width: double.infinity,
                     height: 48,
                     child: ElevatedButton(
-                      onPressed: () async {
-                        final bodyText = ((_activeTemplate!['components'] is List)
-                            ? (_activeTemplate!['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? ''
-                            : (_activeTemplate!['message'] ?? _activeTemplate!['text'] ?? '').toString()).toString();
-                        final vars = _extractVariables(bodyText);
-                        for (final v in vars) {
-                          if ((_variableValues[v] ?? '').trim().isEmpty) {
-                            _snack('Please fill value for {{$v}}');
-                            return;
-                          }
-                        }
-                        
-                        final id = (_activeTemplate!['_id'] ?? _activeTemplate!['id'] ?? _activeTemplate!['name'] ?? '').toString();
-                        Navigator.of(sheetCtx).pop();
-                        try {
-                          setState(() => _sending = true);
-                          final rawNumber = widget.number.split('@').first.replaceAll(RegExp(r'\D'), '');
-                          String countryCode = '91';
-                          String mobile = rawNumber;
-                          if (rawNumber.startsWith('91') && rawNumber.length == 12) {
-                            countryCode = '91';
-                            mobile = rawNumber.substring(2);
-                          } else if (rawNumber.startsWith('1') && rawNumber.length == 11) {
-                            countryCode = '1';
-                            mobile = rawNumber.substring(1);
-                          } else if (rawNumber.length == 10) {
-                            countryCode = '91';
-                            mobile = rawNumber;
-                          }
+                      onPressed: uploadingMedia
+                          ? null
+                          : () {
+                              if (activeMedia.isNotEmpty && (mediaUrl ?? '').isEmpty) {
+                                _snack('Upload the header $mediaLabel first');
+                                return;
+                              }
+                              for (final v in activeVars) {
+                                if ((_variableValues[v] ?? '').trim().isEmpty) {
+                                  _snack('Please fill value for ${_templateVarLabel(v)}');
+                                  return;
+                                }
+                              }
 
-                          String finalSentence = bodyText;
-                          _variableValues.forEach((variable, val) {
-                            finalSentence = finalSentence.replaceAll('{{$variable}}', val);
-                          });
-
-                          final reqBody = {
-                            'countryCode': countryCode,
-                            'contactNumber': mobile,
-                            'mobile': mobile,
-                            'toNumber': rawNumber.length == 10 ? '91$mobile' : rawNumber,
-                            'fullMobile': rawNumber.length == 10 ? '91$mobile' : rawNumber,
-                            'method': 'single',
-                            'campaignId': 'chat-send',
-                            'header': finalSentence,
-                            'templateId': id,
-                            ..._variableValues,
-                          };
-
-                          await chat.sendTemplate(id, reqBody);
-
-                          // Persist reopened number locally
-                          final prefs = await SharedPreferences.getInstance();
-                          final reopened = prefs.getStringList('reopened_chat_numbers') ?? [];
-                          if (!reopened.contains(widget.number)) {
-                            reopened.add(widget.number);
-                            if (mobile.isNotEmpty && !reopened.contains(mobile)) reopened.add(mobile);
-                            await prefs.setStringList('reopened_chat_numbers', reopened);
-                          }
-
-                          if (mounted) {
-                            setState(() {
-                              _templateSent = true;
-                              _aiHandling = true;
-                              _manuallyIntervened = true;
-                            });
-                          }
-                          _reload();
-                          _snack('Template sent successfully');
-                        } catch (e) {
-                          _snack(e.toString().replaceFirst('Exception: ', ''));
-                        } finally {
-                          if (mounted) setState(() => _sending = false);
-                        }
-                      },
+                              var finalSentence = activeBody;
+                              _variableValues.forEach((variable, val) {
+                                finalSentence = finalSentence.replaceAll('{{$variable}}', val);
+                              });
+                              final id = (active['_id'] ?? active['id'] ?? active['name'] ?? '').toString();
+                              Navigator.of(sheetCtx).pop();
+                              _sendChatTemplate(id, activeMedia.isNotEmpty ? mediaUrl! : finalSentence, Map.of(_variableValues));
+                            },
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.evaGreen,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -2868,7 +3175,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                       future: templatesFuture,
                       builder: (sheetContext, snap) {
                         if (snap.connectionState == ConnectionState.waiting) {
-                          return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+                          return const SkeletonCards(count: 4, lines: 1, chips: false, padding: EdgeInsets.zero);
                         }
                         final allTemplates = snap.data ?? const [];
 
@@ -2929,24 +3236,17 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                           itemBuilder: (context, idx) {
                             final t = filtered[idx];
                             final name = (t['name'] ?? t['templateName'] ?? 'template').toString();
-                            final body = (t['components'] is List)
-                                ? (t['components'] as List).firstWhere((c) => c['type'] == 'BODY', orElse: () => const {})['text'] ?? ''
-                                : (t['message'] ?? t['text'] ?? '').toString();
-                            
-                            String type = 'Text';
-                            IconData icon = Icons.text_fields_rounded;
-                            
-                            final lowerBody = body.toString().toLowerCase();
-                            if (lowerBody.contains('.png') || lowerBody.contains('.jpg') || lowerBody.contains('image')) {
-                              type = 'Image';
-                              icon = Icons.image_outlined;
-                            } else if (lowerBody.contains('.mp4') || lowerBody.contains('video')) {
-                              type = 'Video';
-                              icon = Icons.videocam_outlined;
-                            } else if (lowerBody.contains('.pdf') || lowerBody.contains('document')) {
-                              type = 'Document';
-                              icon = Icons.insert_drive_file_outlined;
-                            }
+                            final body = _templateBodyText(t);
+                            final mediaKind = templateMediaKind(t);
+                            final isCarousel = (t['subType'] ?? '').toString().toLowerCase() == 'carousel';
+
+                            final (String type, IconData icon) = switch (mediaKind) {
+                              'image' => ('Image', Icons.image_outlined),
+                              'video' => ('Video', Icons.videocam_outlined),
+                              'file' => ('Document', Icons.insert_drive_file_outlined),
+                              _ when isCarousel => ('Carousel', Icons.view_carousel_outlined),
+                              _ => ('Text', Icons.text_fields_rounded),
+                            };
 
                             return Container(
                               padding: const EdgeInsets.all(12),
@@ -2970,7 +3270,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                                       children: [
                                         Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
                                         const SizedBox(height: 2),
-                                        Text(body.toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
+                                        Text(body, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
                                         const SizedBox(height: 4),
                                         Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -2982,71 +3282,22 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                                   ),
                                   const SizedBox(width: 8),
                                   InkWell(
-                                    onTap: () async {
+                                    onTap: () {
                                       final id = (t['_id'] ?? t['id'] ?? t['name'] ?? '').toString();
-                                      final vars = _extractVariables(body.toString());
-                                      if (vars.isNotEmpty) {
+                                      final vars = {..._extractVariables(body), ...templateButtonVars(t)}.toList();
+                                      if (vars.isNotEmpty || mediaKind.isNotEmpty) {
+                                        // Variables to fill and/or a header file to upload first.
                                         setSheetState(() {
                                           _sheetMode = 'variables';
                                           _activeTemplate = t;
                                           _variableValues = {for (var v in vars) v: ''};
-                                          _selectedVariable = vars.first;
+                                          _selectedVariable = vars.isEmpty ? '' : vars.first;
+                                          mediaUrl = null;
+                                          mediaName = '';
                                         });
                                       } else {
                                         Navigator.of(sheetCtx).pop();
-                                        try {
-                                           setState(() => _sending = true);
-                                           final rawNumber = widget.number.split('@').first.replaceAll(RegExp(r'\D'), '');
-                                           String countryCode = '91';
-                                           String mobile = rawNumber;
-                                           if (rawNumber.startsWith('91') && rawNumber.length == 12) {
-                                             countryCode = '91';
-                                             mobile = rawNumber.substring(2);
-                                           } else if (rawNumber.startsWith('1') && rawNumber.length == 11) {
-                                             countryCode = '1';
-                                             mobile = rawNumber.substring(1);
-                                           } else if (rawNumber.length == 10) {
-                                             countryCode = '91';
-                                             mobile = rawNumber;
-                                           }
-
-                                           final reqBody = {
-                                             'countryCode': countryCode,
-                                             'contactNumber': mobile,
-                                             'mobile': mobile,
-                                             'toNumber': rawNumber.length == 10 ? '91$mobile' : rawNumber,
-                                             'fullMobile': rawNumber.length == 10 ? '91$mobile' : rawNumber,
-                                             'method': 'single',
-                                             'campaignId': 'chat-send',
-                                             'header': body.toString(),
-                                             'templateId': id,
-                                           };
-
-                                           await chat.sendTemplate(id, reqBody);
-
-                                           // Persist reopened number locally
-                                           final prefs = await SharedPreferences.getInstance();
-                                           final reopened = prefs.getStringList('reopened_chat_numbers') ?? [];
-                                           if (!reopened.contains(widget.number)) {
-                                             reopened.add(widget.number);
-                                             if (mobile.isNotEmpty && !reopened.contains(mobile)) reopened.add(mobile);
-                                             await prefs.setStringList('reopened_chat_numbers', reopened);
-                                           }
-
-                                           if (mounted) {
-                                             setState(() {
-                                               _templateSent = true;
-                                               _aiHandling = true;
-                                               _manuallyIntervened = true;
-                                             });
-                                           }
-                                           _reload();
-                                           _snack('Template sent successfully');
-                                         } catch (e) {
-                                           _snack(e.toString().replaceFirst('Exception: ', ''));
-                                         } finally {
-                                           if (mounted) setState(() => _sending = false);
-                                         }
+                                        _sendChatTemplate(id, body, const {});
                                       }
                                     },
                                     child: Container(
@@ -3285,7 +3536,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       final chat = AppScope.of(context).chat;
       final commerce = AppScope.of(context).commerce;
       
-      final catalogs = await commerce.fetchCatalogs();
+      final catalogs = CommerceRepository.connectedCatalogs(await commerce.fetchCatalogs());
       final defaultCatalogId = catalogs.isNotEmpty
           ? (catalogs.first['catalogId'] ?? catalogs.first['_id'] ?? '').toString()
           : '';
@@ -3340,6 +3591,21 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     _addToDraftOrder(p);
   }
 
+  /// A WhatsApp amount: {value, offset} is value / offset (offset 100 when
+  /// missing, as the web divides order totals by 100). A bare number falls
+  /// back to [_parsePrice].
+  double _waAmount(dynamic amt) {
+    if (amt is Map) {
+      final v = amt['value'];
+      final value = v is num ? v.toDouble() : double.tryParse('${v ?? ''}');
+      if (value == null || value <= 0) return 0.0;
+      final o = amt['offset'];
+      final offset = o is num ? o.toDouble() : (double.tryParse('${o ?? ''}') ?? 100);
+      return offset > 0 ? value / offset : value;
+    }
+    return _parsePrice(amt);
+  }
+
   double _parsePrice(dynamic val) {
     if (val == null) return 0.0;
     final numVal = val is num ? val.toDouble() : (double.tryParse(val.toString()) ?? 0.0);
@@ -3369,58 +3635,15 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     return '₹${amount.toStringAsFixed(2)}';
   }
 
+  /// Shared with the Catalogue sheet through the repository, so opening it
+  /// right after the chat reuses this load instead of starting another.
   Future<void> _loadCatalogProducts() async {
     try {
       final commerce = AppScope.of(context).commerce;
-      final catalogs = await commerce.fetchCatalogs();
-      final List<ProductDto> allProducts = [];
-
-      for (final cat in catalogs) {
-        final mongoId = (cat['_id'] ?? cat['id'] ?? '').toString();
-        final fbCatalogId = (cat['catalogId'] ?? '').toString();
-        final resolvedCatalogId = fbCatalogId.isNotEmpty ? fbCatalogId : mongoId;
-
-        List<ProductDto> fetched = [];
-        if (mongoId.isNotEmpty) {
-          try {
-            fetched = await commerce.fetchProductsByCatalog(mongoId);
-          } catch (_) {}
-        }
-        if (fetched.isEmpty && fbCatalogId.isNotEmpty) {
-          try {
-            fetched = await commerce.fetchProductsByCatalog(fbCatalogId);
-          } catch (_) {}
-        }
-
-        for (final p in fetched) {
-          allProducts.add(ProductDto(
-            id: p.id,
-            name: p.name,
-            price: p.price,
-            image: p.image,
-            currency: p.currency,
-            catalogId: resolvedCatalogId,
-            productId: p.productId,
-          ));
-        }
-      }
-
-      if (allProducts.isEmpty) {
-        try {
-          final fallback = await commerce.fetchProducts();
-          allProducts.addAll(fallback);
-        } catch (_) {}
-      }
-
-      final Map<String, ProductDto> unique = {};
-      for (final p in allProducts) {
-        final key = p.productId.isNotEmpty ? p.productId : (p.id.isNotEmpty ? p.id : p.name);
-        unique.putIfAbsent(key, () => p);
-      }
-
-      if (mounted) {
-        setState(() => _catalogProducts = unique.values.toList());
-      }
+      final cached = commerce.cachedChatCatalog;
+      if (cached != null) _catalogProducts = cached.products;
+      final catalog = await commerce.loadChatCatalog();
+      if (mounted) setState(() => _catalogProducts = catalog.products);
     } catch (e) {
       debugPrint('[Chat] Error loading catalog products: $e');
     }
@@ -3434,8 +3657,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final order = params['order'] ?? const {};
     final referenceId = (params['reference_id'] ?? m.id).toString();
 
-    final rawSubtotal = params['subtotal']?['value'] ?? order['subtotal']?['value'] ?? 0;
-    double subtotal = _parsePrice(rawSubtotal);
+    double subtotal = _waAmount(params['subtotal'] ?? order['subtotal']);
 
     final List<dynamic> rawItems = order['items'] ?? const [];
     final Map<String, ({String name, int qty, double price})> grouped = {};
@@ -3448,7 +3670,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       if (j is Map) {
         for (final k in ['unit_price', 'item_price', 'price', 'amount', 'total_price', 'value', 'cost']) {
           if (j.containsKey(k) && j[k] != null) {
-            final p = _parsePrice(j[k]);
+            final p = _waAmount(j[k]);
             if (p > 0) {
               rawPrice = j[k];
               break;
@@ -3457,7 +3679,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         }
       }
       
-      double price = _parsePrice(rawPrice);
+      double price = _waAmount(rawPrice);
 
       // Always look up actual catalogue price from _catalogProducts
       final rId = (j is Map ? (j['retailer_id'] ?? j['product_retailer_id'] ?? j['productId'] ?? '') : '').toString().trim();
@@ -3516,17 +3738,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       }
     }
 
-    final rawShipping = params['shipping']?['value'] ?? order['shipping']?['value'] ?? 0;
-    final shipping = _parsePrice(rawShipping);
+    final shipping = _waAmount(params['shipping'] ?? order['shipping']);
 
-    final rawDiscount = params['discount']?['value'] ?? order['discount']?['value'] ?? 0;
-    final discount = _parsePrice(rawDiscount);
-
-    final rawTax = params['tax']?['value'] ?? order['tax']?['value'] ?? 0;
-    final tax = _parsePrice(rawTax);
-
-    final rawTotal = order['total_amount']?['value'] ?? params['total_amount']?['value'] ?? 0;
-    double totalAmount = _parsePrice(rawTotal);
+    final discount = _waAmount(params['discount'] ?? order['discount']);
+    final tax = _waAmount(params['tax'] ?? order['tax']);
+    double totalAmount = _waAmount(order['total_amount'] ?? params['total_amount']);
     if (totalAmount <= 0) {
       totalAmount = subtotal + shipping + tax - discount;
     }
@@ -3745,7 +3961,13 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
              interactive['action']['sections'] != null ||
              interactive['action']['parameters'] != null));
              
+    // Catalog templates carry product IDs too, but they aren't orders.
+    final catalogKind = _catalogTemplateKind(data);
+    if (catalogKind.isNotEmpty) return _catalogTemplateBubble(m, catalogKind);
     if (isOrderOrProduct) return _orderBubble(m);
+    // Like the web: any message carrying a template is drawn as one (header
+    // image/video/file + text), whatever its type ("marketing", "utility"…).
+    if (data is Map && data['template'] is Map) return _templateBubble(m);
     if (t.contains('template') || t.contains('interactive') || t.contains('button')) return _templateBubble(m);
     if (t.contains('image') || t.contains('photo') || t == 'aiimage') return _mediaBubble(m, Icons.image_rounded, 'Photo');
     if (t.contains('video')) return _mediaBubble(m, Icons.videocam_rounded, 'Video', tall: false);
@@ -4351,16 +4573,6 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     return '$ext · Tap to view';
   }
 
-  Future<void> _openMediaUrl(String url) async {
-    if (url.isEmpty) return;
-    try {
-      final uri = Uri.parse(url);
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (e) {
-      _snack('Could not open: $e');
-    }
-  }
-
   Widget _mediaBubble(MessageDto m, IconData icon, String label, {bool tall = true}) {
     final url = _getMediaUrl(m);
     final hasUrl = url.isNotEmpty;
@@ -4370,7 +4582,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       m,
       pad: const EdgeInsets.all(4),
       GestureDetector(
-        onTap: () => _openMediaUrl(url),
+        onTap: () => openMedia(context, url, kind: isVideo ? MediaKind.video : MediaKind.image, fileName: _getFileName(m)),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -4488,7 +4700,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     return _wrap(
       m,
       GestureDetector(
-        onTap: () => _openMediaUrl(url),
+        onTap: () => openMedia(context, url, kind: MediaKind.document, fileName: name),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -4686,6 +4898,10 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     return null;
   }
 
+  /// The web's picture for an order whose item has no image.
+  static const _kOrderDefaultImage =
+      'https://askeva.blr1.cdn.digitaloceanspaces.com/askevaio/image/66d2cf50e8402b17f737d011-2025-04-25T09:21:01.361Z-payment.png';
+
   /// Interactive order card (WhatsApp "Review and pay" message).
   Widget _orderBubble(MessageDto m) {
     final data = m.rawJson['data'] ?? const {};
@@ -4693,27 +4909,27 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final action = interactive['action'] ?? const {};
     final params = action['parameters'] ?? const {};
     final order = params['order'] ?? const {};
-    
+    // An order_details message (e.g. placed via the chatbot) carries the
+    // order itself; the web card reads everything from it.
+    final isOrderDetails = order is Map && order.isNotEmpty;
+    final List<dynamic> rawItems = order['items'] is List ? order['items'] as List : const [];
+
     // Total Amount:
-    final rawTotal = order['total_amount']?['value'] ?? params['total_amount']?['value'];
-    double totalAmount = _parsePrice(rawTotal);
-    
-    // Items:
-    final List<dynamic> rawItems = order['items'] ?? const [];
+    double totalAmount = _waAmount(order['total_amount'] ?? params['total_amount']);
     if (totalAmount <= 0 && rawItems.isNotEmpty) {
       for (final it in rawItems) {
         if (it is Map) {
-          final p = _parsePrice(it['item_price'] ?? it['price'] ?? it['amount']);
+          final p = _waAmount(it['amount'] ?? it['item_price'] ?? it['price']);
           final q = it['quantity'] is num ? (it['quantity'] as num).toInt() : (int.tryParse(it['quantity'].toString()) ?? 1);
           totalAmount += p * q;
         }
       }
     }
 
-    final String retailerId = (rawItems.isNotEmpty 
+    final String retailerId = (rawItems.isNotEmpty
         ? (rawItems.first['retailer_id'] ?? rawItems.first['product_retailer_id'] ?? '')
         : (action['product_retailer_id'] ?? '')).toString();
-    
+
     String name = '';
     String imgUrl = '';
 
@@ -4723,12 +4939,17 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       if (itemName.isNotEmpty) {
         name = itemName;
       }
+      // Like the web: the first item's own image (items[0].image.link).
+      imgUrl = orderItemImage(firstItem);
     }
-    
+
     final scannedId = _findRetailerId(m.rawJson);
     final lookupId = scannedId.isNotEmpty ? scannedId : retailerId;
-    
-    if (lookupId.isNotEmpty) {
+
+    // Product messages carry no order or image, so the product is looked up
+    // in the catalog. An order never is: the web shows its default picture
+    // rather than guess.
+    if (!isOrderDetails && lookupId.isNotEmpty) {
       final p = _catalogProducts.firstWhere(
         (prod) => prod.id == lookupId || 
                   prod.productId == lookupId || 
@@ -4743,13 +4964,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       }
     }
     
-    if (name.isEmpty || imgUrl.isEmpty) {
+    if (!isOrderDetails && (name.isEmpty || imgUrl.isEmpty)) {
       final matchedProd = _findProductInJson(m.rawJson);
       if (matchedProd != null) {
         if (name.isEmpty && matchedProd.name.isNotEmpty) name = matchedProd.name;
         if (imgUrl.isEmpty && matchedProd.image.isNotEmpty) imgUrl = matchedProd.image;
       }
     }
+    if (isOrderDetails && imgUrl.isEmpty) imgUrl = _kOrderDefaultImage;
 
     if (name.isEmpty) {
       final headerText = (interactive['header']?['text'] ?? interactive['body']?['text'] ?? '').toString().trim();
@@ -4757,9 +4979,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         name = headerText;
       } else if (m.text.isNotEmpty) {
         name = m.text;
-      } else if (_catalogProducts.isNotEmpty) {
-        name = _catalogProducts.first.name;
       } else {
+        // Never the catalog's first product: that names something the
+        // customer didn't order.
         name = 'Catalog Product';
       }
     }
@@ -4778,9 +5000,22 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       totalQty = 1;
     }
 
-    final itemsText = totalQty == 1 ? '1 item' : '$totalQty items';
     final distinctCount = rawItems.length;
-    final String titleText = distinctCount > 1 ? '$name +${distinctCount - 1} more' : (totalQty > 1 ? '$name (Qty $totalQty)' : name);
+    // An order reads like the web card: "<first item>, etc" and the number
+    // of products. Other product messages keep the quantity wording.
+    final String itemsText;
+    final String titleText;
+    if (isOrderDetails && distinctCount > 0) {
+      itemsText = distinctCount == 1 ? '1 item' : '$distinctCount items';
+      titleText = distinctCount > 1 ? '$name, etc' : name;
+    } else {
+      itemsText = totalQty == 1 ? '1 item' : '$totalQty items';
+      titleText = distinctCount > 1 ? '$name +${distinctCount - 1} more' : (totalQty > 1 ? '$name (Qty $totalQty)' : name);
+    }
+    final referenceId = (params['reference_id'] ?? '').toString().trim();
+    final orderLabel = referenceId.isNotEmpty
+        ? referenceId
+        : (m.id.isEmpty ? 'DETAILS' : m.id.substring(0, m.id.length.clamp(0, 6)).toUpperCase());
 
     final bubbleContainer = GestureDetector(
       onLongPress: () {
@@ -4799,20 +5034,31 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              height: 120,
-              width: double.infinity,
-              color: AppColors.evaGreen,
-              child: imgUrl.isNotEmpty
-                  ? Image.network(imgUrl, fit: BoxFit.cover, errorBuilder: (_, __, ___) => _defaultHeaderLogo())
-                  : _defaultHeaderLogo(),
-            ),
+            if (imgUrl.isEmpty)
+              Container(height: 120, width: double.infinity, color: AppColors.evaGreen, child: _defaultHeaderLogo())
+            else
+              // The whole picture, as on the web, up to a sensible height.
+              GestureDetector(
+                onTap: () => openMedia(context, imgUrl, kind: MediaKind.image, fileName: name),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  child: Image.network(
+                    imgUrl,
+                    width: double.infinity,
+                    fit: BoxFit.cover,
+                    loadingBuilder: (_, child, progress) => progress == null
+                        ? child
+                        : const SizedBox(height: 180, child: SkeletonView(children: [SkeletonBox(height: 180, radius: 0)])),
+                    errorBuilder: (_, _, _) => Container(height: 120, color: AppColors.evaGreen, child: _defaultHeaderLogo()),
+                  ),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('ORDER #${m.id.isEmpty ? 'DETAILS' : m.id.substring(0, m.id.length.clamp(0, 6)).toUpperCase()}',
+                  Text('ORDER #$orderLabel',
                       style: AppText.poppins(size: 9.5, weight: FontWeight.w700, color: AppColors.ink4, letterSpacing: 0.5)),
                   const SizedBox(height: 8),
                   Row(
@@ -4904,25 +5150,359 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     return _wrapWithReactions(m, bubbleContainer);
   }
 
+  /// 'mpm' (multi-product) or 'catalog' for catalog templates, '' otherwise.
+  /// Like the web app: by the template's button type, or its subType.
+  static String _catalogTemplateKind(dynamic data) {
+    final template = data is Map ? data['template'] : null;
+    if (template is! Map) return '';
+    final actions = template['actions'] is List ? template['actions'] as List : const [];
+    bool has(String type) => actions.any((a) => a is Map && '${a['type']}'.toLowerCase() == type);
+    final sub = '${template['subType'] ?? ''}'.toLowerCase();
+    if (has('mpm') || sub == 'mpm') return 'mpm';
+    if (has('catalog') || sub == 'catalog') return 'catalog';
+    return '';
+  }
+
+  ProductDto? _productByRetailerId(String id) {
+    if (id.isEmpty) return null;
+    final lower = id.toLowerCase();
+    for (final p in _catalogProducts) {
+      if (p.id.toLowerCase() == lower || p.productId.toLowerCase() == lower) return p;
+    }
+    return null;
+  }
+
+  /// A catalog template as on WhatsApp and the web: a card with the featured
+  /// product, the title and item count (or "View catalog on WhatsApp"), the
+  /// message, and a View items / View catalog button.
+  Widget _catalogTemplateBubble(MessageDto m, String kind) {
+    final data = m.rawJson['data'] as Map;
+    final template = data['template'] as Map;
+    final isMpm = kind == 'mpm';
+    final sections = [
+      for (final s in (template['mpmSections'] is List ? template['mpmSections'] as List : const []))
+        if (s is Map) s,
+    ];
+    final count = sections.fold<int>(0, (n, s) => n + (s['product_items'] is List ? (s['product_items'] as List).length : 0));
+    final thumb = _productByRetailerId('${template['thumbnailProductRetailerId'] ?? ''}');
+    final header = '${template['header'] ?? ''}'.trim();
+    final title = isMpm ? (header.isNotEmpty ? header : 'Hello') : 'View catalog on WhatsApp';
+    final subtitle = isMpm ? '$count item${count == 1 ? '' : 's'}' : 'Browse pictures and details of our offerings';
+    final actions = template['actions'] is List ? template['actions'] as List : const [];
+    final action = actions.firstWhere((a) => a is Map && '${a['type']}'.toLowerCase() == kind, orElse: () => const {}) as Map;
+    final actionText = '${action['text'] ?? ''}'.trim();
+    final buttonLabel = actionText.isNotEmpty ? actionText : (isMpm ? 'View items' : 'View catalog');
+    final footer = template['footer'] is String ? (template['footer'] as String).trim() : '';
+
+    final bubbleContainer = GestureDetector(
+      onLongPress: () => setState(() => _reactingMessageId = _reactingMessageId == m.id ? null : m.id),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 270),
+        decoration: BoxDecoration(
+          color: m.outgoing ? AppColors.waBubbleOut : AppColors.waBubbleIn,
+          borderRadius: BorderRadius.circular(10),
+          boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 1, offset: Offset(0, 1))],
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              margin: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.75), borderRadius: BorderRadius.circular(8)),
+              child: Row(children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: SizedBox(
+                    width: 46,
+                    height: 46,
+                    child: thumb != null && thumb.image.isNotEmpty
+                        ? Image.network(thumb.image, fit: BoxFit.cover, errorBuilder: (_, _, _) => _catalogIcon())
+                        : _catalogIcon(),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
+                          style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
+                      const SizedBox(height: 2),
+                      Text(subtitle, style: AppText.poppins(size: 12, weight: FontWeight.w500, color: AppColors.ink3)),
+                    ],
+                  ),
+                ),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(11, 8, 11, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (m.text.isNotEmpty)
+                    _highlightText(m.text, _searchQ,
+                        AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink, height: 1.35), message: m),
+                  if (footer.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(footer, style: AppText.poppins(size: 11.5, weight: FontWeight.w400, color: AppColors.ink3)),
+                  ],
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Text(_fmt(m.timestamp, m.rawJson), style: AppText.poppins(size: 10.5, weight: FontWeight.w500, color: AppColors.ink4)),
+                      if (m.outgoing) ...[const SizedBox(width: 3), _tick(m)],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1, color: Color(0xFFE0E0E0)),
+            InkWell(
+              onTap: () => _showCatalogTemplateItems(title, sections),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(isMpm ? Icons.list_rounded : Icons.storefront_outlined, size: 17, color: AppColors.evaGreenDeep),
+                    const SizedBox(width: 6),
+                    Text(buttonLabel, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    return _wrapWithReactions(m, bubbleContainer);
+  }
+
+  Widget _catalogIcon() => Container(
+        color: AppColors.evaGreen.withValues(alpha: 0.12),
+        alignment: Alignment.center,
+        child: const Icon(Icons.shopping_cart_outlined, size: 22, color: AppColors.evaGreenDeep),
+      );
+
+  /// The products a catalog template offered, by section, from the
+  /// connected catalog. A single-product "catalog" template has no sections,
+  /// so it lists the whole catalog.
+  void _showCatalogTemplateItems(String title, List<Map> sections) {
+    final groups = <(String, List<(String, ProductDto?)>)>[
+      for (final s in sections)
+        (
+          '${s['title'] ?? ''}'.trim(),
+          [
+            for (final item in (s['product_items'] is List ? s['product_items'] as List : const []))
+              if (item is Map)
+                ('${item['product_retailer_id'] ?? ''}', _productByRetailerId('${item['product_retailer_id'] ?? ''}')),
+          ],
+        ),
+    ];
+    if (groups.isEmpty) groups.add(('', [for (final p in _catalogProducts) (p.id, p)]));
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.75),
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + MediaQuery.of(ctx).padding.bottom),
+        decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(child: Container(width: 38, height: 4.5, decoration: BoxDecoration(color: AppColors.line, borderRadius: BorderRadius.circular(10)))),
+            const SizedBox(height: 12),
+            Text(title, style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+            const SizedBox(height: 8),
+            Flexible(
+              child: groups.every((g) => g.$2.isEmpty)
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      child: Text('No products to show.', textAlign: TextAlign.center,
+                          style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+                    )
+                  : ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final (section, items) in groups) ...[
+                          if (section.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 10, bottom: 4),
+                              child: Text(section, style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink2)),
+                            ),
+                          for (final (id, p) in items)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              child: Row(children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: SizedBox(
+                                    width: 44,
+                                    height: 44,
+                                    child: p != null && p.image.isNotEmpty
+                                        ? Image.network(p.image, fit: BoxFit.cover, errorBuilder: (_, _, _) => _catalogIcon())
+                                        : _catalogIcon(),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(p?.name.isNotEmpty == true ? p!.name : id,
+                                      maxLines: 2, overflow: TextOverflow.ellipsis,
+                                      style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
+                                ),
+                                if (p != null && p.price > 0)
+                                  Text('${p.currency.isEmpty || p.currency == 'INR' ? '₹' : '${p.currency} '}${p.price.toStringAsFixed(2)}',
+                                      style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                              ]),
+                            ),
+                        ],
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// A template's media header above its text, as on WhatsApp and the web:
+  /// the image (tap to open), a video tile, or the document with its name.
+  Widget _templateHeaderMedia(String kind, String url, String fileName) {
+    final Widget media;
+    switch (kind) {
+      case 'image':
+        // Full width at its own shape like the web; only very tall images
+        // (e.g. phone screenshots) are trimmed.
+        media = ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 420),
+          child: Image.network(
+            url,
+            width: double.infinity,
+            fit: BoxFit.cover,
+            loadingBuilder: (_, child, progress) => progress == null
+                ? child
+                : const SizedBox(
+                    height: 170,
+                    width: double.infinity,
+                    child: SkeletonView(children: [SkeletonBox(height: 170, radius: 0)]),
+                  ),
+            errorBuilder: (_, _, _) => Container(
+              height: 140,
+              color: AppColors.surface3,
+              alignment: Alignment.center,
+              child: const Icon(Icons.image_rounded, size: 40, color: AppColors.ink4),
+            ),
+          ),
+        );
+      case 'video':
+        media = Container(
+          height: 150,
+          width: double.infinity,
+          color: Colors.black87,
+          alignment: Alignment.center,
+          child: Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.9), shape: BoxShape.circle),
+            child: const Icon(Icons.play_arrow_rounded, color: AppColors.waHeader, size: 32),
+          ),
+        );
+      default: // file
+        media = Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+          color: Colors.white,
+          child: Row(children: [
+            const Icon(Icons.description_rounded, size: 26, color: AppColors.danger),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                fileName.isNotEmpty ? fileName : 'Document',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
+              ),
+            ),
+          ]),
+        );
+    }
+    return GestureDetector(
+      onTap: () => openMedia(
+        context,
+        url,
+        kind: switch (kind) { 'image' => MediaKind.image, 'video' => MediaKind.video, _ => MediaKind.document },
+        fileName: fileName,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+        child: ClipRRect(borderRadius: BorderRadius.circular(8), child: media),
+      ),
+    );
+  }
+
   Widget _templateBubble(MessageDto m) {
     final data = (m.rawJson['data'] is Map) ? m.rawJson['data'] as Map : const {};
     final interactive = (data['interactive'] is Map) ? data['interactive'] as Map : const {};
     final template = (data['template'] is Map) ? data['template'] as Map : const {};
 
-    // Header text (if custom title is provided)
+    // Header: a title, or media. Templates send `header` as a string with
+    // `headerType` saying what it is (the image/video/file URL, or the
+    // title), as the web app reads it; interactive messages use WhatsApp's
+    // {type, text | image | video | document} object.
     String headerText = '';
-    if (interactive['header'] is Map && interactive['header']['text'] != null) {
-      headerText = interactive['header']['text'].toString().trim();
-    } else if (template['header'] is Map && template['header']['text'] != null) {
-      headerText = template['header']['text'].toString().trim();
+    String headerMedia = '';
+    var headerKind = ''; // image | video | file
+    final ih = interactive['header'];
+    final th = template['header'];
+    final thType = (template['headerType'] ?? '').toString().toLowerCase();
+    if (ih is Map) {
+      final t = (ih['type'] ?? '').toString().toLowerCase();
+      final media = ih[t];
+      if (media is Map && (t == 'image' || t == 'video' || t == 'document')) {
+        headerMedia = (media['link'] ?? media['url'] ?? '').toString().trim();
+        headerKind = t == 'document' ? 'file' : t;
+      } else if (ih['text'] != null) {
+        headerText = ih['text'].toString().trim();
+      }
+    } else if (th is Map && th['text'] != null) {
+      headerText = th['text'].toString().trim();
+    } else if (th is String && th.trim().isNotEmpty) {
+      if (thType == 'image' || thType == 'video' || thType == 'file' || thType == 'document') {
+        headerMedia = th.trim();
+        headerKind = thType == 'document' ? 'file' : thType;
+      } else if (thType == 'text' || (thType.isEmpty && !th.trim().startsWith('http'))) {
+        headerText = th.trim();
+      } else if (thType.isEmpty) {
+        // A media URL with no headerType: go by its extension.
+        final path = (Uri.tryParse(th.trim())?.path ?? '').toLowerCase();
+        headerKind = RegExp(r'\.(jpe?g|png|webp|gif)$').hasMatch(path)
+            ? 'image'
+            : RegExp(r'\.(mp4|3gp|mov)$').hasMatch(path)
+                ? 'video'
+                : RegExp(r'\.(pdf|docx?|xlsx?|pptx?|txt)$').hasMatch(path)
+                    ? 'file'
+                    : '';
+        if (headerKind.isNotEmpty) headerMedia = th.trim();
+      }
     }
+    if (headerMedia.isEmpty) headerKind = '';
 
-    // Footer text (if any)
+    // Footer text (if any): an object for interactive messages, a string for templates.
     String footerText = '';
-    if (interactive['footer'] is Map && interactive['footer']['text'] != null) {
-      footerText = interactive['footer']['text'].toString().trim();
-    } else if (template['footer'] is Map && template['footer']['text'] != null) {
-      footerText = template['footer']['text'].toString().trim();
+    final iFooter = interactive['footer'];
+    final tFooter = template['footer'];
+    if (iFooter is Map && iFooter['text'] != null) {
+      footerText = iFooter['text'].toString().trim();
+    } else if (tFooter is Map && tFooter['text'] != null) {
+      footerText = tFooter['text'].toString().trim();
+    } else if (tFooter is String) {
+      footerText = tFooter.trim();
     }
 
     final bubbleContainer = GestureDetector(
@@ -4942,6 +5522,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (headerKind.isNotEmpty)
+              _templateHeaderMedia(headerKind, headerMedia, (template['filename'] ?? '').toString()),
             Padding(
               padding: const EdgeInsets.fromLTRB(11, 9, 11, 8),
               child: Column(
@@ -5120,79 +5702,29 @@ class _CatalogueSheet extends StatefulWidget {
 }
 
 class _CatalogueSheetState extends State<_CatalogueSheet> {
+  // The connected catalog's products, as on the web; no per-catalog tabs.
   List<ProductDto> _products = [];
-  List<Map<String, dynamic>> _catalogs = [];
-  String _selectedCatalogId = 'all';
   bool _loading = true;
 
   @override
   void initState() {
     super.initState();
+    // Products already loaded for this account show at once (the chat
+    // screen starts the load when it opens); a refresh follows if stale.
+    final cached = AppScope.of(context).commerce.cachedChatCatalog;
+    if (cached != null) {
+      _products = cached.products;
+      _loading = false;
+    }
     _fetch();
   }
 
   Future<void> _fetch() async {
     try {
-      final commerce = AppScope.of(context).commerce;
-      final fetchedCatalogs = await commerce.fetchCatalogs();
-      final List<ProductDto> allProducts = [];
-
-      for (final cat in fetchedCatalogs) {
-        final mongoId = (cat['_id'] ?? cat['id'] ?? '').toString();
-        final fbCatalogId = (cat['catalogId'] ?? '').toString();
-        final resolvedCatalogId = fbCatalogId.isNotEmpty ? fbCatalogId : mongoId;
-        
-        List<ProductDto> fetched = [];
-        if (mongoId.isNotEmpty) {
-          try {
-            fetched = await commerce.fetchProductsByCatalog(mongoId);
-          } catch (e) {
-            debugPrint('Error fetching products by mongoId $mongoId: $e');
-          }
-        }
-        if (fetched.isEmpty && fbCatalogId.isNotEmpty) {
-          try {
-            fetched = await commerce.fetchProductsByCatalog(fbCatalogId);
-          } catch (e) {
-            debugPrint('Error fetching products by fbCatalogId $fbCatalogId: $e');
-          }
-        }
-
-        final products = fetched.map((p) => ProductDto(
-          id: p.id,
-          name: p.name,
-          price: p.price,
-          image: p.image,
-          currency: p.currency,
-          catalogId: resolvedCatalogId,
-          productId: p.productId,
-        )).toList();
-        allProducts.addAll(products);
-      }
-
-      // Fallback: If no products were found per catalog, fetch all commerce products directly
-      if (allProducts.isEmpty) {
-        try {
-          final fallbackProducts = await commerce.fetchProducts();
-          if (fallbackProducts.isNotEmpty) {
-            allProducts.addAll(fallbackProducts);
-          }
-        } catch (e) {
-          debugPrint('Error fetching fallback commerce products: $e');
-        }
-      }
-
-      // Deduplicate products by id/productId
-      final Map<String, ProductDto> unique = {};
-      for (final p in allProducts) {
-        final key = p.productId.isNotEmpty ? p.productId : (p.id.isNotEmpty ? p.id : p.name);
-        unique.putIfAbsent(key, () => p);
-      }
-
+      final catalog = await AppScope.of(context).commerce.loadChatCatalog();
       if (mounted) {
         setState(() {
-          _catalogs = fetchedCatalogs;
-          _products = unique.values.toList();
+          _products = catalog.products;
           _loading = false;
         });
       }
@@ -5204,16 +5736,18 @@ class _CatalogueSheetState extends State<_CatalogueSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final filteredProducts = _selectedCatalogId == 'all'
-        ? _products
-        : _products.where((p) => p.catalogId == _selectedCatalogId).toList();
-
+    final filteredProducts = _products;
+    final media = MediaQuery.of(context);
     return Container(
       decoration: const BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(context).padding.bottom + 18),
+      // Never more than ~60% of the screen; the content scrolls if that's
+      // short (small phones, split screen) instead of overflowing.
+      constraints: BoxConstraints(maxHeight: media.size.height * 0.6),
+      child: SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(16, 14, 16, media.padding.bottom + 18),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -5247,41 +5781,6 @@ class _CatalogueSheetState extends State<_CatalogueSheet> {
             ],
           ),
 
-          // Catalog filter chips if multiple catalogs exist
-          if (_catalogs.length > 1) ...[
-            const SizedBox(height: 10),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  ChoiceChip(
-                    label: Text('All Catalogs', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: _selectedCatalogId == 'all' ? Colors.white : AppColors.ink2)),
-                    selected: _selectedCatalogId == 'all',
-                    selectedColor: AppColors.evaGreen,
-                    backgroundColor: AppColors.surface2,
-                    onSelected: (_) => setState(() => _selectedCatalogId = 'all'),
-                  ),
-                  const SizedBox(width: 8),
-                  ..._catalogs.map((cat) {
-                    final cId = (cat['catalogId'] ?? cat['_id'] ?? cat['id'] ?? '').toString();
-                    final cName = (cat['name'] ?? 'Catalog').toString();
-                    final isSel = _selectedCatalogId == cId;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(cName, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: isSel ? Colors.white : AppColors.ink2)),
-                        selected: isSel,
-                        selectedColor: AppColors.evaGreen,
-                        backgroundColor: AppColors.surface2,
-                        onSelected: (_) => setState(() => _selectedCatalogId = cId),
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-          ],
-
           const SizedBox(height: 10),
           Row(
             children: [
@@ -5292,9 +5791,27 @@ class _CatalogueSheetState extends State<_CatalogueSheet> {
           ),
           const SizedBox(height: 12),
           if (_loading)
-            const SizedBox(
+            SizedBox(
               height: 168,
-              child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
+              // Product cards (image, name, price); extra cards wrap below and are clipped.
+              child: SkeletonView(children: [
+                Wrap(spacing: 12, children: [
+                  for (var i = 0; i < 6; i++)
+                    const SizedBox(
+                      width: 132,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SkeletonBox(height: 92, radius: 14),
+                          SizedBox(height: 10),
+                          SkeletonBox(width: 100, height: 12),
+                          SizedBox(height: 8),
+                          SkeletonBox(width: 52, height: 12),
+                        ],
+                      ),
+                    ),
+                ]),
+              ]),
             )
           else if (filteredProducts.isEmpty)
             SizedBox(
@@ -5388,6 +5905,7 @@ class _CatalogueSheetState extends State<_CatalogueSheet> {
               ),
             ),
         ],
+      ),
       ),
     );
   }
@@ -5544,7 +6062,7 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
       if (mounted) setState(() => _position = p);
     });
     _durSub = _player.onDurationChanged.listen((d) {
-      if (mounted) setState(() => _duration = d);
+      if (mounted && _fileDuration == null) setState(() => _duration = d);
     });
     _completeSub = _player.onPlayerComplete.listen((_) {
       if (mounted) setState(() => _position = Duration.zero);
@@ -5561,7 +6079,7 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
     try {
       await _player.setSource(await _resolveSource());
       final d = await _player.getDuration();
-      if (mounted && d != null) setState(() => _duration = d);
+      if (mounted && d != null && _fileDuration == null) setState(() => _duration = d);
     } catch (_) {
       // Non-fatal — duration will still populate once playback starts, and
       // _toggle()'s own play() call reports a clearer error if it's broken.
@@ -5599,16 +6117,9 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
       await _player.play(await _resolveSource());
     } catch (e) {
       if (kDebugMode) debugPrint('[VoiceMessagePlayer] play failed for ${widget.url}: $e');
-      // Fall back to opening the file in an external app rather than a dead
-      // end — some devices/links the in-app player can't decode still open
-      // fine in the system's own media handler.
-      try {
-        final uri = Uri.parse(widget.url);
-        final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-        if (!opened && mounted) setState(() => _error = 'Could not play audio');
-      } catch (_) {
-        if (mounted) setState(() => _error = 'Could not play audio');
-      }
+      // Media stays in the app (no browser hand-off); the error row offers a
+      // download instead.
+      if (mounted) setState(() => _error = 'Could not play audio');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -5623,6 +6134,10 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
         throw e;
       });
 
+  /// Length read from the voice note itself (Android Ogg only). When set, the
+  /// player's own length is ignored.
+  Duration? _fileDuration;
+
   /// iOS's AVPlayer can't open Ogg, the container WhatsApp voice notes come
   /// in, so on iOS those are downloaded and rewrapped as Opus-in-CAF (which
   /// it does play) in the temp directory. Everything else streams as before.
@@ -5631,9 +6146,10 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
     final mime = _guessMimeType(url);
     final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
     final hasExtension = RegExp(r'\.\w{2,4}$').hasMatch(path);
-    if (!Platform.isIOS || (mime != 'audio/ogg' && hasExtension)) {
+    if (mime != 'audio/ogg' && hasExtension) {
       return UrlSource(url, mimeType: mime);
     }
+    if (!Platform.isIOS) return _loadAndroidOgg(url, mime);
 
     final dir = await getTemporaryDirectory();
     final cached = File('${dir.path}/voice_${md5.convert(url.codeUnits)}.caf');
@@ -5649,6 +6165,34 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
       return UrlSource(url, mimeType: mime);
     }
     await cached.writeAsBytes(caf, flush: true);
+    return DeviceFileSource(cached.path);
+  }
+
+  /// Android plays Ogg itself, but takes the length from the container's
+  /// timestamps, which are often wrong (e.g. notes recorded on Android), so
+  /// the length shown is counted from the audio — what iOS shows. The file is
+  /// downloaded once and played from the temp directory.
+  Future<Source> _loadAndroidOgg(String url, String mime) async {
+    final dir = await getTemporaryDirectory();
+    final cached = File('${dir.path}/voice_${md5.convert(url.codeUnits)}.ogg');
+    final Uint8List bytes;
+    if (await cached.exists()) {
+      bytes = await cached.readAsBytes();
+    } else {
+      final res = await http.get(Uri.parse(url));
+      if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}', uri: Uri.parse(url));
+      bytes = res.bodyBytes;
+    }
+    final Duration length;
+    try {
+      length = oggOpusDuration(bytes);
+    } on FormatException {
+      // Not Ogg Opus after all (e.g. an extensionless m4a) — stream it.
+      return UrlSource(url, mimeType: mime);
+    }
+    if (!await cached.exists()) await cached.writeAsBytes(bytes, flush: true);
+    _fileDuration = length;
+    if (mounted) setState(() => _duration = length);
     return DeviceFileSource(cached.path);
   }
 
@@ -5690,13 +6234,7 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
     } catch (_) {}
   }
 
-  Future<void> _download() async {
-    if (widget.url.isEmpty) return;
-    try {
-      final uri = Uri.parse(widget.url);
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (_) {}
-  }
+  Future<void> _download() => downloadMedia(context, widget.url);
 
   @override
   Widget build(BuildContext context) {
@@ -5709,6 +6247,13 @@ class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
             const Icon(Icons.error_outline_rounded, size: 18, color: AppColors.danger),
             const SizedBox(width: 8),
             Expanded(child: Text(_error!, style: AppText.poppins(size: 12.5, color: AppColors.danger))),
+            if (widget.url.isNotEmpty)
+              IconButton(
+                tooltip: 'Download',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.download_rounded, size: 20, color: AppColors.ink3),
+                onPressed: _download,
+              ),
           ],
         ),
       );

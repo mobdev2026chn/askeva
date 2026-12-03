@@ -4,6 +4,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../widgets/common.dart';
+import '../widgets/skeleton.dart';
 import '../shell/app_nav.dart';
 
 class BusinessHoursScreen extends StatefulWidget {
@@ -402,7 +403,7 @@ class _BusinessHoursScreenState extends State<BusinessHoursScreen> {
           },
         ),
         sheet: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+            ? const SkeletonForm(fields: 6, button: false, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
             : SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 90),
                 child: Column(

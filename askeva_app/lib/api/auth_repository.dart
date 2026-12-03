@@ -23,6 +23,14 @@ class PlanRecord {
   });
 }
 
+/// Wallet balance and lock state from GET /v1/users/userbalance.
+class WalletStatus {
+  final double? balance;
+  final bool locked;
+  final String reason;
+  const WalletStatus({this.balance, this.locked = false, this.reason = ''});
+}
+
 /// Current subscription + history from GET /v1/chatbots/user/plan — drives the
 /// Profile › Subscription tab and Billing History. `validity` is one of
 /// 'unlimited', a month count ('12'), or an end-date ('YYYY-MM-DD').
@@ -552,6 +560,20 @@ class AuthRepository {
     }
     if (v is num) return v.toDouble();
     return double.tryParse('$v');
+  }
+
+  /// GET /v1/users/userbalance with the lock state: the web app treats any
+  /// truthy `lockedBalance` as a locked account and shows `reason`.
+  Future<WalletStatus> fetchWalletStatus() async {
+    final data = await client.get('/users/userbalance');
+    final d = (data is Map && data['data'] is Map) ? (data['data'] as Map) : const {};
+    final locked = d['lockedBalance'];
+    final raw = d['balance'];
+    return WalletStatus(
+      balance: raw is num ? raw.toDouble() : double.tryParse('$raw'),
+      locked: locked != null && locked != false && locked != 0 && '$locked'.isNotEmpty,
+      reason: (d['reason'] ?? '').toString(),
+    );
   }
 
   /// GET /v1/users/totalConversations/{filter} -> flat conversation totals by

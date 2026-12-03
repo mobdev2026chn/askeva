@@ -57,9 +57,14 @@ class _PaymentWebViewScreenState extends State<PaymentWebViewScreen> {
       // they see it, since a generic WebView historically couldn't reliably
       // resolve app intents. Presenting as plain Chrome Mobile removes that
       // false signal so the gateway runs its normal availability check.
+      // On iPhone, present as Safari instead, so the gateway offers iOS app
+      // links rather than Android intent:// ones.
       ..setUserAgent(
-        'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) '
-        'Chrome/128.0.0.0 Mobile Safari/537.36',
+        defaultTargetPlatform == TargetPlatform.iOS
+            ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 '
+                '(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
+            : 'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) '
+                'Chrome/128.0.0.0 Mobile Safari/537.36',
       )
       ..setNavigationDelegate(
         NavigationDelegate(

@@ -8,6 +8,7 @@ import '../widgets/common.dart';
 import '../shell/app_nav.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, showAppSheet;
 import '../widgets/leads_sheets.dart' show SelectTemplateBottomSheet;
+import '../widgets/skeleton.dart';
 
 class NotificationConfigScreen extends StatefulWidget {
   const NotificationConfigScreen({super.key});
@@ -458,16 +459,7 @@ class _NotificationFormCardState extends State<_NotificationFormCard> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return Container(
-        height: 120,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.line),
-        ),
-        child: const CircularProgressIndicator(color: AppColors.evaGreen),
-      );
+      return const SkeletonCards(count: 1, lines: 3, padding: EdgeInsets.zero);
     }
 
     final isUser = widget.alertType == 'userAlert';

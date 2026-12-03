@@ -4,6 +4,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../widgets/common.dart';
+import '../widgets/skeleton.dart';
 import '../shell/app_nav.dart';
 
 class QuickRepliesScreen extends StatefulWidget {
@@ -256,7 +257,7 @@ class _QuickRepliesScreenState extends State<QuickRepliesScreen> {
           },
         ),
         sheet: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+            ? const SkeletonCards(count: 5, lines: 1, chips: false, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
             : SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
                 child: Column(

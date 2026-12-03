@@ -16,6 +16,7 @@ import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments, showApp
 import '../widgets/date_range_sheet.dart';
 import '../widgets/leads_sheets.dart' show SelectTemplateBottomSheet;
 import '../widgets/profile_sheets.dart' show showRenewPlanSheet;
+import '../widgets/skeleton.dart';
 
 Future<void> saveExportFile({
   required BuildContext context,
@@ -566,10 +567,7 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
 
                 // Orders Table / List
                 _loading
-                    ? const Padding(
-                        padding: EdgeInsets.all(40.0),
-                        child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
-                      )
+                    ? const SkeletonCards(count: 4, lines: 2, padding: EdgeInsets.zero)
                     : _filteredOrders.isEmpty
                         ? Container(
                             width: double.infinity,

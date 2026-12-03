@@ -11,6 +11,7 @@ import '../theme/app_typography.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, showAppSheet;
 import '../widgets/date_range_sheet.dart';
+import '../widgets/skeleton.dart';
 import 'catalog_orders_screen.dart' show ExportOptionsBottomSheet, saveExportFile;
 
 
@@ -262,7 +263,17 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
 
   Widget _buildTransactionsTab() {
     if (_loadingTxns) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+      // Metric cards, the search & filters card, then transaction cards.
+      return const SkeletonView(
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 0),
+        children: [
+          SkeletonStats(count: 2, padding: EdgeInsets.zero),
+          SizedBox(height: 16),
+          SkeletonBox(height: 150, radius: 16),
+          SizedBox(height: 16),
+          SkeletonCards(count: 4, lines: 0, padding: EdgeInsets.zero),
+        ],
+      );
     }
 
     final filtered = _getFilteredTransactions();
@@ -803,7 +814,17 @@ class _PaymentsScreenState extends State<PaymentsScreen> with SingleTickerProvid
 
   Widget _buildConfigurationsTab() {
     if (_loadingConfigs) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+      // Sub-tab selector, section title, then configuration cards.
+      return const SkeletonView(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+        children: [
+          SkeletonBox(height: 46, radius: 12),
+          SizedBox(height: 18),
+          Align(alignment: Alignment.centerLeft, child: SkeletonBox(width: 150, height: 15)),
+          SizedBox(height: 14),
+          SkeletonCards(count: 3, lines: 0, chips: false, padding: EdgeInsets.zero),
+        ],
+      );
     }
 
     return ListView(
@@ -2247,7 +2268,7 @@ class _PaymentNotificationSectionState extends State<_PaymentNotificationSection
         const SizedBox(height: 10),
 
         if (_loadingHistory)
-          const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+          const SkeletonTable(rows: 5, columns: 4, padding: EdgeInsets.zero)
         else if (_notifyHistory.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 30),

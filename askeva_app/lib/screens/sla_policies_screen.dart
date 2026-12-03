@@ -4,6 +4,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../widgets/common.dart';
+import '../widgets/skeleton.dart';
 import '../shell/app_nav.dart';
 
 class SlaPoliciesScreen extends StatefulWidget {
@@ -584,7 +585,7 @@ class _SlaPoliciesScreenState extends State<SlaPoliciesScreen> {
           },
         ),
         sheet: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+            ? const SkeletonCards(count: 4, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
             : RefreshIndicator(
                 onRefresh: _loadData,
                 color: AppColors.evaGreen,

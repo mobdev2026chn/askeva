@@ -15,6 +15,7 @@ import '../screens/payment_webview_screen.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'date_range_sheet.dart';
+import 'skeleton.dart';
 
 /// Shared rounded modal bottom-sheet shell with a grab handle.
 Future<T?> showAppSheet<T>(BuildContext context, Widget child) {
@@ -439,8 +440,14 @@ class _SuccessOverlayState extends State<_SuccessOverlay> {
 
 /// Wallet recharge and plan renew/upgrade are paid through PayU or bank
 /// challan. App Store guideline 3.1.1 allows only Apple in-app purchase for
-/// digital services on iOS, so every buy/renew/recharge entry point is hidden
+/// digital services on iOS, so these buy/recharge entry points are hidden
 /// there and iOS customers pay on my.askeva.io.
+///
+/// Exceptions, shown on iOS too by the owner's decision knowing App Review may
+/// reject them under 3.1.1 — don't gate these with this flag:
+/// - the plan "Renew Now" buttons, Dashboard and Profile (2026-11-16)
+/// - the Dashboard "Add Fund" wallet recharge and the low-balance banner's
+///   recharge prompt (2026-11-23)
 bool get kInAppPayments => defaultTargetPlatform != TargetPlatform.iOS;
 
 enum _PayKind { online, bank }
@@ -1823,9 +1830,16 @@ class _NotificationsCardState extends State<_NotificationsCard> {
             ),
             const Divider(height: 1, color: AppColors.line),
             if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 24),
-                child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreenDeep))),
+              // A day heading and notification cards (icon, title, text).
+              const SkeletonView(
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(padding: EdgeInsets.fromLTRB(2, 10, 2, 8), child: SkeletonBox(width: 70, height: 10)),
+                  ),
+                  SkeletonCards(count: 3, lines: 1, chips: false, padding: EdgeInsets.zero),
+                ],
               )
             else if (_unreadCount == 0 || _list.isEmpty)
               Padding(
@@ -2373,7 +2387,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           const SizedBox(height: 8),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreenDeep))
+                // A day heading and notification cards, like the list below.
+                ? const SkeletonView(
+                    padding: EdgeInsets.fromLTRB(16, 12, 16, 24),
+                    children: [
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Padding(padding: EdgeInsets.fromLTRB(2, 12, 2, 8), child: SkeletonBox(width: 70, height: 10)),
+                      ),
+                      SkeletonCards(count: 7, lines: 1, chips: false, padding: EdgeInsets.zero),
+                    ],
+                  )
                 : filtered.isEmpty
                     ? Center(child: Text('No notifications', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3)))
                     : Scrollbar(

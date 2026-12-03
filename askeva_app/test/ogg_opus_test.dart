@@ -226,4 +226,27 @@ void main() {
   test('rejects non-Ogg input when rewrapping for iOS', () {
     expect(() => oggOpusToCaf(Uint8List.fromList('ftypM4A and then some bytes'.codeUnits)), throwsFormatException);
   });
+
+  test('measures a voice note from its packets, not its granules', () {
+    // 250 packets of 20 ms = 5 s, less the 312-sample pre-skip. Android's
+    // writer stamps the last page with 249 * 960, i.e. 20 ms too short.
+    final android = _androidOgg(_opusHead(), _audioPackets(250));
+    const expected = Duration(microseconds: (250 * 960 - 312) * 1000000 ~/ 48000);
+    expect(oggOpusDuration(android), expected);
+    expect(oggOpusDuration(toOggOpus(android)), expected, reason: 'same length after the upload remux');
+  });
+
+  test('measures packets of mixed lengths', () {
+    final audio = [
+      for (final (i, p) in _audioPackets(30).indexed)
+        if (i % 3 == 0) Uint8List.fromList([11 << 3, ...p.skip(1)]) else p,
+    ];
+    final length = oggOpusDuration(_androidOgg(_opusHead(preSkip: 0), audio));
+    expect(length, const Duration(milliseconds: 20 * 20 + 10 * 60));
+  });
+
+  test('rejects non-Ogg input when measuring', () {
+    expect(() => oggOpusDuration(Uint8List.fromList('ftypM4A and then some bytes'.codeUnits)), throwsFormatException);
+    expect(() => oggOpusDuration(_androidOgg(_opusHead(), const [])), throwsFormatException);
+  });
 }

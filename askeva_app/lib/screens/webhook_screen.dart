@@ -4,6 +4,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../widgets/common.dart';
+import '../widgets/skeleton.dart';
 import '../shell/app_nav.dart';
 
 class WebhookScreen extends StatefulWidget {
@@ -226,7 +227,7 @@ class _WebhookScreenState extends State<WebhookScreen> {
           },
         ),
         sheet: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+            ? const SkeletonForm(fields: 4, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
             : SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
                 child: Column(

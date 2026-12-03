@@ -15,6 +15,7 @@ import '../theme/app_typography.dart';
 import '../widgets/common.dart';
 import '../widgets/conversation_launch.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
+import '../widgets/skeleton.dart';
 
 Widget _backHeader(BuildContext context, String title, {Widget? trailing}) {
   final topPad = MediaQuery.of(context).padding.top;
@@ -1352,7 +1353,7 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
   Widget _detailsTab() {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+      return const SkeletonDetail(avatar: false, rows: 10);
     }
 
     final isCompletedStatus = _status == 'Completed';
@@ -2158,7 +2159,7 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
   Widget _activityTab() {
     if (_loadingAuditLogs) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+      return const SkeletonList(itemCount: 6, avatarSize: 12, trailing: false, dividers: false, padding: EdgeInsets.symmetric(vertical: 8));
     }
     if (_auditLogs.isEmpty) {
       return Center(
@@ -2411,7 +2412,16 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
   Widget _profileTab() {
     if (_loadingProfileStats) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+      return const SkeletonView(
+        padding: EdgeInsets.all(16),
+        children: [
+          SkeletonDetail(rows: 3, padding: EdgeInsets.zero),
+          SizedBox(height: 14),
+          SkeletonStats(padding: EdgeInsets.zero),
+          SizedBox(height: 14),
+          SkeletonCards(count: 2, chips: false, padding: EdgeInsets.zero),
+        ],
+      );
     }
 
     final age = _rawDetails?['age']?.toString() ?? '—';
@@ -3443,12 +3453,7 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
               ),
               const SizedBox(height: 16),
               if (_loadingFeedback)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 36),
-                  child: Center(
-                    child: CircularProgressIndicator(color: AppColors.evaGreenDeep),
-                  ),
-                )
+                const SkeletonCards(count: 2, header: false, lines: 3, chips: false, padding: EdgeInsets.zero)
               else if (feedbacks.isEmpty)
                 Container(
                   padding: const EdgeInsets.all(16),
@@ -3878,7 +3883,14 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
             const Divider(height: 1, color: AppColors.line),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+                  ? const SkeletonView(
+                      padding: EdgeInsets.fromLTRB(16, 10, 16, 24),
+                      children: [
+                        SkeletonDetail(avatar: false, rows: 5, padding: EdgeInsets.zero),
+                        SizedBox(height: 12),
+                        SkeletonCards(count: 2, chips: false, padding: EdgeInsets.zero),
+                      ],
+                    )
                   : switch (_tab) {
                       1 => _sendTemplate(),
                       2 => _activity(),
@@ -4050,25 +4062,35 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
             width: 120,
             child: Text(title, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
           ),
-          const Spacer(),
-          if (isPill)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-              decoration: BoxDecoration(
-                color: (pillColor ?? AppColors.evaGreenDeep).withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(value, style: AppText.poppins(size: 12, weight: FontWeight.w800, color: pillColor ?? AppColors.evaGreenDeep)),
-            )
-          else
-            Text(
-              value,
-              style: AppText.poppins(
-                size: 13,
-                weight: FontWeight.w800,
-                color: isLink ? const Color(0xFF1D4ED8) : AppColors.ink,
-              ),
+          const SizedBox(width: 12),
+          // The value takes the rest of the row, right-aligned, and wraps
+          // when long (e.g. a long ticket ID or agent name).
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: isPill
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: (pillColor ?? AppColors.evaGreenDeep).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(value,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.poppins(size: 12, weight: FontWeight.w800, color: pillColor ?? AppColors.evaGreenDeep)),
+                    )
+                  : Text(
+                      value,
+                      textAlign: TextAlign.right,
+                      style: AppText.poppins(
+                        size: 13,
+                        weight: FontWeight.w800,
+                        color: isLink ? const Color(0xFF1D4ED8) : AppColors.ink,
+                      ),
+                    ),
             ),
+          ),
         ],
       ),
     );

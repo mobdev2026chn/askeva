@@ -25,8 +25,9 @@ import '../screens/login_screen.dart';
 import 'app_nav.dart';
 import 'app_sidebar.dart';
 import 'nav_access.dart';
+import '../widgets/account_alerts.dart';
 import '../widgets/conversation_launch.dart';
-import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments, showLogoutDialog;
+import '../widgets/dashboard_sheets.dart' show appToast, showLogoutDialog;
 import '../widgets/password_dialogs.dart' show showSetNewPasswordDialog;
 import '../widgets/settings_extra.dart' show SecurityScreen, consumeLegacyLocal2fa;
 
@@ -59,7 +60,7 @@ class _AppShellState extends State<AppShell> {
     // App-open push alert: low wallet balance (fires once after login if balance < 100).
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _checkAndShowWalletBanner();
+      _showAccountAlerts();
       // Pick up role / permission changes made on the web since last open.
       AppScope.of(context).auth.fetchUserRole().catchError((_) => <String, dynamic>{});
       // Phone notifications for incoming chat messages, on every screen.
@@ -135,108 +136,12 @@ class _AppShellState extends State<AppShell> {
   bool _canOpen(Session session, AppRoute r) =>
       AppSidebar.hasAccess(session, r) && !NavAccess.of(session).isCrmLocked(r);
 
-  Future<void> _checkAndShowWalletBanner() async {
-    try {
-      final scope = AppScope.of(context);
-      final balance = await scope.auth.fetchBalance();
-      if (!mounted) return;
-      // Only alert on a balance the API actually confirmed. A null/failed
-      // fetch must not fall back to the in-memory default (0), which would
-      // show a false low-balance alert to users with sufficient funds.
-      if (balance != null) {
-        kWalletBalance.value = balance;
-        if (balance < 100.0) {
-          _showWalletBanner();
-        }
-      }
-    } catch (_) {
-      // Balance unknown — skip the alert rather than risk a false alarm.
-    }
-  }
-
-  void _showWalletBanner() {
-    late OverlayEntry entry;
-    final controller = AnimationController(
-      vsync: Navigator.of(context),
-      duration: const Duration(milliseconds: 320),
-    );
-    entry = OverlayEntry(
-      builder: (ctx) {
-        final topPad = MediaQuery.of(ctx).padding.top;
-        return Positioned(
-          top: topPad + 8,
-          left: 16,
-          right: 16,
-          child: AnimatedBuilder(
-            animation: controller,
-            builder: (_, child) {
-              final slide = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
-              return FadeTransition(
-                opacity: slide,
-                child: SlideTransition(
-                  position: Tween(begin: const Offset(0, -0.4), end: Offset.zero).animate(slide),
-                  child: child,
-                ),
-              );
-            },
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.line),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.10),
-                      blurRadius: 18,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Row(children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: AppColors.evaGreen.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.account_balance_wallet_outlined, size: 22, color: AppColors.evaGreenDeep),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      kInAppPayments ? 'Wallet balance is low. Recharge the wallet ASAP.' : 'Wallet balance is low.',
-                      style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: () {
-                      controller.reverse().then((_) => entry.remove());
-                    },
-                    child: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
-                  ),
-                ]),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-    Overlay.of(context).insert(entry);
-    controller.forward();
-    // Auto-dismiss after 5 seconds
-    Future.delayed(const Duration(seconds: 5), () {
-      if (controller.isCompleted) {
-        controller.reverse().then((_) {
-          if (entry.mounted) entry.remove();
-        });
-      }
-    });
+  /// Low-balance / locked-account and plan-expiry popups, as the web app shows
+  /// on load. Only a balance the API confirmed updates the wallet value.
+  Future<void> _showAccountAlerts() async {
+    final wallet = await showAccountAlerts(context);
+    final balance = wallet?.balance;
+    if (balance != null) kWalletBalance.value = balance;
   }
 
   Future<void> _logout() async {
@@ -287,9 +192,8 @@ class _AppShellState extends State<AppShell> {
     // An agent without Dashboard (or any module their role drops) lands on
     // their first allowed module instead, as on the web.
     final session = AppScope.sessionOf(context);
-    if (!_canOpen(session, _route)) {
-      _route = AppSidebar.order.firstWhere((r) => _canOpen(session, r), orElse: () => AppRoute.profile);
-    }
+    final home = AppSidebar.order.firstWhere((r) => _canOpen(session, r), orElse: () => AppRoute.profile);
+    if (!_canOpen(session, _route)) _route = home;
     // Dashboard sheet shows a light status bar over the green header.
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: AppTheme.statusLight,
@@ -298,7 +202,15 @@ class _AppShellState extends State<AppShell> {
         goTo: _goTo,
         openDrawer: () => _scaffoldKey.currentState?.openDrawer(),
         toast: _toast,
-        child: Scaffold(
+        // Android Back from any module returns to the Dashboard (or the
+        // first module the role allows) instead of closing the app; only
+        // Back from there leaves it.
+        child: PopScope(
+          canPop: _route == home,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) _goTo(home);
+          },
+          child: Scaffold(
           key: _scaffoldKey,
           backgroundColor: AppColors.surface,
           drawer: AppSidebar(current: _route, onSelect: _goTo, onLogout: _logout),
@@ -310,6 +222,7 @@ class _AppShellState extends State<AppShell> {
             top: false,
             child: _body(),
           ),
+        ),
         ),
       ),
     );

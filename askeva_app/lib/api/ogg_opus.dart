@@ -100,6 +100,23 @@ Uint8List oggOpusToCaf(Uint8List input) {
   return out;
 }
 
+/// Length of an Ogg Opus voice note, counted from its packets' TOC bytes less
+/// the encoder's pre-skip — the same length iOS plays after [oggOpusToCaf].
+/// Android's player instead goes by the container's granule positions, which
+/// some writers (Android's own MediaMuxer among them) get wrong.
+Duration oggOpusDuration(Uint8List input) {
+  final packets = _oggPackets(input);
+  final head = packets.firstWhere((p) => _hasMagic(p, 'OpusHead'),
+      orElse: () => throw const FormatException('Missing OpusHead'));
+  if (head.length < 19) throw const FormatException('Truncated OpusHead');
+  final preSkip = ByteData.sublistView(head).getUint16(10, Endian.little);
+  final total = packets
+      .where((p) => p.isNotEmpty && !_hasMagic(p, 'OpusHead') && !_hasMagic(p, 'OpusTags'))
+      .fold(0, (a, p) => a + _opusSamples(p));
+  if (total == 0) throw const FormatException('Voice note is empty');
+  return Duration(microseconds: max(0, total - preSkip) * 1000000 ~/ 48000);
+}
+
 Uint8List _fromOgg(Uint8List b) {
   final packets = _oggPackets(b);
   final head = packets.firstWhere((p) => _hasMagic(p, 'OpusHead'),

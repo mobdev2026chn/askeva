@@ -7,6 +7,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../widgets/common.dart';
+import '../widgets/skeleton.dart';
 import '../shell/app_nav.dart';
 import 'package:video_player/video_player.dart';
 
@@ -154,7 +155,7 @@ class _VideoNotesScreenState extends State<VideoNotesScreen> {
           },
         ),
         sheet: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+            ? const SkeletonList(itemCount: 8, avatar: false, lines: 3, padding: EdgeInsets.only(top: 10))
             : SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
                 child: Column(

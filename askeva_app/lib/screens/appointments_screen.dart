@@ -12,6 +12,7 @@ import '../widgets/common.dart';
 import '../widgets/appointment_sheets.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, showAppSheet;
 import '../widgets/leads_sheets.dart' show SelectTemplateBottomSheet;
+import '../widgets/skeleton.dart';
 import 'detail_screens.dart';
 import 'payments_screen.dart';
 
@@ -450,7 +451,14 @@ class _DashboardTabState extends State<_DashboardTab> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+      return const SkeletonView(
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 0),
+        children: [
+          SkeletonStats(count: 6, padding: EdgeInsets.zero),
+          SizedBox(height: 12),
+          SkeletonCards(count: 3, lines: 1, chips: false, padding: EdgeInsets.zero),
+        ],
+      );
     }
     if (_error != null) {
       return Center(
@@ -1396,7 +1404,16 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+      return const SkeletonView(
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+        children: [
+          SkeletonBox(height: 400, radius: 16),
+          SizedBox(height: 12),
+          SkeletonStats(count: 3, columns: 3, padding: EdgeInsets.zero),
+          SizedBox(height: 16),
+          SkeletonCards(count: 2, padding: EdgeInsets.zero),
+        ],
+      );
     }
     if (_error != null) {
       return Center(
@@ -2645,7 +2662,7 @@ class _PaymentsTabState extends State<_PaymentsTab> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+      return const SkeletonList(avatarSize: 26, lines: 3, padding: EdgeInsets.only(top: 8));
     }
     if (_error != null) {
       return Center(
@@ -3323,9 +3340,9 @@ class _SettingsTabState extends State<_SettingsTab> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+      return const SkeletonCards(count: 3, chips: false, padding: EdgeInsets.fromLTRB(16, 14, 16, 0));
     }
-    
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

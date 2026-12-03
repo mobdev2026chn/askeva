@@ -9,6 +9,7 @@ import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments;
 import '../widgets/eva_brand.dart';
 import '../widgets/profile_sheets.dart';
+import '../widgets/skeleton.dart';
 import 'package:image_picker/image_picker.dart';
 
 /// One-shot deep-link target for the Profile sub-tab. Set this (e.g. to the
@@ -966,12 +967,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   List<Widget> _accountPanel() {
     if (_profile == null || _userAttr == null) {
       return [
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 40),
-          child: Center(
-            child: CircularProgressIndicator(color: AppColors.evaGreen),
-          ),
-        ),
+        const SkeletonDetail(rows: 8, padding: EdgeInsets.zero),
       ];
     }
 
@@ -1468,8 +1464,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
   List<Widget> _teamPanel() {
     if (_teamLoading && (_team == null || _team!.isEmpty)) {
       return [
-        const SizedBox(height: 40),
-        const Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
+        // Member count and Add Member button, then member cards.
+        const SkeletonView(children: [
+          Row(children: [
+            SkeletonBox(width: 90, height: 14),
+            Spacer(),
+            SkeletonBox(width: 116, height: 36, radius: 10),
+          ]),
+          SizedBox(height: 14),
+          SkeletonCards(count: 4, lines: 1, chips: false, padding: EdgeInsets.zero),
+        ]),
       ];
     }
     
@@ -2154,8 +2158,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
   List<Widget> _pricingPanel(AppNav nav) {
     if (_countriesLoading && _countries == null) {
       return [
-        const SizedBox(height: 40),
-        const Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
+        // The pricing card: title, country picker, service area and four price tiles.
+        const SkeletonView(children: [
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [
+                  SkeletonBox.circle(34),
+                  SizedBox(width: 12),
+                  SkeletonBox(width: 170, height: 15),
+                ]),
+                SizedBox(height: 16),
+                SkeletonBox(height: 50, radius: 12),
+                SizedBox(height: 14),
+                Align(alignment: Alignment.centerLeft, child: SkeletonBox(width: 190, height: 12)),
+                SizedBox(height: 14),
+                SkeletonStats(count: 4, padding: EdgeInsets.zero),
+              ],
+            ),
+          ),
+        ]),
       ];
     }
 
@@ -2341,7 +2364,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       : (endStr != '—' ? 'Next billing on $endStr' : ' ')),
               style: AppText.poppins(size: 12, weight: FontWeight.w600, color: Colors.white.withValues(alpha: 0.9)),
             ),
-            if (!isEcommerceUnlimited && kInAppPayments) ...[
+            if (!isEcommerceUnlimited) ...[ // shown on iOS too: see kInAppPayments
               const SizedBox(height: 14),
               GestureDetector(
                 onTap: () async {
@@ -2535,10 +2558,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         future: _invoices,
         builder: (context, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
-            return const Padding(
-              padding: EdgeInsets.only(top: 40),
-              child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
-            );
+            return const SkeletonCards(count: 5, lines: 0, chips: false, padding: EdgeInsets.zero);
           }
           if (snap.hasError) {
             return Padding(

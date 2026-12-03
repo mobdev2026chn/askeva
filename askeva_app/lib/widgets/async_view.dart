@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
+import 'skeleton.dart';
 import '../theme/app_typography.dart';
 
 /// Standard loading / error / empty / data states for a Future.
@@ -12,6 +13,9 @@ class AsyncView<T> extends StatelessWidget {
   final String emptyMessage;
   final IconData emptyIcon;
 
+  /// Shown while the future runs: a skeleton shaped like the content.
+  final Widget loading;
+
   const AsyncView({
     super.key,
     required this.future,
@@ -20,6 +24,7 @@ class AsyncView<T> extends StatelessWidget {
     this.isEmpty,
     this.emptyMessage = 'Nothing here yet',
     this.emptyIcon = Icons.inbox_rounded,
+    this.loading = const SkeletonList(),
   });
 
   @override
@@ -28,7 +33,7 @@ class AsyncView<T> extends StatelessWidget {
       future: future,
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
-          return const _Centered(child: CircularProgressIndicator(color: AppColors.evaGreen));
+          return loading;
         }
         if (snap.hasError) {
           return _Centered(

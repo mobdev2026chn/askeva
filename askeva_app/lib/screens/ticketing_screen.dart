@@ -12,6 +12,7 @@ import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../widgets/date_range_sheet.dart';
 import '../widgets/donut_chart.dart';
+import '../widgets/skeleton.dart';
 import 'detail_screens.dart';
 import 'sla_policies_screen.dart';
 import 'business_hours_screen.dart';
@@ -488,7 +489,18 @@ class _DashboardTabState extends State<_DashboardTab> {
           ),
         ),
         if (_loading)
-          const Expanded(child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)))
+          const Expanded(
+            child: SkeletonView(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 24),
+              children: [
+                SkeletonBox(height: 46, radius: 16),
+                SizedBox(height: 12),
+                SkeletonStats(count: 6, padding: EdgeInsets.zero),
+                SizedBox(height: 12),
+                SkeletonCards(count: 2, chips: false, padding: EdgeInsets.zero),
+              ],
+            ),
+          )
         else
           Expanded(child: _sub == 0 ? _overview() : _agentPerformance()),
       ],
@@ -2245,7 +2257,10 @@ class _TicketsTabState extends State<_TicketsTab> {
           ),
         // Content
         Expanded(child: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+            // Skeleton in the shape of the chosen view.
+            ? (_view == 'Table View' && _sub != _kFeedback
+                ? const SkeletonTable(rows: 10, columns: 4, padding: EdgeInsets.fromLTRB(16, 4, 16, 16))
+                : const SkeletonCards(count: 4, padding: EdgeInsets.fromLTRB(16, 4, 16, 16)))
             : _sub == _kFeedback
                 ? _feedbackView()
                 : switch (_view) {

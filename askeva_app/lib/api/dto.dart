@@ -483,7 +483,10 @@ class ChatRoomDto {
       rawMsg = (rawMsgField ?? '').toString();
     }
 
-    final rawTime = j['updatedAt'] ?? j['lastMsgTime'] ?? j['createdAt'] ?? j['time'] ?? j['timestamp'] ?? j['date'] ?? session?['updatedAt'] ?? session?['lastMsgTime'] ?? session?['createdAt'];
+    // The chat list sends the last message's time as lastMessageTime (what
+    // my.askeva.io shows beside each chat).
+    final rawTime = j['lastMessageTime'] ?? j['lastMsgTime'] ?? session?['lastMessageTime'] ?? lastMessageObj?['timestamp'] ?? lastMessageObj?['createdAt'] ??
+        j['updatedAt'] ?? j['createdAt'] ?? j['time'] ?? j['timestamp'] ?? j['date'] ?? session?['updatedAt'] ?? session?['lastMsgTime'] ?? session?['createdAt'];
     final parsedTime = _parseFlexibleDate(rawTime);
 
     // 1. Comprehensive unread count extraction from all backend schema variations
@@ -837,6 +840,25 @@ class ProductDto {
   @override
   int get hashCode => id.hashCode ^ productId.hashCode ^ name.hashCode ^ price.hashCode;
 
+  /// The product's picture. The web reads `productImage` everywhere (chat
+  /// Catalogs panel, catalogue picker, product messages), so that comes
+  /// first; the other spellings are fallbacks. Empty values are skipped:
+  /// a blank `image` used to hide a real `productImage`.
+  static String productImageOf(Map<String, dynamic> j) {
+    String pick(dynamic v) {
+      if (v is Map) v = v['link'] ?? v['url'] ?? v['src'];
+      if (v is List && v.isNotEmpty) return pick(v.first);
+      final s = v?.toString().trim() ?? '';
+      return s == 'null' ? '' : s;
+    }
+
+    for (final key in const ['productImage', 'image', 'imageUrl', 'imageLink', 'image_url', 'image_link', 'images']) {
+      final url = pick(j[key]);
+      if (url.isNotEmpty) return url;
+    }
+    return '';
+  }
+
   factory ProductDto.fromJson(Map<String, dynamic> j) {
     // Prioritize active selling/sale price over original list/MRP price to prevent rate mismatches.
     final raw = j['sellingPrice'] ?? j['salePrice'] ?? j['price'] ?? j['amount'] ?? 0;
@@ -845,7 +867,7 @@ class ProductDto {
       id: (j['_id'] ?? j['id'] ?? j['retailerId'] ?? '').toString(),
       name: (j['name'] ?? j['title'] ?? j['productName'] ?? 'Product').toString(),
       price: price,
-      image: (j['image'] ?? j['imageUrl'] ?? j['imageLink'] ?? j['productImage'] ?? '').toString(),
+      image: productImageOf(j),
       currency: (j['currency'] ?? '₹').toString(),
       catalogId: (j['catalogId'] ?? '').toString(),
       productId: (j['productId'] ?? j['id'] ?? j['_id'] ?? '').toString(),
@@ -1266,28 +1288,32 @@ class TemplateDto {
   }
 }
 
-String _fmtTime(DateTime? dt) {
+/// Chat list time, WhatsApp style: "10:19 AM" today, "Yesterday", the
+/// weekday within the last week, then "14/11/26".
+@visibleForTesting
+String chatListTime(DateTime? dt, {DateTime? now}) => _fmtTime(dt, now: now);
+
+String _fmtTime(DateTime? dt, {DateTime? now}) {
   if (dt == null) return '';
-  final now = DateTime.now();
+  now ??= DateTime.now();
   final local = dt.toLocal();
-  final sameDay = now.year == local.year && now.month == local.month && now.day == local.day;
-  if (sameDay) {
+  // Whole calendar days apart (UTC so a DST shift can't skew the count).
+  final daysAgo = DateTime.utc(now.year, now.month, now.day)
+      .difference(DateTime.utc(local.year, local.month, local.day))
+      .inDays;
+  if (daysAgo <= 0) {
     final h = local.hour % 12 == 0 ? 12 : local.hour % 12;
     final m = local.minute.toString().padLeft(2, '0');
     return '$h:$m ${local.hour < 12 ? 'AM' : 'PM'}';
   }
-  final yesterday = now.subtract(const Duration(days: 1));
-  final isYesterday = yesterday.year == local.year && yesterday.month == local.month && yesterday.day == local.day;
-  if (isYesterday) return 'Yesterday';
-
-  final diffDays = now.difference(local).inDays;
-  if (diffDays > 0 && diffDays < 7) {
-    return const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][local.weekday - 1];
+  if (daysAgo == 1) return 'Yesterday';
+  if (daysAgo < 7) {
+    return const ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][local.weekday - 1];
   }
-
   final day = local.day.toString().padLeft(2, '0');
   final month = local.month.toString().padLeft(2, '0');
-  return '$day/$month/${local.year}';
+  final year = (local.year % 100).toString().padLeft(2, '0');
+  return '$day/$month/$year';
 }
 
 DateTime? _parseFlexibleDate(dynamic rawTime) {

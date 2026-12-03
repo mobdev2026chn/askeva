@@ -251,6 +251,11 @@ class CampaignDetailRecord {
   final String reason;
   final String? message;
 
+  /// The sent message as the server stored it (`data`): a `template` map for
+  /// template broadcasts, otherwise a WhatsApp message (`type`, `text`,
+  /// `image`, `interactive`...). The log preview draws it like the web does.
+  final Map<String, dynamic> data;
+
   CampaignDetailRecord({
     required this.sno,
     required this.mobileNumber,
@@ -262,6 +267,7 @@ class CampaignDetailRecord {
     required this.publishDate,
     required this.reason,
     this.message,
+    this.data = const {},
   });
 
   /// Furthest delivery stage reached — the single column the web log table ticks.
@@ -358,6 +364,7 @@ class CampaignDetailRecord {
       publishDate: (data['createdAt'] ?? json['publishDate'] ?? json['createdAt'] ?? json['time'] ?? '').toString(),
       reason: reasonText,
       message: data.isNotEmpty ? (messageText(data).isNotEmpty ? messageText(data) : null) : json['message']?.toString(),
+      data: data,
     );
   }
 }

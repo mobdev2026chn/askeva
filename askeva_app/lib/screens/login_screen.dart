@@ -490,6 +490,11 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     return SingleChildScrollView(
+                      // On iOS a page's main scroll view bounces even when
+                      // everything fits, so the login page dragged around
+                      // for nothing. Clamping scrolls only when the content
+                      // is taller than the screen (e.g. keyboard open).
+                      physics: const ClampingScrollPhysics(),
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                           minHeight: constraints.maxHeight,

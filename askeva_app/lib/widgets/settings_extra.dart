@@ -12,6 +12,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'common.dart';
 import 'dashboard_sheets.dart';
+import 'skeleton.dart';
 
 /// App-wide dark-mode flag. The shell binds MaterialApp.themeMode to this.
 final ValueNotifier<bool> kDarkMode = ValueNotifier<bool>(false);
@@ -184,7 +185,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
     return SettingsSubScaffold(
       title: 'Agents',
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+          ? const SkeletonCards(count: 5, padding: EdgeInsets.fromLTRB(16, 12, 16, 24))
           : Column(children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -2676,7 +2677,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
     return SettingsSubScaffold(
       title: 'Securities',
       body: _loadingStatus
-          ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen, strokeWidth: 2.4))
+          ? const SkeletonCards(count: 3, padding: EdgeInsets.fromLTRB(16, 14, 16, 16))
           : Column(
               children: [
                 Padding(
@@ -3745,7 +3746,14 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
     return SettingsSubScaffold(
       title: 'QR Code',
       body: _loading && _qrCodes.isEmpty
-          ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+          ? const SkeletonView(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 30),
+              children: [
+                SkeletonForm(fields: 2, padding: EdgeInsets.zero),
+                SizedBox(height: 24),
+                SkeletonStats(count: 4, padding: EdgeInsets.zero),
+              ],
+            )
           : RefreshIndicator(
               onRefresh: _loadHistory,
               color: AppColors.evaGreen,
@@ -4355,7 +4363,7 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
     return SettingsSubScaffold(
       title: 'Manage User Attributes',
       body: _loading && _attrs.isEmpty
-          ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+          ? const SkeletonTable(rows: 10, columns: 4, padding: EdgeInsets.fromLTRB(16, 14, 16, 16))
           : Column(
               children: [
                 Padding(
@@ -4667,7 +4675,7 @@ class _LoginActivityScreenState extends State<LoginActivityScreen> {
     return SettingsSubScaffold(
       title: 'Login Activity',
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+          ? const SkeletonList(itemCount: 8, avatarSize: 36, lines: 3, trailing: false, padding: EdgeInsets.only(top: 16))
           : RefreshIndicator(
               onRefresh: _load,
               color: AppColors.evaGreen,

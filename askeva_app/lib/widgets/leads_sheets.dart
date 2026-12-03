@@ -13,6 +13,7 @@ import '../theme/app_typography.dart';
 import 'common.dart';
 import 'dashboard_sheets.dart' show appToast, showAppSheet;
 import 'leads_extra.dart';
+import 'skeleton.dart';
 
 // ---------------------------------------------------------------------------
 // Lead Filters sheet  (returns the chosen LeadFilter, or LeadFilter.empty on Clear)
@@ -717,7 +718,7 @@ class _SendTemplateSheetState extends State<_SendTemplateSheet> {
         icon: Icons.cloud_upload_outlined,
         body: const SizedBox(
           height: 200,
-          child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
+          child: SkeletonForm(fields: 3, button: false, padding: EdgeInsets.symmetric(horizontal: 20)),
         ),
       );
     }
@@ -1066,7 +1067,7 @@ class _SelectTemplateBottomSheetState extends State<SelectTemplateBottomSheet> {
             const SizedBox(height: 14),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+                  ? const SkeletonCards(count: 4, lines: 1, chips: false, padding: EdgeInsets.symmetric(horizontal: 20))
                   : filtered.isEmpty
                       ? Center(
                           child: Text('No templates found', style: AppText.poppins(size: 13.5, color: AppColors.ink4)),
@@ -1733,7 +1734,7 @@ class _LeadsSettingsViewState extends State<LeadsSettingsView> {
     if (_cfgLoading) {
       return Column(children: [
         subTabBar,
-        const Expanded(child: Center(child: CircularProgressIndicator())),
+        const Expanded(child: SkeletonList(avatarSize: 24, padding: EdgeInsets.only(top: 12))),
       ]);
     }
 

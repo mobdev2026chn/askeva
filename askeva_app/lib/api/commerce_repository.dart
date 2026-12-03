@@ -13,6 +13,80 @@ class CommerceRepository {
   final Session session;
   CommerceRepository(this.client, this.session);
 
+  // ---- Chat catalogue (live chat "Catalogue" sheet + order cards) ----
+  ChatCatalog? _chatCatalog;
+  DateTime? _chatCatalogAt;
+  String? _chatCatalogToken; // the account it was loaded for
+  Future<ChatCatalog>? _chatCatalogLoading;
+
+  /// The last catalogue loaded for this account, possibly stale, or null.
+  /// Lets the Catalogue sheet show products instantly while it refreshes.
+  ChatCatalog? get cachedChatCatalog => _chatCatalogToken == session.token ? _chatCatalog : null;
+
+  /// The connected catalogs and their products. Kept for 5 minutes, and callers that
+  /// arrive while a load is running share it, so opening a chat and then
+  /// its Catalogue costs one load, not two.
+  Future<ChatCatalog> loadChatCatalog({bool force = false}) {
+    final cached = cachedChatCatalog;
+    final fresh = _chatCatalogAt != null && DateTime.now().difference(_chatCatalogAt!) < const Duration(minutes: 5);
+    if (!force && cached != null && fresh) return Future.value(cached);
+    return _chatCatalogLoading ??= _fetchChatCatalog().whenComplete(() => _chatCatalogLoading = null);
+  }
+
+  /// The catalogs connected to the WhatsApp number: the only ones the web
+  /// shows in live chat (`isConnected`), since products from any other
+  /// can't be sent there. A catalog without the flag counts as connected.
+  static List<Map<String, dynamic>> connectedCatalogs(List<Map<String, dynamic>> catalogs) => catalogs.where((c) {
+        final v = c['isConnected'];
+        if (v == null) return true;
+        final s = v.toString().toLowerCase().trim();
+        return s == 'true' || s == '1';
+      }).toList();
+
+  Future<ChatCatalog> _fetchChatCatalog() async {
+    final token = session.token;
+    final catalogs = connectedCatalogs(await fetchCatalogs());
+    // All catalogs at once instead of one after another.
+    final perCatalog = await Future.wait(catalogs.map((cat) async {
+      final mongoId = (cat['_id'] ?? cat['id'] ?? '').toString();
+      final fbCatalogId = (cat['catalogId'] ?? '').toString();
+      final resolvedCatalogId = fbCatalogId.isNotEmpty ? fbCatalogId : mongoId;
+      var fetched = mongoId.isNotEmpty ? await fetchProductsByCatalog(mongoId) : <ProductDto>[];
+      if (fetched.isEmpty && fbCatalogId.isNotEmpty) fetched = await fetchProductsByCatalog(fbCatalogId);
+      return fetched.map((p) => ProductDto(
+            id: p.id,
+            name: p.name,
+            price: p.price,
+            image: p.image,
+            currency: p.currency,
+            catalogId: resolvedCatalogId,
+            productId: p.productId,
+          ));
+    }));
+    final all = perCatalog.expand((l) => l).toList();
+    // No products per catalog: try all commerce products directly, still
+    // leaving out those of catalogs that aren't connected.
+    if (all.isEmpty && catalogs.isNotEmpty) {
+      final ids = {
+        for (final c in catalogs) ...[(c['_id'] ?? c['id'] ?? '').toString(), (c['catalogId'] ?? '').toString()],
+      }..remove('');
+      all.addAll((await fetchProducts()).where((p) => p.catalogId.isEmpty || ids.contains(p.catalogId)));
+    }
+
+    final unique = <String, ProductDto>{};
+    for (final p in all) {
+      unique.putIfAbsent(p.productId.isNotEmpty ? p.productId : (p.id.isNotEmpty ? p.id : p.name), () => p);
+    }
+    final result = ChatCatalog(catalogs, unique.values.toList());
+    // A failed load comes back empty; don't keep that, so the next open retries.
+    if (result.products.isNotEmpty && token == session.token) {
+      _chatCatalog = result;
+      _chatCatalogAt = DateTime.now();
+      _chatCatalogToken = token;
+    }
+    return result;
+  }
+
   /// POST /v1/commerce/orderDetails { productItems, catalogId } -> enriched
   /// product details (name, description, brand, retailerId, price, image)
   /// for each line item. The order list endpoint only embeds a lightweight
@@ -831,3 +905,10 @@ class CommerceRepository {
   }
 }
 
+
+/// The live chat catalogue: the catalogs and all their products.
+class ChatCatalog {
+  final List<Map<String, dynamic>> catalogs;
+  final List<ProductDto> products;
+  const ChatCatalog(this.catalogs, this.products);
+}

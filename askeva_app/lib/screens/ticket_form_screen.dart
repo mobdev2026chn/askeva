@@ -3,6 +3,7 @@ import '../api/app_scope.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
+import '../widgets/skeleton.dart';
 import '../shell/app_nav.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 
@@ -1671,12 +1672,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
 
                           // Field list
                           if (_loading)
-                            const Center(
-                              child: Padding(
-                                padding: EdgeInsets.all(30),
-                                child: CircularProgressIndicator(color: AppColors.evaGreen),
-                              ),
-                            )
+                            const SkeletonCards(count: 5, lines: 1, chips: false, padding: EdgeInsets.zero)
                           else if (totalFields == 0)
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 40),

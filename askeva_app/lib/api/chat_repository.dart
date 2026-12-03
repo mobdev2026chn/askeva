@@ -617,6 +617,14 @@ class ChatRepository {
     return list.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
   }
 
+  /// POST /v1/chat/markread { number } — tells the server the chat was read,
+  /// as the web does when an unread chat is opened. The server's unread flag
+  /// (`lastMessageRead`) drives the Chats list and the unread badges on both
+  /// web and app, so without this a chat read in the app stayed unread.
+  Future<void> markRead(String number) async {
+    await client.post('/chat/markread', body: {'number': number});
+  }
+
   /// POST /v1/chat/send-catalog
   Future<void> sendCatalog({required String catalogId, required List<String> productItems, required String userNumber}) async {
     await client.post('/chat/send-catalog', body: {

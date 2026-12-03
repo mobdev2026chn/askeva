@@ -18,6 +18,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'common.dart';
 import 'dashboard_sheets.dart' show showAppSheet, appToast;
+import 'skeleton.dart';
 
 // Built-in lead statuses (mirrors the design's dropdown-driven set).
 const List<String> kLeadStatuses = ['New', 'Hot', 'Warm', 'Cold', 'Customer'];
@@ -1358,7 +1359,7 @@ class _LeadFormState extends State<_LeadForm> {
         icon: Icons.person_add_alt_1_rounded,
         body: const SizedBox(
           height: 200,
-          child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
+          child: SkeletonForm(fields: 3, button: false, padding: EdgeInsets.symmetric(horizontal: 20)),
         ),
       );
     }
@@ -1598,9 +1599,7 @@ class _ReminderSheetState extends State<_ReminderSheet> {
         child: _loading
             ? const SizedBox(
                 height: 200,
-                child: Center(
-                  child: CircularProgressIndicator(color: AppColors.evaGreen),
-                ),
+                child: SkeletonForm(fields: 3, button: false, padding: EdgeInsets.zero),
               )
             : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (!_hasAssignee)
@@ -2646,7 +2645,7 @@ class _NotesSheetState extends State<_NotesSheet> {
 
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+                  ? const SkeletonCards(count: 4, lines: 1, chips: false, padding: EdgeInsets.symmetric(horizontal: 20))
                   : _notes.isEmpty
                       ? Center(
                           child: Column(
@@ -2945,7 +2944,7 @@ class _ActivityLogsState extends State<_ActivityLogs> {
       body: SizedBox(
         height: MediaQuery.of(context).size.height * 0.6,
         child: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+            ? const SkeletonCards(count: 5, lines: 1, chips: false, padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8))
             : _logs.isEmpty
                 ? Center(
                     child: Column(
@@ -3186,7 +3185,7 @@ class _CallLogsState extends State<_CallLogs> {
       body: SizedBox(
         height: MediaQuery.of(context).size.height * 0.55,
         child: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.evaGreen))
+            ? const SkeletonList(itemCount: 7, avatarSize: 36, padding: EdgeInsets.symmetric(horizontal: 4, vertical: 8))
             : _calls.isEmpty
                 ? Center(
                     child: Column(

@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'api_client.dart';
 import 'dto.dart';
 import 'session.dart';
@@ -34,19 +36,30 @@ class NotificationsRepository {
     return const [];
   }
 
-  /// GET /v1/users/notifications/unread/count
+  /// The bell's number, worked out as the web header does it. The web fetches
+  /// /notifications/unread/count but doesn't show it: its badge counts the
+  /// newest 50 unread notifications, which for anyone but the account owner
+  /// are only those meant for them. Using the endpoint's total made the app
+  /// and web disagree.
   Future<int> fetchUnreadCount() async {
-    final res = await client.get('/users/notifications/unread/count');
-    if (res is Map) {
-      final count = res['count'] ?? res['data']?['count'];
-      if (count != null) {
-        return int.tryParse(count.toString()) ?? 0;
-      }
+    final unread = await fetchNotifications(isRead: false, limit: 50);
+    return bellUnreadCount(unread, role: session.role, email: session.email);
+  }
+
+  /// The web header's rule: role "client" (the account owner) counts every
+  /// unread notification; other roles with an email count those with no
+  /// `agentEmail` or their own.
+  @visibleForTesting
+  static int bellUnreadCount(List<NotificationDto> unread, {String? role, String? email}) {
+    final me = (email ?? '').trim().toLowerCase();
+    Iterable<NotificationDto> mine = unread;
+    if (role != 'client' && me.isNotEmpty) {
+      mine = unread.where((n) {
+        final agent = (n.data['agentEmail'] ?? '').toString().trim().toLowerCase();
+        return agent.isEmpty || agent == me;
+      });
     }
-    if (res is num) {
-      return res.toInt();
-    }
-    return 0;
+    return mine.where((n) => !n.isRead).length;
   }
 
   /// PATCH /v1/users/notifications/{id}/read

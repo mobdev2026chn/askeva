@@ -9,9 +9,11 @@ import '../shell/app_nav.dart';
 import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import '../widgets/broadcast_message_preview.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, showAppSheet;
 import '../widgets/date_range_sheet.dart';
+import '../widgets/skeleton.dart';
 import '../widgets/trend_chart.dart';
 
 class ReportsScreen extends StatefulWidget {
@@ -708,7 +710,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
           // Delivery Area Chart (TrendChart)
           if (_loading)
-            const SizedBox(height: 150, child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)))
+            const SizedBox(height: 150, child: SkeletonView(children: [SkeletonBox(height: 150, radius: 12)]))
           else if (sentPts.isEmpty)
             const SizedBox(height: 150, child: Center(child: Text('No chart data available')))
           else
@@ -906,7 +908,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         const SizedBox(height: 6),
 
         if (_loading)
-          const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)))
+          const SkeletonCards(count: 4, lines: 0, padding: EdgeInsets.only(top: 6))
         else if (filtered.isEmpty)
           Padding(
             padding: const EdgeInsets.all(24),
@@ -1159,7 +1161,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         ),
 
         if (_loading)
-          const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)))
+          const SkeletonCards(count: 4, lines: 2, chips: false, padding: EdgeInsets.zero)
         else if (filtered.isEmpty)
           Container(
             width: double.infinity,
@@ -1484,12 +1486,29 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         scrollDirection: Axis.horizontal,
                         child: _buildLogHeader(widths),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.all(28),
-                        child: _loadingDetails
-                            ? const CircularProgressIndicator(color: AppColors.evaGreen)
-                            : Text('No log records found.', style: AppText.poppins(size: 13, color: AppColors.ink3)),
-                      ),
+                      if (_loadingDetails)
+                        // Log rows under the real header, shaped like the table's cells.
+                        Flexible(
+                          child: SkeletonView(children: [
+                            for (var r = 0; r < 10; r++) ...[
+                              if (r > 0) const Divider(height: 1, color: AppColors.line),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                                child: Row(children: [
+                                  for (var c = 0; c < 5; c++) ...[
+                                    if (c > 0) const SizedBox(width: 14),
+                                    Expanded(child: SkeletonBox(widthFactor: (r + c) % 3 == 0 ? 0.5 : 0.8, height: 10)),
+                                  ],
+                                ]),
+                              ),
+                            ],
+                          ]),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.all(28),
+                          child: Text('No log records found.', style: AppText.poppins(size: 13, color: AppColors.ink3)),
+                        ),
                     ],
                   );
                 }
@@ -1608,11 +1627,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   void _showPhonePreviewModal(BuildContext context, BroadcastCampaign campaign, CampaignDetailRecord record) {
-    final messageText = (record.message != null && record.message!.isNotEmpty)
-        ? record.message!
-        : (campaign.templateMessage != null && campaign.templateMessage!.isNotEmpty)
-            ? campaign.templateMessage!
-            : 'Hi, Greeting from Askeva.';
+    final fallbackText = (record.message ?? '').isNotEmpty ? record.message : campaign.templateMessage;
 
     showModalBottomSheet(
       context: context,
@@ -1739,7 +1754,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                           Align(
                                             alignment: Alignment.centerLeft,
                                             child: Container(
-                                              constraints: const BoxConstraints(maxWidth: 220),
+                                              constraints: const BoxConstraints(maxWidth: 230),
                                               padding: const EdgeInsets.all(10),
                                               decoration: BoxDecoration(
                                                 color: Colors.white,
@@ -1755,10 +1770,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                               child: Column(
                                                 crossAxisAlignment: CrossAxisAlignment.end,
                                                 children: [
-                                                  Text(
-                                                    messageText,
-                                                    style: AppText.poppins(size: 11.5, color: AppColors.ink, height: 1.3),
-                                                  ),
+                                                  BroadcastMessagePreview(data: record.data, fallbackText: fallbackText),
                                                   const SizedBox(height: 4),
                                                   Row(
                                                     mainAxisSize: MainAxisSize.min,

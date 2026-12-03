@@ -9,8 +9,10 @@ import '../shell/app_nav.dart';
 import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import '../widgets/chat_alerts.dart';
 import '../widgets/common.dart';
 import '../widgets/conversation_launch.dart';
+import '../widgets/skeleton.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../shell/app_sidebar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -228,12 +230,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   ),
                   const SizedBox(height: 16),
                   if (contacts.isEmpty)
-                    const Center(
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(vertical: 20),
-                        child: CircularProgressIndicator(color: AppColors.evaGreen),
-                      ),
-                    )
+                    const SkeletonList(itemCount: 3, avatarSize: 36, trailing: false)
                   else
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxHeight: 220),
@@ -670,8 +667,11 @@ class _ChatsScreenState extends State<ChatsScreen> {
       );
     }).toList();
 
-    // 2. Count total unread chats globally across all retrieved active rooms
-    kUnreadChatsCount.value = mappedRooms.where((r) => r.unread > 0 || r.lastMessageRead == false).length;
+    // 2. Count unread chats for the bell and drawer badge — only from the full
+    // Live list; a filtered list (Read, a tag, an agent…) would undercount.
+    if (isLive && filter == 'all' && searchVal == null) {
+      kUnreadChatsCount.value = mappedRooms.where((r) => r.unread > 0 || r.lastMessageRead == false).length;
+    }
 
     final partitionedRooms = mappedRooms;
 
@@ -718,6 +718,31 @@ class _ChatsScreenState extends State<ChatsScreen> {
   /// stays on screen and swaps to the new one when it arrives.
   void _reload() => _refresh(force: true);
 
+  /// Opens a chat from the list or from the chat alerts bell.
+  Future<void> _openRoom(ChatRoomDto room, {required bool isHistory}) async {
+    final templateSent = await openConversationByNumber(
+      context,
+      name: room.toThread().name,
+      number: room.userNumber,
+      isHistory: isHistory,
+    );
+    // If a template was sent, mark as reopened, move to Live tab, and reload.
+    if (templateSent == true) {
+      _reopenedNumbers.add(room.userNumber);
+      final clean = room.userNumber.replaceAll(RegExp(r'\D'), '');
+      if (clean.isNotEmpty) _reopenedNumbers.add(clean);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('reopened_chat_numbers', _reopenedNumbers.toList());
+      if (_tab == 1) {
+        _setTab(0);
+      } else {
+        _reload();
+      }
+    } else {
+      if (mounted) _reload();
+    }
+  }
+
   void _setTab(int i) {
     setState(() {
       _tab = i;
@@ -748,6 +773,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
       title: 'Chats',
       onMenu: nav.openDrawer,
       actions: [
+        ChatAlertsButton(onOpenChat: (room) => _openRoom(room, isHistory: false)),
         Builder(
           builder: (btnCtx) => GlassIconButton(
             icon: Icons.more_vert_rounded,
@@ -780,17 +806,14 @@ class _ChatsScreenState extends State<ChatsScreen> {
                     child: Builder(
                       builder: (context) {
                         final shown = _roomsByTab[_tab];
-                        // Only the very first load ever shows a spinner.
+                        // Only the very first load ever shows a skeleton.
                         if (shown == null && _loadError == null) {
-                          return const Center(child: CircularProgressIndicator(color: AppColors.evaGreen));
+                          return const SkeletonList(itemCount: 10, avatarSize: 48, padding: EdgeInsets.only(top: 8));
                         }
                         if (shown == null) {
-                          return Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Text(_loadError.toString().replaceFirst('Exception: ', ''),
-                                  textAlign: TextAlign.center, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                            ),
+                          return _scrollableCenter(
+                            Text(_loadError.toString().replaceFirst('Exception: ', ''),
+                                textAlign: TextAlign.center, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
                           );
                         }
                         final rooms = shown;
@@ -816,29 +839,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                                   .map((l) => (l.name, labelColorOf(l.color, l.name)))
                                   .toList(),
                               onLongPress: () => _showAssignLabelsSheet(room),
-                              onTap: () async {
-                                final templateSent = await openConversationByNumber(
-                                  context,
-                                  name: t.name,
-                                  number: room.userNumber,
-                                  isHistory: _tab == 1,
-                                );
-                                // If a template was sent, mark as reopened, move to Live tab, and reload.
-                                if (templateSent == true) {
-                                  _reopenedNumbers.add(room.userNumber);
-                                  final clean = room.userNumber.replaceAll(RegExp(r'\D'), '');
-                                  if (clean.isNotEmpty) _reopenedNumbers.add(clean);
-                                  final prefs = await SharedPreferences.getInstance();
-                                  await prefs.setStringList('reopened_chat_numbers', _reopenedNumbers.toList());
-                                  if (_tab == 1) {
-                                    _setTab(0);
-                                  } else {
-                                    _reload();
-                                  }
-                                } else {
-                                  if (mounted) _reload();
-                                }
-                              },
+                              onTap: () => _openRoom(room, isHistory: _tab == 1),
                             );
                           },
                         );
@@ -960,11 +961,15 @@ class _ChatsScreenState extends State<ChatsScreen> {
               } else if (opt.$1 == 'agent') {
                 _showAgentFilterPicker();
               } else {
-                if (isLive) {
-                  _liveFilter = opt.$1;
-                } else {
-                  _historyFilter = opt.$1;
-                }
+                // Redraw now, so the chip and empty text follow the filter
+                // even when the new list happens to match the old one.
+                setState(() {
+                  if (isLive) {
+                    _liveFilter = opt.$1;
+                  } else {
+                    _historyFilter = opt.$1;
+                  }
+                });
                 _reload();
               }
             },
@@ -1028,8 +1033,8 @@ class _ChatsScreenState extends State<ChatsScreen> {
     );
   }
 
-  /// Multi-select label filter (web parity: colored checkboxes + OK),
-  /// with inline create (max 20 per account) and delete.
+  /// Multi-select label filter (web parity: colored checkboxes + OK). Only
+  /// filters: labels are created and deleted elsewhere, not from here.
   void _showLabelFilterPicker() async {
     await _ensureLabelsLoaded();
     if (!mounted) return;
@@ -1074,7 +1079,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 24),
                   child: Center(
-                    child: Text('No labels yet — create one below', style: AppText.poppins(size: 13, color: AppColors.ink3)),
+                    child: Text('No labels yet', style: AppText.poppins(size: 13, color: AppColors.ink3)),
                   ),
                 )
               else
@@ -1109,32 +1114,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
                               child: Text(l.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
                             ),
                           ],
-                        ),
-                        secondary: IconButton(
-                          icon: const Icon(Icons.delete_outline_rounded, size: 19, color: AppColors.ink4),
-                          tooltip: 'Delete label',
-                          onPressed: () async {
-                            final ok = await showDialog<bool>(
-                              context: ctx,
-                              builder: (dctx) => AlertDialog(
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                title: Text('Delete label?', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
-                                content: Text('"${l.name}" will be removed from all contacts.', style: AppText.poppins(size: 13.5, color: AppColors.ink2)),
-                                actions: [
-                                  TextButton(onPressed: () => Navigator.of(dctx).pop(false), child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3))),
-                                  TextButton(onPressed: () => Navigator.of(dctx).pop(true), child: Text('Delete', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger))),
-                                ],
-                              ),
-                            );
-                            if (ok != true) return;
-                            try {
-                              await AppScope.of(context).chat.deleteChatLabel(l.id);
-                              await _ensureLabelsLoaded(force: true);
-                              setSheet(() => temp.remove(l.name));
-                            } catch (e) {
-                              if (mounted) appToast(context, 'Could not delete label: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
-                            }
-                          },
                         ),
                       );
                     },
@@ -1471,7 +1450,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
               future: AppScope.of(context).agents.fetchAgents(),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: Padding(padding: EdgeInsets.all(20), child: CircularProgressIndicator(color: AppColors.evaGreen)));
+                  return const SkeletonList(itemCount: 4, avatarSize: 36, trailing: false, dividers: false);
                 }
                 if (snapshot.hasError) {
                   return Center(child: Text('Error: ${snapshot.error}', style: AppText.poppins(size: 13, color: AppColors.danger)));
@@ -1660,24 +1639,41 @@ class _ChatsScreenState extends State<ChatsScreen> {
       'agent' => 'agent',
       _ => _tab == 0 ? 'active' : 'history',
     };
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.only(top: 80, bottom: 40),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.chat_bubble_outline_rounded, size: 54, color: AppColors.ink4),
-            const SizedBox(height: 18),
-            Text(
-              'No $filterName chats here',
-              style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink3),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Try a different filter or search',
-              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4),
-            ),
-          ],
+    return _scrollableCenter(
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.chat_bubble_outline_rounded, size: 54, color: AppColors.ink4),
+          const SizedBox(height: 18),
+          Text(
+            'No $filterName chats here',
+            textAlign: TextAlign.center,
+            style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink3),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Try a different filter or search',
+            textAlign: TextAlign.center,
+            style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Centers [child] in the space under the filters, scrolling instead of
+  /// overflowing when that space is short (keyboard open), and keeping
+  /// pull-to-refresh working when there's no list.
+  Widget _scrollableCenter(Widget child) {
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+          child: Center(
+            child: Padding(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24), child: child),
+          ),
         ),
       ),
     );
@@ -1756,14 +1752,18 @@ class _ChatsScreenState extends State<ChatsScreen> {
       } else if (selected == 'agent') {
         _showAgentFilterPicker();
       } else {
-        _selectedTag = '';
-        _selectedAgentId = '';
-        _selectedAgentName = '';
-        if (isLive) {
-          _liveFilter = selected;
-        } else {
-          _historyFilter = selected;
-        }
+        // Redraw now, so the chips and empty text follow the menu choice
+        // even when the new list happens to match the old one.
+        setState(() {
+          _selectedTag = '';
+          _selectedAgentId = '';
+          _selectedAgentName = '';
+          if (isLive) {
+            _liveFilter = selected;
+          } else {
+            _historyFilter = selected;
+          }
+        });
         _reload();
       }
     });

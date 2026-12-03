@@ -17,6 +17,7 @@ import '../widgets/conversation_launch.dart';
 import '../widgets/dashboard_sheets.dart' show showAppSheet, appToast;
 import '../widgets/leads_extra.dart' show sheetScaffold, formLabel, formInput, formSelect, primaryButton;
 import '../widgets/date_range_sheet.dart';
+import '../widgets/skeleton.dart';
 
 
 
@@ -201,12 +202,14 @@ class _ContactsScreenState extends State<ContactsScreen> {
         return AsyncView<ContactsPage>(
           future: _contactsFuture,
           onRetry: _reloadContacts,
+          loading: const SkeletonList(avatarSize: 46, lines: 3, dividers: false, padding: EdgeInsets.only(top: 8)),
           builder: _contactsTab,
         );
       case 1:
         return AsyncView<UiContactsPage>(
           future: _uiContactsFuture,
           onRetry: _reloadUi,
+          loading: const SkeletonCards(lines: 2, chips: false),
           builder: _uiContactsTab,
         );
       case 2:
@@ -214,6 +217,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
         return AsyncView<List<UnsubscribedContactDto>>(
           future: _unsubFuture,
           onRetry: _reloadUnsub,
+          loading: const SkeletonList(lines: 3, dividers: false, padding: EdgeInsets.only(top: 8)),
           builder: _optOutTab,
         );
     }

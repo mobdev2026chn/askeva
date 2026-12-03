@@ -10,6 +10,7 @@ import '../widgets/conversation_launch.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, kNotificationUnreadCount;
 import '../widgets/leads_extra.dart';
 import '../widgets/leads_sheets.dart';
+import '../widgets/skeleton.dart';
 import 'detail_screens.dart';
 
 /// Shared back-header scaffold for detail screens.
@@ -696,10 +697,7 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
 
             // Content Area
             if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 40),
-                child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
-              )
+              const SkeletonCards(count: 3, padding: EdgeInsets.zero)
             else if (_tab == 0) ...[
               if (_appointments.isEmpty)
                 Padding(

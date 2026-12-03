@@ -6,6 +6,7 @@ import '../api/dto.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'dashboard_sheets.dart' show appToast;
+import 'skeleton.dart';
 
 Future<void> showNewAppointmentSheet(BuildContext context) {
   return showModalBottomSheet(
@@ -974,7 +975,7 @@ class _NewAppointmentSheetState extends State<_NewAppointmentSheet> {
       return Container(
         height: MediaQuery.of(context).size.height * 0.9,
         decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-        child: const Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
+        child: const SkeletonForm(fields: 8, padding: EdgeInsets.symmetric(horizontal: 18, vertical: 20)),
       );
     }
 
@@ -1125,9 +1126,17 @@ class _NewAppointmentSheetState extends State<_NewAppointmentSheet> {
                 ),
                 _label('Appointment Timing', mandatory: true),
                 if (_loadingOccupiedSlots)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 20),
-                    child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
+                  SkeletonView(
+                    children: [
+                      for (var r = 0; r < 3; r++) ...[
+                        if (r > 0) const SizedBox(height: 10),
+                        const Row(children: [
+                          Expanded(child: SkeletonBox(height: 46, radius: 12)),
+                          SizedBox(width: 12),
+                          Expanded(child: SkeletonBox(height: 46, radius: 12)),
+                        ]),
+                      ],
+                    ],
                   )
                 else
                   Wrap(
