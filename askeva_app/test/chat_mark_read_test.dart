@@ -8,7 +8,7 @@ class _RecordingClient extends ApiClient {
   final posts = <(String, Object?)>[];
 
   @override
-  Future<dynamic> post(String path, {Object? body, bool auth = true, Map<String, String>? extraHeaders}) async {
+  Future<dynamic> post(String path, {Object? body, bool auth = true, Map<String, String>? extraHeaders, bool webHeaders = false}) async {
     posts.add((path, body));
     return {'success': true};
   }

@@ -7,14 +7,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api/app_scope.dart';
+import '../api/compose_retrigger.dart';
 import '../api/dto.dart';
 import '../shell/app_nav.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
-import '../widgets/dashboard_sheets.dart' show showAppSheet, appToast;
-import '../widgets/leads_extra.dart' show sheetScaffold, formSelect;
+import '../widgets/dashboard_sheets.dart' show showAppSheet, appToast, showAddFundSheet;
+import '../widgets/leads_extra.dart' show formSelect;
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
+import 'dashboard_screen.dart' show kWalletBalance;
 
 /// Schedule timezones (label, IANA zone). The backend stores the IANA zone in
 /// `scheduleData.timeZone`; the label is just for display. India first to match
@@ -39,6 +42,10 @@ const _timezones = <(String, String)>[
   ('(GMT-8:00) Pacific Time (US & Canada)', 'America/Los_Angeles'),
 ];
 
+/// One-shot hand-off from Reports › Trigger: set it just before navigating to
+/// Compose Message; the screen takes and clears it when it opens.
+ComposeRetrigger? kComposeRetrigger;
+
 /// Compose Message (`Single MSG / Group / CSV`) wired to the live broadcast
 /// API — mirrors my.askeva.io's Compose page (askeva-react Compose/index.jsx).
 class ComposeScreen extends StatefulWidget {
@@ -49,6 +56,17 @@ class ComposeScreen extends StatefulWidget {
 
 class _ComposeScreenState extends State<ComposeScreen> {
   int _tab = 0; // 0 Single, 1 Group, 2 CSV
+
+  /// Re-trigger mode (from Reports › Trigger): the template goes to these
+  /// contacts again, so the number fields are hidden, as on the web.
+  ComposeRetrigger? _retrigger;
+
+  @override
+  void initState() {
+    super.initState();
+    _retrigger = kComposeRetrigger;
+    kComposeRetrigger = null;
+  }
   final _mobile = TextEditingController();
   final _campaign = TextEditingController(text: 'CAMP-${DateTime.now().millisecondsSinceEpoch % 100000}');
 
@@ -155,9 +173,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
       sheet: _loading
           // The compose form card: number, template and campaign fields, then Send.
           ? const SkeletonView(
-              padding: EdgeInsets.fromLTRB(18, 14, 18, 30),
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 30),
               children: [
-                AppCard(padding: EdgeInsets.all(18), child: SkeletonForm(fields: 3, padding: EdgeInsets.zero)),
+                AppCard(padding: EdgeInsets.all(16), child: SkeletonForm(fields: 3, padding: EdgeInsets.zero)),
               ],
             )
           : Column(
@@ -167,10 +185,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
                   selected: _tab,
                   onChanged: (i) => setState(() => _tab = i),
                 ),
-                const Divider(height: 1, color: AppColors.line),
+                const Divider(height: 1, thickness: 1, color: AppColors.line2),
                 Expanded(
                   child: ListView(
-                    padding: const EdgeInsets.fromLTRB(18, 14, 18, 30),
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
                     children: [
                       switch (_tab) {
                         0 => _single(),
@@ -189,18 +207,22 @@ class _ComposeScreenState extends State<ComposeScreen> {
   // ---------------- tabs ----------------
   Widget _single() {
     return AppCard(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          SizedBox(width: 115, child: _label('Country Code')),
-          const SizedBox(width: 12),
-          Expanded(child: _label('Mobile Number')),
-        ]),
-        Row(children: [
-          SizedBox(width: 115, child: _ccPicker()),
-          const SizedBox(width: 12),
-          Expanded(child: _input(_mobile, 'Enter mobile number', keyboard: TextInputType.phone, maxLength: _getMaxLengthForCountryCode(_cc), formatters: [FilteringTextInputFormatter.digitsOnly])),
-        ]),
+        if (_retrigger != null)
+          _retriggerBanner(_retrigger!)
+        else ...[
+          Row(children: [
+            SizedBox(width: 115, child: _label('Country Code')),
+            const SizedBox(width: 10),
+            Expanded(child: _label('Mobile Number')),
+          ]),
+          Row(children: [
+            SizedBox(width: 115, child: _ccPicker()),
+            const SizedBox(width: 10),
+            Expanded(child: _input(_mobile, 'Enter mobile number', keyboard: TextInputType.phone, maxLength: _getMaxLengthForCountryCode(_cc), formatters: [FilteringTextInputFormatter.digitsOnly])),
+          ]),
+        ],
         const SizedBox(height: 16),
         _templatePicker(),
         _variableInputs(),
@@ -217,7 +239,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
 
   Widget _group() {
     return AppCard(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _label('Select from Contact Groups:'),
         _groupPicker(),
@@ -238,46 +260,32 @@ class _ComposeScreenState extends State<ComposeScreen> {
   Widget _csv() {
     return Column(children: [
       AppCard(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             alignment: Alignment.center,
-            decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.evaGreen200)),
-            child: Text('Upload CSV only, Max file size : 32 MB', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+            decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(14)),
+            child: Text('Upload CSV only, Max file size : 32 MB', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark)),
           ),
           const SizedBox(height: 16),
           _label('Choose File'),
-          GestureDetector(
+          _Dropzone(
             onTap: _uploadingCsv ? null : _pickCsv,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.evaGreen200)),
-              child: Center(
-                child: _uploadingCsv
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.evaGreenDeep))
-                    : Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(_csvUrl != null ? Icons.description_rounded : Icons.file_upload_outlined, size: 18, color: AppColors.evaGreenDeep),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                _csvName ?? 'Upload',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-              ),
-            ),
+            filled: _csvUrl != null,
+            child: _uploadingCsv
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.evaGreen))
+                : Column(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(_csvUrl != null ? Icons.description_outlined : Icons.file_upload_outlined, size: 22, color: _csvUrl != null ? AppColors.ink : AppColors.ink3),
+                    const SizedBox(height: 6),
+                    Text(
+                      _csvName ?? 'Upload',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.sans(size: 12.5, weight: _csvUrl != null ? FontWeight.w700 : FontWeight.w500, color: _csvUrl != null ? AppColors.ink : AppColors.ink3),
+                    ),
+                  ]),
           ),
           if (_csvCols.isNotEmpty) ...[
             const SizedBox(height: 16),
@@ -287,14 +295,14 @@ class _ComposeScreenState extends State<ComposeScreen> {
             _label('Mobile Number Column:'),
             formSelect<String>(value: _csvMobileCol, placeholder: 'Select column', options: [for (final c in _csvCols) (c, c)], onChanged: (v) => setState(() => _csvMobileCol = v)),
           ] else if (_csvUrl != null)
-            Padding(padding: const EdgeInsets.only(top: 10), child: Text('No columns detected in this CSV.', style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink4)))
+            Padding(padding: const EdgeInsets.only(top: 8), child: Text('No columns detected in this CSV.', style: ProtoText.t3()))
           else
-            Padding(padding: const EdgeInsets.only(top: 8), child: Text('Upload a CSV to map the country-code and mobile columns.', style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink4))),
+            Padding(padding: const EdgeInsets.only(top: 8), child: Text('Upload a CSV to map the country-code and mobile columns.', style: ProtoText.t3())),
         ]),
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
       AppCard(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           _templatePicker(),
           _variableInputs(),
@@ -314,10 +322,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
   Widget _ccPicker() => GestureDetector(
         onTap: _pickCountry,
         child: Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.line)),
-          child: Row(children: [Expanded(child: Text(_ccLabel(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: _cc == null ? AppColors.ink4 : AppColors.ink))), const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3)]),
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: _inputBox,
+          child: Row(children: [Expanded(child: Text(_ccLabel(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 14, weight: FontWeight.w500, color: _cc == null ? AppColors.ink3 : AppColors.ink))), const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3)]),
         ),
       );
 
@@ -332,24 +340,23 @@ class _ComposeScreenState extends State<ComposeScreen> {
     showAppSheet(context, StatefulBuilder(builder: (ctx, setSt) {
       final q = search.text.toLowerCase();
       final list = _countries.where((c) => c.name.toLowerCase().contains(q) || c.dialCode.contains(q)).toList();
-      return sheetScaffold(
+      return _sheet(
         ctx,
         title: 'Country Code',
-        icon: Icons.public_rounded,
         body: SizedBox(
           height: MediaQuery.of(ctx).size.height * 0.5,
           child: Column(children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: TextField(controller: search, autofocus: true, onChanged: (_) => setSt(() {}), decoration: InputDecoration(prefixIcon: const Icon(Icons.search_rounded), hintText: 'Search country or code', filled: true, fillColor: AppColors.surface2, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none))),
-            ),
+            _searchBox(search, 'Search country or code', onChanged: (_) => setSt(() {}), autofocus: true),
+            const SizedBox(height: 8),
             Expanded(
               child: ListView(
+                padding: EdgeInsets.zero,
                 children: [
                   for (final c in list)
-                    ListTile(
-                      title: Text(c.name, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
-                      trailing: Text('+${c.dialCode}', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                    _OptionRow(
+                      title: c.name,
+                      selected: c.dialCode == _cc,
+                      trailing: Text('+${c.dialCode}', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
                       onTap: () {
                         setState(() {
                           _cc = c.dialCode;
@@ -375,9 +382,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
     return GestureDetector(
       onTap: _pickGroups,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
-        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.line)),
-        child: Row(children: [Expanded(child: Text(hint, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: _groups.isEmpty ? AppColors.ink4 : AppColors.ink))), const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3)]),
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: _inputBox,
+        child: Row(children: [Expanded(child: Text(hint, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 14, weight: FontWeight.w500, color: _groups.isEmpty ? AppColors.ink3 : AppColors.ink))), const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3)]),
       ),
     );
   }
@@ -391,59 +399,31 @@ class _ComposeScreenState extends State<ComposeScreen> {
           ? _groupOptions
           : _groupOptions.where((g) => g.toLowerCase().contains(q)).toList();
 
-      return sheetScaffold(
+      return _sheet(
         ctx,
         title: 'Contact Groups',
-        icon: Icons.groups_rounded,
         body: SizedBox(
           height: MediaQuery.of(ctx).size.height * 0.55,
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                child: TextField(
-                  controller: searchCtrl,
-                  onChanged: (_) => setSt(() {}),
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search_rounded, size: 20, color: AppColors.ink3),
-                    hintText: 'Search contact group...',
-                    hintStyle: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink4),
-                    filled: true,
-                    fillColor: AppColors.surface2,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: AppColors.line),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: AppColors.line),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.6),
-                    ),
-                  ),
-                ),
-              ),
+              _searchBox(searchCtrl, 'Search contact group...', onChanged: (_) => setSt(() {})),
+              const SizedBox(height: 8),
               Expanded(
                 child: filteredGroups.isEmpty
-                    ? Center(
-                        child: Text(
-                          'No groups found',
-                          style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4),
-                        ),
-                      )
+                    ? const Center(child: ProtoEmptyState(icon: Icons.search_rounded, title: 'No groups found'))
                     : ListView(
+                        padding: EdgeInsets.zero,
                         children: [
                           for (final g in filteredGroups)
                             CheckboxListTile(
                               value: _groups.contains(g),
                               activeColor: AppColors.evaGreen,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                              checkboxShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+                              side: const BorderSide(color: Color(0xFFC9C4B5), width: 2),
                               controlAffinity: ListTileControlAffinity.leading,
-                              title: Text(g, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
+                              title: Text(g, style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
                               onChanged: (v) {
                                 setState(() => v == true ? _groups.add(g) : _groups.remove(g));
                                 setSt(() {});
@@ -455,26 +435,43 @@ class _ComposeScreenState extends State<ComposeScreen> {
             ],
           ),
         ),
-        footer: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-          child: SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(
-                'Done (${_groups.length})',
-                style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: Colors.white),
-              ),
-            ),
-          ),
-        ),
+        footer: ProtoButton('Done (${_groups.length})', block: true, onTap: () => Navigator.of(ctx).pop()),
       );
     }));
+  }
+
+  /// Re-trigger mode: the web's note "The selected template has been
+  /// initiated for N numbers.", with where they came from. The close button
+  /// leaves re-trigger mode for a normal single send.
+  Widget _retriggerBanner(ComposeRetrigger r) {
+    final n = r.numbers.length;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+      decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(14)),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Padding(padding: EdgeInsets.only(top: 1), child: Icon(Icons.replay_rounded, size: 18, color: AppColors.evaGreenDark)),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text.rich(
+              TextSpan(children: [
+                const TextSpan(text: 'The selected template has been initiated for '),
+                TextSpan(text: '$n', style: const TextStyle(fontWeight: FontWeight.w800)),
+                TextSpan(text: n == 1 ? ' number.' : ' numbers.'),
+              ]),
+              style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: AppColors.evaGreenDark, height: 1.35),
+            ),
+            const SizedBox(height: 3),
+            Text('Re-trigger · ${r.label} · from ${r.prevCampaignId}', style: AppText.sans(size: 11, weight: FontWeight.w500, color: AppColors.ink3)),
+          ]),
+        ),
+        GestureDetector(
+          onTap: _sending ? null : () => setState(() => _retrigger = null),
+          child: const SizedBox(width: 36, height: 30, child: Icon(Icons.close_rounded, size: 16, color: AppColors.evaGreenDark)),
+        ),
+      ]),
+    );
   }
 
   Widget _templatePicker() {
@@ -483,28 +480,27 @@ class _ComposeScreenState extends State<ComposeScreen> {
       GestureDetector(
         onTap: _pickTemplate,
         child: _template == null
-            ? DottedDropzone(
-                height: 120,
-                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  const Icon(Icons.cloud_upload_outlined, size: 30, color: AppColors.evaGreenDeep),
-                  const SizedBox(height: 8),
-                  Text('Click here to select template', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink4, height: 1).copyWith(fontStyle: FontStyle.italic)),
+            ? _Dropzone(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.cloud_upload_outlined, size: 24, color: AppColors.ink3),
+                  const SizedBox(height: 6),
+                  Text('Click here to select template', style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3).copyWith(fontStyle: FontStyle.italic)),
                 ]),
               )
             : Container(
                 width: double.infinity,
-                decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.evaGreen200)),
+                decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppColors.line, width: 1.5)),
                 // Tapping the box re-opens the template picker.
                 child: Padding(
-                  padding: const EdgeInsets.all(15),
+                  padding: const EdgeInsets.all(12),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                       decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(999)),
-                      child: Text(_template!.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                      child: Text(_template!.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: AppColors.evaGreenDark)),
                     ),
                     const SizedBox(height: 8),
-                    Text(_template!.message.isEmpty ? '[${_template!.headerType} template]' : _template!.message, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2, height: 1.4)),
+                    Text(_template!.message.isEmpty ? '[${_template!.headerType} template]' : _template!.message, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.4)),
                   ]),
                 ),
               ),
@@ -518,6 +514,40 @@ class _ComposeScreenState extends State<ComposeScreen> {
     int activeTab = 0; // 0=Marketing, 1=Utility, 2=Authentication
     const tabs = ['Marketing', 'Utility', 'Authentication'];
 
+    // Type filter, as in the web's template picker (All, Text, Image, File,
+    // Video, Carousel). Opens on All each time. Carousel is offered only
+    // above the Standard plan; on the Free plan carousel templates are
+    // hidden altogether.
+    var typeFilter = 'All';
+    final session = AppScope.sessionOf(context);
+    final freePlan = session.planName == 'free';
+    final typeFilters = <(String, IconData)>[
+      ('All', Icons.grid_view_rounded),
+      ('Text', Icons.title_rounded),
+      ('Image', Icons.image_outlined),
+      ('File', Icons.description_outlined),
+      ('Video', Icons.videocam_outlined),
+      if (!freePlan && !session.isStandardPlan) ('Carousel', Icons.view_column_outlined),
+    ];
+    // A re-trigger can't fill per-contact variables, so (as on the web)
+    // templates with {{variables}} aren't offered.
+    final templates = _templates
+        .where((t) => !(freePlan && t.isCarousel))
+        .where((t) => _retrigger == null || ComposeRetrigger.templateAllowed(t.message))
+        .toList();
+    bool matchType(TemplateDto t) {
+      final ht = t.headerType.trim().toLowerCase();
+      final st = t.subType.trim().toLowerCase();
+      return switch (typeFilter) {
+        'Text' => ht == 'text' && st != 'catalog' && st != 'mpm',
+        'Image' => ht == 'image',
+        'File' => ht == 'file',
+        'Video' => ht == 'video',
+        'Carousel' => st == 'carousel',
+        _ => true,
+      };
+    }
+
     // Helper: normalise API category string for comparison
     String normCat(String c) => c.trim().toLowerCase();
 
@@ -526,7 +556,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
 
       // Count per tab (for badges)
       int count(int tabIdx) {
-        return _templates.where((t) {
+        return templates.where((t) {
           final cat = normCat(t.category);
           if (tabIdx == 0) return cat == 'marketing' || (cat != 'utility' && cat != 'authentication');
           if (tabIdx == 1) return cat == 'utility';
@@ -534,7 +564,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
         }).length;
       }
 
-      final list = _templates.where((t) {
+      final list = templates.where((t) {
         final cat = normCat(t.category);
         final bool matchCat;
         if (activeTab == 0) {
@@ -546,141 +576,100 @@ class _ComposeScreenState extends State<ComposeScreen> {
           matchCat = cat == 'authentication';
         }
         final matchQ = q.isEmpty || t.name.toLowerCase().contains(q) || t.message.toLowerCase().contains(q);
-        return matchCat && matchQ;
+        return matchCat && matchQ && matchType(t);
       }).toList();
 
-      return Container(
-        decoration: const BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          // drag handle
-          Container(margin: const EdgeInsets.only(top: 10, bottom: 8), width: 40, height: 4,
-            decoration: BoxDecoration(color: AppColors.line, borderRadius: BorderRadius.circular(99))),
-
-          // Header row
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 16, 0),
-            child: Row(children: [
-              Text('Select template', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-              const Spacer(),
-              GestureDetector(
-                onTap: () => Navigator.of(ctx).pop(),
-                child: Container(
-                  width: 32, height: 32,
-                  decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(99)),
-                  child: const Icon(Icons.close_rounded, size: 18, color: AppColors.ink3),
-                ),
-              ),
-            ]),
-          ),
-
-          // Category tabs
+      return _sheet(
+        ctx,
+        title: 'Select template',
+        body: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          // Category tabs (text tabs with a count pill)
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: Row(children: [
+            child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
               for (int i = 0; i < tabs.length; i++) ...[
                 GestureDetector(
                   onTap: () => setSt(() => activeTab = i),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  behavior: HitTestBehavior.opaque,
+                  child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(mainAxisSize: MainAxisSize.min, children: [
                       Text(
                         tabs[i],
-                        style: AppText.poppins(
-                          size: 13.5,
-                          weight: FontWeight.w700,
-                          color: activeTab == i ? AppColors.evaGreenDeep : AppColors.ink3,
-                        ),
+                        style: AppText.display(size: 14, weight: FontWeight.w600, letterSpacing: -0.2, color: activeTab == i ? AppColors.ink : AppColors.ink4),
                       ),
                       const SizedBox(width: 5),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: activeTab == i ? AppColors.evaGreenDeep : AppColors.surface3,
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                        child: Text(
-                          '${count(i)}',
-                          style: AppText.poppins(
-                            size: 10,
-                            weight: FontWeight.w800,
-                            color: activeTab == i ? Colors.white : AppColors.ink3,
-                          ),
-                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(99)),
+                        child: Text('${count(i)}', style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: AppColors.ink2)),
                       ),
                     ]),
-                    const SizedBox(height: 5),
+                    const SizedBox(height: 7),
                     AnimatedContainer(
                       duration: const Duration(milliseconds: 200),
                       height: 3,
-                      width: activeTab == i ? tabs[i].length * 8.0 : 0,
-                      decoration: BoxDecoration(
-                        color: AppColors.evaGreenDeep,
-                        borderRadius: BorderRadius.circular(99),
-                      ),
+                      width: activeTab == i ? 28 : 0,
+                      decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(3)),
                     ),
+                    const SizedBox(height: 3),
                   ]),
                 ),
-                if (i < tabs.length - 1) const SizedBox(width: 16),
+                if (i < tabs.length - 1) const SizedBox(width: 18),
               ],
             ]),
           ),
-          const Divider(height: 1, thickness: 1, color: AppColors.line),
+          const SizedBox(height: 12),
 
           // Search bar
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: Container(
-              decoration: BoxDecoration(
-                color: AppColors.surface2,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.line),
-              ),
-              child: TextField(
-                controller: search,
-                onChanged: (_) => setSt(() {}),
-                style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                decoration: InputDecoration(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                  prefixIcon: const Icon(Icons.search_rounded, size: 20, color: AppColors.ink3),
-                  hintText: 'Search templates...',
-                  hintStyle: AppText.poppins(size: 13.5, weight: FontWeight.w400, color: AppColors.ink4),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                ),
-              ),
-            ),
+          _searchBox(search, 'Search templates...', onChanged: (_) => setSt(() {})),
+          const SizedBox(height: 10),
+
+          // Type filter chips
+          ProtoChipRow(
+            padding: EdgeInsets.zero,
+            chips: [
+              for (final (label, icon) in typeFilters)
+                ProtoChip(label: label, icon: icon, selected: typeFilter == label, onTap: () => setSt(() => typeFilter = label)),
+            ],
           ),
+          const SizedBox(height: 12),
 
           // Template list
           SizedBox(
             height: MediaQuery.of(ctx).size.height * 0.52,
             child: list.isEmpty
-                ? Center(child: Text('No templates found', style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4)))
+                ? const Center(child: ProtoEmptyState(icon: Icons.description_outlined, title: 'No templates found'))
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                    padding: const EdgeInsets.only(bottom: 24),
                     itemCount: list.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (_, i) {
                       final t = list[i];
                       final ht = t.headerType.toLowerCase();
+                      final st = t.subType.trim().toLowerCase();
+                      final catalog = st == 'catalog' || st == 'mpm';
                       final IconData typeIcon = ht == 'image'
                           ? Icons.image_outlined
                           : ht == 'video'
-                              ? Icons.videocam_outlined
+                              ? Icons.play_arrow_outlined
                               : ht == 'file' || ht == 'document'
                                   ? Icons.insert_drive_file_outlined
-                                  : Icons.title_rounded;
+                                  : t.isCarousel
+                                      ? Icons.view_column_outlined
+                                      : catalog
+                                          ? Icons.shopping_bag_outlined
+                                          : Icons.description_outlined;
                       final typeLabel = ht == 'image'
                           ? 'Image'
                           : ht == 'video'
                               ? 'Video'
                               : ht == 'file' || ht == 'document'
                                   ? 'File'
-                                  : 'Text';
+                                  : t.isCarousel
+                                      ? 'Carousel'
+                                      : catalog
+                                          ? 'Catalog'
+                                          : 'Text';
 
                       return GestureDetector(
                         onTap: () {
@@ -688,68 +677,45 @@ class _ComposeScreenState extends State<ComposeScreen> {
                           Navigator.of(ctx).pop();
                         },
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                          padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
                             color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: AppColors.line),
-                            boxShadow: AppColors.shadowXs,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: AppColors.line, width: 1.5),
                           ),
                           child: Row(children: [
-                            // Type icon box
-                            Container(
-                              width: 44, height: 44,
-                              decoration: BoxDecoration(
-                                color: AppColors.evaGreen50,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Icon(typeIcon, size: 22, color: AppColors.evaGreenDeep),
-                            ),
+                            ProtoTile(typeIcon, size: 42, pal: (AppColors.evaGreen50, AppColors.evaGreen)),
                             const SizedBox(width: 12),
-
-                            // Name + preview + tag
                             Expanded(
                               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                 Text(
                                   t.name,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+                                  style: const TextStyle(fontFamily: 'SpaceMono', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.ink),
                                 ),
                                 if (t.message.isNotEmpty) ...[
-                                  const SizedBox(height: 2),
+                                  const SizedBox(height: 3),
                                   Text(
                                     t.message,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: AppText.poppins(size: 12, weight: FontWeight.w400, color: AppColors.ink3),
+                                    style: AppText.sans(size: 11.5, weight: FontWeight.w500, color: AppColors.ink2),
                                   ),
                                 ],
-                                const SizedBox(height: 5),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.evaGreen50,
-                                    borderRadius: BorderRadius.circular(99),
-                                  ),
-                                  child: Text(
-                                    typeLabel,
-                                    style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                                  ),
-                                ),
                               ]),
                             ),
                             const SizedBox(width: 10),
-
-                            // Green arrow button
-                            Container(
-                              width: 36, height: 36,
-                              decoration: const BoxDecoration(
-                                color: AppColors.evaGreen,
-                                shape: BoxShape.circle,
+                            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                              ProtoPill(typeLabel, pal: ProtoPal.grey),
+                              const SizedBox(height: 6),
+                              Container(
+                                width: 30,
+                                height: 30,
+                                decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
+                                child: const Icon(Icons.chevron_right_rounded, size: 18, color: Colors.white),
                               ),
-                              child: const Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
-                            ),
+                            ]),
                           ]),
                         ),
                       );
@@ -781,11 +747,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
       const SizedBox(height: 16),
       _label(_tab == 0 ? 'Template Variables' : 'Map Variables'),
       for (final v in t.variables) ...[
-        Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(v, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3))),
+        Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(v, style: AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.ink3))),
         if (_tab == 0)
           TextField(
             onChanged: (val) => _vars[v] = val,
-            style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
+            style: _inputText,
             decoration: _fieldDecoration('Enter value for $v'),
           )
         else
@@ -815,13 +781,17 @@ class _ComposeScreenState extends State<ComposeScreen> {
         onTap: _uploadingMedia ? null : _pickMedia,
         child: Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: _mediaUrl != null ? AppColors.evaGreen200 : AppColors.line)),
-          child: Center(
-            child: _uploadingMedia
-                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.evaGreenDeep))
-                : Row(mainAxisSize: MainAxisSize.min, children: [Icon(_mediaUrl != null ? Icons.check_circle_rounded : Icons.attach_file_rounded, size: 18, color: AppColors.evaGreenDeep), const SizedBox(width: 8), Flexible(child: Text(_mediaName ?? 'Upload ${t.headerType}', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)))]),
-          ),
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(999), border: Border.all(color: AppColors.evaGreen, width: 1.5)),
+          child: Row(children: [
+            if (_uploadingMedia)
+              const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.evaGreen))
+            else
+              Icon(_mediaUrl != null ? Icons.check_circle_outline_rounded : Icons.attach_file_rounded, size: 18, color: AppColors.evaGreenDark),
+            const SizedBox(width: 8),
+            Flexible(child: Text(_uploadingMedia ? 'Uploading…' : (_mediaName ?? 'Upload ${t.headerType}'), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDark))),
+          ]),
         ),
       ),
     ]);
@@ -1086,6 +1056,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
     }
 
     final header = t.needsMedia ? _mediaUrl! : t.message;
+    final retrigger = _retrigger;
+    if (retrigger != null) return _sendRetrigger(t, retrigger, campaign, header);
+
     final String method;
     final Map<String, dynamic> body;
     final Map<String, dynamic> attributesMap;
@@ -1190,6 +1163,110 @@ class _ComposeScreenState extends State<ComposeScreen> {
     }
   }
 
+  /// Re-trigger send, as my.askeva.io does it: the campaign check runs on the
+  /// contacts' numbers (`trigger: true`), then the template goes to the
+  /// group (or CSV file) the trigger reply named, with
+  /// `retrigger: {flag, type, prevCampaignId}`. A low wallet asks first.
+  Future<void> _sendRetrigger(TemplateDto t, ComposeRetrigger r, String campaign, String header) async {
+    final groups = r.groups ?? r.numbers;
+    final csv = r.csv;
+    final method = csv != null ? 'csv' : 'group';
+    if (method == 'group' && groups.isEmpty) return appToast(context, 'Choose Contact Groups');
+    final attributesMap = <String, dynamic>{
+      ...(r.attributesMap ?? _vars),
+      if (_hasDynamicCtaUrl) _ctaUrlFieldKey!: _ctaUrl.text.trim(),
+    };
+    final body = <String, dynamic>{
+      'method': method,
+      'groups': groups,
+      'attributesMap': attributesMap,
+      'filename': ?csv,
+      'header': header,
+      'campaignId': campaign,
+      'scheduleData': _scheduleData(),
+      'cards': const [],
+      'retrigger': r.payload,
+    };
+
+    setState(() => _sending = true);
+    try {
+      final repo = AppScope.of(context).compose;
+      final check = await repo.checkCampaign(
+        campaignId: campaign,
+        templateId: t.id,
+        filename: _csvUrl,
+        method: 'group',
+        attributesMap: Map<String, dynamic>.from(_vars),
+        groups: r.numbers,
+        trigger: true,
+      );
+      if (!mounted) return;
+      if (!_scheduled && _isLowBalance(check)) {
+        final proceed = await _lowBalanceDialog();
+        if (!proceed || !mounted) return;
+      }
+      await repo.sendBroadcast(t.id, body);
+      if (!mounted) return;
+      appToast(context, _scheduled ? 'Message scheduled successfully' : 'Campaign sent — processing in Meta\'s queue. Report updates in a few minutes.', isSuccess: true);
+      _clear(silent: true);
+    } catch (e) {
+      if (mounted) appToast(context, e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  /// The web's check before a group/CSV send: the campaign check's
+  /// `estimatedCost` above `walletBalance`.
+  static bool _isLowBalance(dynamic check) {
+    if (check is! Map) return false;
+    final cost = double.tryParse('${check['estimatedCost']}');
+    final balance = double.tryParse('${check['walletBalance']}');
+    return cost != null && balance != null && cost > balance;
+  }
+
+  /// The web's "Low wallet balance" prompt: Add Wallet or Proceed. True to send.
+  Future<bool> _lowBalanceDialog() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 25, vertical: 24),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Icon(Icons.warning_amber_rounded, size: 22, color: ProtoPal.amber.$2),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Low wallet balance', style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4))),
+            ]),
+            const SizedBox(height: 10),
+            Text(
+              'Your wallet balance is low for sending this full set of contacts, so some messages may fail with an insufficient balance error. Would you like to proceed?',
+              style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink2, height: 1.45),
+            ),
+            const SizedBox(height: 18),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              ProtoButton.soft('Add Wallet', small: true, onTap: () => Navigator.of(ctx).pop('add')),
+              const SizedBox(width: 8),
+              ProtoButton('Proceed', small: true, onTap: () => Navigator.of(ctx).pop('proceed')),
+            ]),
+          ]),
+        ),
+      ),
+    );
+    if (choice == 'add' && mounted) {
+      await showAddFundSheet(
+        context,
+        onCredit: (amt) => kWalletBalance.value = kWalletBalance.value + amt,
+        toast: (m) => appToast(context, m),
+      );
+    }
+    return choice == 'proceed';
+  }
+
   Future<bool> _confirmScheduleDialog({
     required String campaignName,
     required String method,
@@ -1201,7 +1278,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
     final h = scheduleAt.hour % 12 == 0 ? 12 : scheduleAt.hour % 12;
     final m = scheduleAt.minute.toString().padLeft(2, '0');
     final timeStr = '$h:$m ${scheduleAt.hour < 12 ? 'AM' : 'PM'}';
-    final recipientStr = method == 'single'
+    final recipientStr = _retrigger != null
+        ? 'Re-trigger (${_retrigger!.label}): ${_retrigger!.numbers.length} numbers from ${_retrigger!.prevCampaignId}'
+        : method == 'single'
         ? 'Single recipient ($_cc ${_mobile.text.trim()})'
         : method == 'group'
             ? 'Group broadcast (${_groups.join(', ')})'
@@ -1214,99 +1293,29 @@ class _ComposeScreenState extends State<ComposeScreen> {
         return Dialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           backgroundColor: Colors.white,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          surfaceTintColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 25, vertical: 24),
           child: Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text('Confirm Schedule', style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4)),
+                const SizedBox(height: 6),
+                Text('Review schedule details before publishing', style: ProtoText.t3()),
+                const SizedBox(height: 8),
+                ProtoKV('Campaign', value: campaignName),
+                ProtoKV('Scheduled Date', value: '$dateStr at $timeStr'),
+                ProtoKV('Time Zone', value: tzLabel),
+                ProtoKV('Recipients', value: recipientStr, last: true),
+                const SizedBox(height: 12),
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: const BoxDecoration(
-                        color: AppColors.evaGreen50,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.schedule_send_rounded, size: 26, color: AppColors.evaGreenDeep),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Confirm Schedule', style: AppText.poppins(size: 17, weight: FontWeight.w700, color: AppColors.ink)),
-                          Text('Review schedule details before publishing', style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAF7),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                  ),
-                  child: Column(
-                    children: [
-                      _confirmRow(Icons.campaign_outlined, 'Campaign', campaignName),
-                      const Divider(height: 16, color: Color(0xFFE2E8F0)),
-                      _confirmRow(Icons.event_outlined, 'Scheduled Date', '$dateStr at $timeStr'),
-                      const Divider(height: 16, color: Color(0xFFE2E8F0)),
-                      _confirmRow(Icons.public_outlined, 'Time Zone', tzLabel),
-                      const Divider(height: 16, color: Color(0xFFE2E8F0)),
-                      _confirmRow(Icons.people_alt_outlined, 'Recipients', recipientStr),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 22),
-                Row(
-                  children: [
-                    Expanded(
-                      child: SizedBox(
-                        height: 48,
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            side: const BorderSide(color: AppColors.line),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          ),
-                          onPressed: () => Navigator.of(ctx).pop(false),
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              'Cancel',
-                              maxLines: 1,
-                              style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: SizedBox(
-                        height: 48,
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            backgroundColor: AppColors.evaGreen,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          ),
-                          icon: const Icon(Icons.check_circle_rounded, size: 18, color: Colors.white),
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text('Confirm & Schedule', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
-                          ),
-                          onPressed: () => Navigator.of(ctx).pop(true),
-                        ),
-                      ),
-                    ),
+                    ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop(false)),
+                    const SizedBox(width: 8),
+                    Flexible(child: ProtoButton('Confirm & Schedule', small: true, onTap: () => Navigator.of(ctx).pop(true))),
                   ],
                 ),
               ],
@@ -1316,26 +1325,6 @@ class _ComposeScreenState extends State<ComposeScreen> {
       },
     );
     return result ?? false;
-  }
-
-  Widget _confirmRow(IconData icon, String label, String value) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 17, color: AppColors.evaGreenDeep),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink4)),
-              const SizedBox(height: 2),
-              Text(value, style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
-            ],
-          ),
-        ),
-      ],
-    );
   }
 
   /// `scheduleData` payload: populated only when scheduling, matching the web's
@@ -1371,6 +1360,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
       appToast(context, 'Please provide a value for CTA Url dynamic', isError: true);
       return false;
     }
+
+    // Re-trigger: the contacts come from the trigger, not the number fields.
+    if (_retrigger != null) return true;
 
     if (_tab == 0) {
       if (_cc == null) {
@@ -1421,7 +1413,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
 
   void _openScheduleSheet() {
     final now = DateTime.now();
-    var date = _scheduleAt ?? now;
+    // Days before today can't be picked, as on my.askeva.io (`disabledDate:
+    // a < today.startOf('day')`); an earlier pick that has since passed opens
+    // on today instead.
+    final today = DateUtils.dateOnly(now);
+    var date = _scheduleAt == null || _scheduleAt!.isBefore(today) ? now : _scheduleAt!;
     var time = _scheduleAt != null
         ? TimeOfDay(hour: _scheduleAt!.hour, minute: _scheduleAt!.minute)
         : TimeOfDay.now();
@@ -1429,27 +1425,28 @@ class _ComposeScreenState extends State<ComposeScreen> {
     var zoneLabel = _tzLabel;
     showAppSheet(context, StatefulBuilder(builder: (ctx, setSt) {
       DateTime combined() => DateTime(date.year, date.month, date.day, time.hour, time.minute);
-      return sheetScaffold(
+      return _sheet(
         ctx,
         title: 'Schedule message',
-        icon: Icons.schedule_rounded,
         body: SizedBox(
           height: MediaQuery.of(ctx).size.height * 0.62,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              CalendarDatePicker(
-                initialDate: date,
-                firstDate: DateTime(now.year, now.month, now.day - 1),
-                lastDate: now.add(const Duration(days: 365)),
-                onDateChanged: (d) => setSt(() => date = d),
+              Theme(
+                data: _calendarTheme(ctx),
+                child: CalendarDatePicker(
+                  initialDate: date,
+                  firstDate: today,
+                  lastDate: now.add(const Duration(days: 365)),
+                  onDateChanged: (d) => setSt(() => date = d),
+                ),
               ),
               const SizedBox(height: 4),
               _schedTile(Icons.access_time_rounded, 'Time', time.format(ctx), () async {
                 final picked = await showTimePicker(context: ctx, initialTime: time);
                 if (picked != null) setSt(() => time = picked);
               }),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               _schedTile(Icons.public_rounded, 'Time zone', zoneLabel, () {
                 _pickTimezone(ctx, (label, z) => setSt(() { zoneLabel = label; zone = z; }));
               }),
@@ -1457,101 +1454,94 @@ class _ComposeScreenState extends State<ComposeScreen> {
             ]),
           ),
         ),
-        footer: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          child: Row(children: [
-            Expanded(
-              child: SizedBox(
-                height: 48,
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: AppColors.line),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      'Cancel',
-                      maxLines: 1,
-                      style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink3),
-                    ),
-                  ),
-                ),
-              ),
+        footer: Row(children: [
+          Expanded(
+            child: ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(ctx).pop()),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: ProtoButton(
+              'Set',
+              block: true,
+              onTap: () async {
+                final when = combined();
+                if (!when.isAfter(DateTime.now().subtract(const Duration(minutes: 1)))) {
+                  appToast(ctx, 'Select a future date & time', isError: true);
+                  return;
+                }
+                if (!_validateFormForSchedule()) return;
+                final confirmed = await _confirmScheduleDialog(
+                  campaignName: _campaign.text.trim(),
+                  method: _tab == 0 ? 'single' : (_tab == 1 ? 'group' : 'csv'),
+                  scheduleAt: when,
+                  tzLabel: zoneLabel,
+                );
+                if (confirmed == true) {
+                  setState(() {
+                    _scheduled = true;
+                    _scheduleAt = when;
+                    _tzZone = zone;
+                    _tzLabel = zoneLabel;
+                  });
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  _send();
+                }
+              },
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: SizedBox(
-                height: 48,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.evaGreen,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                  onPressed: () async {
-                    final when = combined();
-                    if (!when.isAfter(DateTime.now().subtract(const Duration(minutes: 1)))) {
-                      appToast(ctx, 'Select a future date & time', isError: true);
-                      return;
-                    }
-                    if (!_validateFormForSchedule()) return;
-                    final confirmed = await _confirmScheduleDialog(
-                      campaignName: _campaign.text.trim(),
-                      method: _tab == 0 ? 'single' : (_tab == 1 ? 'group' : 'csv'),
-                      scheduleAt: when,
-                      tzLabel: zoneLabel,
-                    );
-                    if (confirmed == true) {
-                      setState(() {
-                        _scheduled = true;
-                        _scheduleAt = when;
-                        _tzZone = zone;
-                        _tzLabel = zoneLabel;
-                      });
-                      if (ctx.mounted) Navigator.of(ctx).pop();
-                      _send();
-                    }
-                  },
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      'Set',
-                      maxLines: 1,
-                      style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: Colors.white),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ]),
-        ),
+          ),
+        ]),
       );
     }));
   }
 
+  /// The prototype's inline calendar (`.dgrid`): bold day numbers in round
+  /// cells, the chosen day filled green, past days faded.
+  ThemeData _calendarTheme(BuildContext ctx) {
+    final base = Theme.of(ctx);
+    return base.copyWith(
+      colorScheme: base.colorScheme.copyWith(primary: AppColors.evaGreen, onPrimary: Colors.white, onSurface: AppColors.ink, onSurfaceVariant: AppColors.ink3),
+      textTheme: base.textTheme.copyWith(titleSmall: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.3)),
+      datePickerTheme: DatePickerThemeData(
+        weekdayStyle: AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.ink3),
+        dayStyle: AppText.sans(size: 13, weight: FontWeight.w600),
+        dayShape: const WidgetStatePropertyAll(CircleBorder()),
+        dayForegroundColor: WidgetStateProperty.resolveWith((s) {
+          if (s.contains(WidgetState.selected)) return Colors.white;
+          if (s.contains(WidgetState.disabled)) return const Color(0xFFC9C4B5);
+          return AppColors.ink;
+        }),
+        dayBackgroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? AppColors.evaGreen : null),
+        todayForegroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Colors.white : AppColors.ink),
+        todayBackgroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? AppColors.evaGreen : null),
+        todayBorder: const BorderSide(color: AppColors.evaGreen, width: 2),
+        dayOverlayColor: WidgetStatePropertyAll(AppColors.evaGreen.withValues(alpha: 0.12)),
+      ),
+    );
+  }
+
+  /// `.tilebtn`: tinted icon tile, small label over the value, chevron.
   Widget _schedTile(IconData icon, String label, String value, VoidCallback onTap) => GestureDetector(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-          decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.line)),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppColors.line, width: 1.5)),
           child: Row(children: [
-            Icon(icon, size: 19, color: AppColors.evaGreenDeep),
+            ProtoTile(icon, size: 38, pal: (AppColors.evaGreen50, AppColors.evaGreen)),
             const SizedBox(width: 12),
-            Text(label, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
             Expanded(
-              child: Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.end,
-                style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(label, style: ProtoText.t3()),
+                const SizedBox(height: 1),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink),
+                ),
+              ]),
             ),
             const SizedBox(width: 4),
-            const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.ink4),
+            const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.ink3),
           ]),
         ),
       );
@@ -1561,23 +1551,21 @@ class _ComposeScreenState extends State<ComposeScreen> {
     showAppSheet(sheetCtx, StatefulBuilder(builder: (ctx, setSt) {
       final q = search.text.toLowerCase();
       final list = _timezones.where((t) => t.$1.toLowerCase().contains(q) || t.$2.toLowerCase().contains(q)).toList();
-      return sheetScaffold(
+      return _sheet(
         ctx,
         title: 'Time zone',
-        icon: Icons.public_rounded,
         body: SizedBox(
           height: MediaQuery.of(ctx).size.height * 0.5,
           child: Column(children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: TextField(controller: search, autofocus: true, onChanged: (_) => setSt(() {}), decoration: InputDecoration(prefixIcon: const Icon(Icons.search_rounded), hintText: 'Search', filled: true, fillColor: AppColors.surface2, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none))),
-            ),
+            _searchBox(search, 'Search', onChanged: (_) => setSt(() {}), autofocus: true),
+            const SizedBox(height: 8),
             Expanded(
               child: ListView(
+                padding: EdgeInsets.zero,
                 children: [
                   for (final t in list)
-                    ListTile(
-                      title: Text(t.$1, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
+                    _OptionRow(
+                      title: t.$1,
                       onTap: () {
                         onPick(t.$1, t.$2);
                         Navigator.of(ctx).pop();
@@ -1594,6 +1582,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
 
   void _clear({bool silent = false}) {
     setState(() {
+      _retrigger = null;
       _scheduled = false;
       _scheduleAt = null;
       _tzZone = 'Asia/Kolkata';
@@ -1618,23 +1607,82 @@ class _ComposeScreenState extends State<ComposeScreen> {
   }
 
   // ---------------- shared ----------------
-  Widget _label(String text) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)));
+  /// `.field > span`: the small bold label above a field.
+  Widget _label(String text) => Padding(padding: const EdgeInsets.only(bottom: 6), child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)));
+
+  /// `.input`: white, 48px, 14 radius, 1.5px hairline.
+  static final BoxDecoration _inputBox = BoxDecoration(
+    color: AppColors.surface,
+    borderRadius: BorderRadius.circular(14),
+    border: Border.all(color: AppColors.line, width: 1.5),
+  );
+
+  static TextStyle get _inputText => AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink);
 
   InputDecoration _fieldDecoration(String hint) => InputDecoration(
         hintText: hint,
-        hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
+        hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
         filled: true,
-        fillColor: AppColors.surface2,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+        fillColor: AppColors.surface,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.line, width: 1.5)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
       );
 
   Widget _campaignField() => TextField(
         controller: _campaign,
         maxLength: 50,
-        style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
+        style: _inputText,
         decoration: _fieldDecoration('Enter the campaign name').copyWith(counterText: ''),
+      );
+
+  /// A bottom sheet's body (inside [showAppSheet]): the prototype's
+  /// `.bs-head` — title in the heading font and the close square — then
+  /// the content and an optional footer.
+  Widget _sheet(BuildContext ctx, {required String title, required Widget body, Widget? footer}) {
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Row(children: [
+          Expanded(
+            child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4)),
+          ),
+          ProtoIconButton(Icons.close_rounded, onTap: () => Navigator.of(ctx).maybePop()),
+        ]),
+      ),
+      Flexible(child: body),
+      if (footer != null) ...[const SizedBox(height: 14), footer],
+    ]);
+  }
+
+  /// `.search`: page-coloured 46px box with a search icon.
+  Widget _searchBox(TextEditingController c, String hint, {ValueChanged<String>? onChanged, bool autofocus = false}) => Container(
+        height: 46,
+        padding: const EdgeInsets.only(left: 14, right: 12),
+        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFE1E8DE))),
+        child: Row(children: [
+          const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
+          const SizedBox(width: 9),
+          Expanded(
+            child: TextField(
+              controller: c,
+              autofocus: autofocus,
+              onChanged: onChanged,
+              style: AppText.sans(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: hint,
+                hintStyle: AppText.sans(size: 13.5, weight: FontWeight.w500, color: AppColors.ink3),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                filled: false,
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+          ),
+        ]),
       );
 
   int? _getMaxLengthForCountryCode(String? cc) {
@@ -1665,67 +1713,77 @@ class _ComposeScreenState extends State<ComposeScreen> {
         keyboardType: keyboard,
         inputFormatters: formatters,
         maxLength: maxLength,
-        style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
+        style: _inputText,
         decoration: _fieldDecoration(hint).copyWith(counterText: ''),
       );
 
   Widget _actions() {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (_scheduled && _scheduleAt != null) ...[
+        // `.schedbanner`: amber note with the chosen time and a remove button.
         Container(
           width: double.infinity,
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.evaGreen200)),
+          margin: const EdgeInsets.only(bottom: 16),
+          padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+          decoration: BoxDecoration(color: ProtoPal.amber.$1, borderRadius: BorderRadius.circular(14)),
           child: Row(children: [
-            const Icon(Icons.schedule_rounded, size: 16, color: AppColors.evaGreenDeep),
-            const SizedBox(width: 8),
-            Expanded(child: Text('Scheduled for ${_fmtSchedule(_scheduleAt!)} · $_tzLabel', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDeep))),
-            GestureDetector(onTap: () => setState(() { _scheduled = false; _scheduleAt = null; }), child: const Icon(Icons.close_rounded, size: 16, color: AppColors.evaGreenDeep)),
+            Icon(Icons.schedule_rounded, size: 18, color: ProtoPal.amber.$2),
+            const SizedBox(width: 12),
+            Expanded(child: Text('Scheduled for ${_fmtSchedule(_scheduleAt!)} · $_tzLabel', style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: ProtoPal.amber.$2))),
+            GestureDetector(
+              onTap: () => setState(() { _scheduled = false; _scheduleAt = null; }),
+              child: SizedBox(width: 36, height: 36, child: Icon(Icons.close_rounded, size: 16, color: ProtoPal.amber.$2)),
+            ),
           ]),
         ),
       ],
       Row(children: [
         Expanded(
-          child: Material(
-            color: AppColors.danger,
-            borderRadius: BorderRadius.circular(12),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: _sending ? null : _clear,
-              child: Padding(padding: const EdgeInsets.symmetric(vertical: 14), child: Text('Clear', textAlign: TextAlign.center, style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: Colors.white))),
-            ),
-          ),
+          child: ProtoButton.danger('Clear', block: true, onTap: _sending ? null : _clear),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 10),
         Expanded(
           flex: 2,
-          child: DecoratedBox(
-            decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(12)),
+          // `.splitbtn`: one green pill — Send Now on the left, the send
+          // options caret on the right behind a faint divider.
+          child: Container(
+            height: 48,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              gradient: AppColors.buttonGradient,
+              borderRadius: BorderRadius.circular(999),
+              boxShadow: const [BoxShadow(color: Color(0x5256C221), blurRadius: 16, offset: Offset(0, 6))],
+            ),
             child: Row(children: [
               Expanded(
                 child: Material(
                   color: Colors.transparent,
                   child: InkWell(
-                    borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
                     onTap: _sending ? null : _send,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Center(
                       child: _sending
-                          ? const Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white)))
-                          : Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(_scheduled ? Icons.schedule_send_rounded : Icons.send_rounded, size: 17, color: Colors.white), const SizedBox(width: 8), Flexible(child: Text(_scheduled ? 'Schedule' : 'Send Now', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: Colors.white)))]),
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white))
+                          : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                              Icon(_scheduled ? Icons.schedule_rounded : Icons.send_outlined, size: 18, color: Colors.white, shadows: _onGreen),
+                              const SizedBox(width: 8),
+                              Flexible(child: Text(_scheduled ? 'Schedule' : 'Send Now', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 14, weight: FontWeight.w700, color: Colors.white).copyWith(shadows: _onGreen))),
+                            ]),
                     ),
                   ),
                 ),
               ),
-              Container(width: 1, height: 26, color: Colors.white.withValues(alpha: 0.3)),
+              Container(width: 1, color: Colors.white.withValues(alpha: 0.3)),
               PopupMenuButton<String>(
                 enabled: !_sending,
                 padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white, size: 22),
+                position: PopupMenuPosition.under,
+                offset: const Offset(0, 8),
                 color: AppColors.surface,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                surfaceTintColor: Colors.transparent,
+                elevation: 10,
+                shadowColor: const Color(0x5509180E),
+                constraints: const BoxConstraints(minWidth: 200),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 onSelected: (v) {
                   if (v == 'now') {
                     setState(() { _scheduled = false; _scheduleAt = null; });
@@ -1738,7 +1796,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                   }
                 },
                 itemBuilder: (_) => [
-                  _sendOption('now', Icons.send_rounded, 'Send Now'),
+                  _sendOption('now', Icons.send_outlined, 'Send Now'),
                   _sendOption(
                     'schedule',
                     Icons.schedule_rounded,
@@ -1746,6 +1804,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
                     disabled: AppScope.sessionOf(context).isScheduleCampaignBlocked,
                   ),
                 ],
+                child: const SizedBox(
+                  width: 46,
+                  height: 48,
+                  child: Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white, size: 20, shadows: _onGreen),
+                ),
               ),
             ]),
           ),
@@ -1754,18 +1817,25 @@ class _ComposeScreenState extends State<ComposeScreen> {
     ]);
   }
 
+  static const _onGreen = [Shadow(color: Color(0x40235A0C), blurRadius: 1, offset: Offset(0, 1))];
+
+  /// `.pmi`: a popup-menu row — green icon, bold label, a lock when not on the plan.
   PopupMenuItem<String> _sendOption(String v, IconData icon, String label, {bool disabled = false}) => PopupMenuItem(
         value: v,
         enabled: !disabled,
-        child: Row(children: [
-          Icon(icon, size: 18, color: disabled ? AppColors.ink4 : AppColors.evaGreenDeep),
-          const SizedBox(width: 12),
-          Text(label, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: disabled ? AppColors.ink4 : AppColors.ink)),
-          if (disabled) ...[
-            const SizedBox(width: 8),
-            Icon(Icons.lock_outline_rounded, size: 14, color: AppColors.ink4),
-          ],
-        ]),
+        height: 44,
+        child: Opacity(
+          opacity: disabled ? 0.5 : 1,
+          child: Row(children: [
+            Icon(icon, size: 18, color: disabled ? AppColors.ink3 : AppColors.evaGreen),
+            const SizedBox(width: 10),
+            Expanded(child: Text(label, style: AppText.sans(size: 13.5, weight: FontWeight.w600, color: AppColors.ink))),
+            if (disabled) ...[
+              const SizedBox(width: 8),
+              const Icon(Icons.lock_outline_rounded, size: 14, color: AppColors.ink3),
+            ],
+          ]),
+        ),
       );
 
   String _fmtSchedule(DateTime d) {
@@ -1773,5 +1843,84 @@ class _ComposeScreenState extends State<ComposeScreen> {
     final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
     const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     return '${d.day} ${m[d.month - 1]}, $h:${two(d.minute)} ${d.hour < 12 ? 'AM' : 'PM'}';
+  }
+}
+
+/// `.dropzone`: a dashed, page-coloured box (84px min) — template picker and
+/// CSV upload. [filled] gives it the solid green "file chosen" border.
+class _Dropzone extends StatelessWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final bool filled;
+  const _Dropzone({required this.child, this.onTap, this.filled = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final box = Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 84),
+      padding: const EdgeInsets.all(12),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: filled ? const Color(0xFFF5FBEE) : AppColors.surface2,
+        borderRadius: BorderRadius.circular(16),
+        border: filled ? Border.all(color: AppColors.evaGreen, width: 1.5) : null,
+      ),
+      child: child,
+    );
+    return GestureDetector(
+      onTap: onTap,
+      child: filled ? box : CustomPaint(foregroundPainter: _DashedBorder(), child: box),
+    );
+  }
+}
+
+class _DashedBorder extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFC9D2C6)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    final rrect = RRect.fromRectAndRadius((Offset.zero & size).deflate(0.75), const Radius.circular(16));
+    for (final metric in (Path()..addRRect(rrect)).computeMetrics()) {
+      var d = 0.0;
+      while (d < metric.length) {
+        canvas.drawPath(metric.extractPath(d, d + 5), paint);
+        d += 9;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// `.li` in a choose sheet: a title, an optional right-hand label and a
+/// check on the current choice.
+class _OptionRow extends StatelessWidget {
+  final String title;
+  final Widget? trailing;
+  final bool selected;
+  final VoidCallback onTap;
+  const _OptionRow({required this.title, this.trailing, this.selected = false, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(children: [
+            Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink))),
+            if (trailing != null) ...[const SizedBox(width: 10), trailing!],
+            if (selected) ...[const SizedBox(width: 10), const Icon(Icons.check_rounded, size: 18, color: AppColors.evaGreen)],
+          ]),
+        ),
+      ),
+    );
   }
 }

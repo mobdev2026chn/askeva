@@ -1,20 +1,79 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 
 import '../api/agents_repository.dart';
 import '../api/app_scope.dart';
+import '../api/appointment_follow_ups.dart';
+import '../api/whatsapp_flows_repository.dart' show parseFlowDate;
+import '../api/appointments_export.dart';
 import '../api/dto.dart';
 import '../shell/app_nav.dart';
 import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
+import '../theme/app_fonts.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/appointment_sheets.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, showAppSheet;
+import '../widgets/leads_extra.dart' show formSelect, protoConfirmDialog;
 import '../widgets/leads_sheets.dart' show SelectTemplateBottomSheet;
 import '../widgets/skeleton.dart';
+import 'catalog_orders_screen.dart' show saveExportFile;
 import 'detail_screens.dart';
-import 'payments_screen.dart';
+
+/// The users in Bookings › Filter › User, as on the web: active agents with
+/// Appointments access that also have an appointment setup (slots,
+/// department). Each username once, in the order the server sends them.
+List<String> appointmentFilterUserNames(List<Map<String, dynamic>> agents) {
+  final seen = <String>{};
+  final names = <String>[];
+  for (final a in agents) {
+    if ((a['status'] ?? a['active'] ?? true) == false) continue;
+    final type = a['agentType'];
+    final config = a['config'];
+    if (type is! Map || type['appointment'] != true) continue;
+    if (config is! Map || config['appointment'] is! Map) continue;
+    final name = (a['username'] ?? '').toString().trim();
+    if (name.isNotEmpty && seen.add(name)) names.add(name);
+  }
+  return names;
+}
+
+/// The agents the web's Filter Appointments reads its lists from: all of
+/// them for a client or admin login, otherwise only the signed-in user's own
+/// record (matched by email).
+List<Map<String, dynamic>> appointmentFilterAgentsFor(List<Map<String, dynamic>> agents, {String? role, String? email}) {
+  final r = (role ?? '').toLowerCase().trim();
+  if (r == 'client' || r == 'admin') return agents;
+  final me = (email ?? '').toLowerCase().trim();
+  if (me.isEmpty) return const [];
+  return agents.where((a) => (a['email'] ?? '').toString().toLowerCase().trim() == me).toList();
+}
+
+/// Filter › Department, as on the web: the departments set in the
+/// appointment setup of the agents [appointmentFilterUserNames] lists, in
+/// their order, each once.
+List<String> appointmentFilterDepartmentNames(List<Map<String, dynamic>> agents) {
+  final seen = <String>{};
+  final names = <String>[];
+  for (final a in agents) {
+    if ((a['status'] ?? a['active'] ?? true) == false) continue;
+    final type = a['agentType'];
+    final config = a['config'];
+    if (type is! Map || type['appointment'] != true) continue;
+    if (config is! Map || config['appointment'] is! Map) continue;
+    final dept = ((config['appointment'] as Map)['department'] ?? '').toString().trim();
+    if (dept.isNotEmpty && seen.add(dept)) names.add(dept);
+  }
+  return names;
+}
+
+/// The web's question before an appointment alert is switched: User Alerts
+/// ask "…enable New Booking?", Business Alerts "…enable New Booking alert?".
+String appointmentAlertConfirmText({required bool userAlerts, required String title, required bool enable}) =>
+    'Are you sure you want to ${enable ? 'enable' : 'disable'} $title${userAlerts ? '' : ' alert'}?';
 
 class AppointmentsScreen extends StatefulWidget {
   const AppointmentsScreen({super.key});
@@ -141,79 +200,15 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> {
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) => Container(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.75),
-        decoration: const BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-        ),
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('Filter by agent', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-                IconButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink3),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Flexible(
-              child: SingleChildScrollView(
-                child: Column(
-                  children: [
-                    for (final a in _agentNames)
-                      if (a.trim().isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: GestureDetector(
-                            onTap: () {
-                              setState(() => _agent = a);
-                              Navigator.of(context).pop();
-                            },
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                              decoration: BoxDecoration(
-                                color: _agent == a ? AppColors.evaGreen50 : Colors.white,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: _agent == a ? AppColors.evaGreen : AppColors.line,
-                                  width: _agent == a ? 1.5 : 1.0,
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      a,
-                                      style: AppText.poppins(
-                                        size: 14,
-                                        weight: _agent == a ? FontWeight.w700 : FontWeight.w600,
-                                        color: _agent == a ? AppColors.evaGreenDeep : AppColors.ink,
-                                      ),
-                                    ),
-                                  ),
-                                  if (_agent == a)
-                                    const Icon(Icons.check_circle_rounded, size: 18, color: AppColors.evaGreenDeep),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
+      builder: (_) => _ApChooseSheet(
+        title: 'Filter by agent',
+        options: [for (final a in _agentNames) if (a.trim().isNotEmpty) a],
+        selected: _agent,
+        icon: Icons.person_outline_rounded,
+        onPick: (a) {
+          setState(() => _agent = a);
+          Navigator.of(context).pop();
+        },
       ),
     );
   }
@@ -229,64 +224,64 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> {
       title: 'Appointments',
       onMenu: nav.openDrawer,
       actions: [
-        if (_top == 0 || _top == 1)
-          GestureDetector(
-            onTap: _pickAgent,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white.withValues(alpha: 0.3))),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(_agent, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
-                const SizedBox(width: 4),
-                const Icon(Icons.keyboard_arrow_down_rounded, size: 17, color: Colors.white),
-              ]),
+        // The agent filter belongs to the Dashboard only.
+        if (_top == 0) _ApHeaderPill(label: _agent, onTap: _pickAgent),
+      ],
+      sheet: Column(
+        children: [
+          // The prototype's text tabs sit at the top of the sheet (`.seg` after the header).
+          if (tabs.length > 1)
+            AppTabBar(
+              tabs: [for (final i in tabs) labels[i]],
+              selected: tabs.indexOf(_top),
+              onChanged: (i) => setState(() => _top = tabs[i]),
+            ),
+          Expanded(
+            child: Stack(
+              children: [
+                switch (_top) {
+                  // Bookings and Payments don't follow the Dashboard's agent
+                  // choice; Bookings has its own Filter › User.
+                  1 => _BookingsTab(
+                      key: ValueKey('bookings_$_refreshCounter'),
+                      allAgents: _allAgents,
+                      selectedAgent: 'All Agents',
+                      onPickAgent: _pickAgent,
+                    ),
+                  2 => _PaymentsTab(
+                      key: ValueKey('payments_$_refreshCounter'),
+                      selectedAgent: 'All Agents',
+                      allAgents: _allAgents,
+                    ),
+                  3 => const _SettingsTab(),
+                  _ => _DashboardTab(
+                      key: ValueKey('dashboard_${_agent}_$_refreshCounter'),
+                      selectedAgent: _agent,
+                      allAgents: _allAgents,
+                    ),
+                },
+                if (showFab)
+                  Positioned(
+                    right: 18,
+                    bottom: 22,
+                    child: Tooltip(
+                      message: 'New appointment',
+                      child: ProtoFab(
+                        icon: Icons.add_rounded,
+                        onTap: () async {
+                          await showNewAppointmentSheet(context);
+                          if (mounted) {
+                            setState(() {
+                              _refreshCounter++;
+                            });
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
-      ],
-      headerChild: GreenSegmented(
-        items: [for (final i in tabs) labels[i]],
-        selected: tabs.indexOf(_top),
-        onChanged: (i) => setState(() => _top = tabs[i]),
-      ),
-      sheet: Stack(
-        children: [
-          switch (_top) {
-            1 => _BookingsTab(
-                key: ValueKey('bookings_$_refreshCounter'),
-                allAgents: _allAgents,
-                selectedAgent: _agent,
-                onPickAgent: _pickAgent,
-              ),
-            2 => _PaymentsTab(
-                key: ValueKey('payments_${_agent}_$_refreshCounter'),
-                selectedAgent: _agent,
-                allAgents: _allAgents,
-              ),
-            3 => const _SettingsTab(),
-            _ => _DashboardTab(
-                key: ValueKey('dashboard_${_agent}_$_refreshCounter'),
-                selectedAgent: _agent,
-                allAgents: _allAgents,
-              ),
-          },
-          if (showFab)
-            Positioned(
-              right: 18,
-              bottom: 18,
-              child: FloatingActionButton(
-                onPressed: () async {
-                  await showNewAppointmentSheet(context);
-                  if (mounted) {
-                    setState(() {
-                      _refreshCounter++;
-                    });
-                  }
-                },
-                backgroundColor: AppColors.evaGreen,
-                elevation: 4,
-                child: const Icon(Icons.add_rounded, size: 26, color: Colors.white),
-              ),
-            ),
         ],
       ),
     );
@@ -461,27 +456,15 @@ class _DashboardTabState extends State<_DashboardTab> {
       );
     }
     if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(_error!, style: AppText.poppins(size: 14, color: AppColors.ink2), textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                onPressed: () {
-                  setState(() {
-                    _loading = true;
-                    _error = null;
-                  });
-                  _loadAppointments();
-                },
-                child: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
+      return _ApError(
+        message: _error!,
+        onRetry: () {
+          setState(() {
+            _loading = true;
+            _error = null;
+          });
+          _loadAppointments();
+        },
       );
     }
 
@@ -643,147 +626,115 @@ class _DashboardTabState extends State<_DashboardTab> {
     }).toList()
       ..sort((a, b) => b.appts.compareTo(a.appts)); // sort by most appointments
 
+    final stats = [
+      (Icons.calendar_today_outlined, ProtoPal.blue, '$todayAppointments', "Today's Appointments", null),
+      (Icons.format_list_bulleted_rounded, ProtoPal.green, '$totalAppointments', 'Total Appointments', null),
+      (Icons.schedule_rounded, ProtoPal.amber, '$pendingTopCardCount', 'Pending', '$pendingPercentStr% of total'),
+      (Icons.check_circle_outline_rounded, ProtoPal.green, '$completedAppointments', 'Completed', '${successRate.toStringAsFixed(1)}% success rate'),
+      (Icons.history_rounded, ProtoPal.orange, '$rescheduledAppointments', 'Rescheduled', '$rescheduledPercentStr% of total'),
+      (Icons.currency_rupee_rounded, ProtoPal.purple, '₹${_formatCurrency(earnedRevenue)}', 'Earned Revenue', null),
+    ];
+
     return RefreshIndicator(
       color: AppColors.evaGreen,
       onRefresh: _loadAppointments,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 90),
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 90),
         children: [
           // ── 6 stat cards 2-column grid ─────────────────────────────────
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: _statCard(Icons.event_note_rounded, AppColors.evaGreen50, AppColors.evaGreenDeep, '$todayAppointments', "Today's Appointments", null)),
-                const SizedBox(width: 12),
-                Expanded(child: _statCard(Icons.calendar_month_rounded, const Color(0xFFE7F0FE), const Color(0xFF3B82F6), '$totalAppointments', 'Total Appointments', null)),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: _statCard(Icons.schedule_rounded, const Color(0xFFFDF3E0), const Color(0xFFF5A623), '$pendingTopCardCount', 'Pending', '$pendingPercentStr% of total')),
-                const SizedBox(width: 12),
-                Expanded(child: _statCard(Icons.check_circle_outline_rounded, AppColors.evaGreen50, AppColors.evaGreenDeep, '$completedAppointments', 'Completed', '${successRate.toStringAsFixed(1)}% success rate')),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: _statCard(Icons.swap_horiz_rounded, const Color(0xFFFDF3E0), const Color(0xFFF5A623), '$rescheduledAppointments', 'Rescheduled', '$rescheduledPercentStr% of total')),
-                const SizedBox(width: 12),
-                Expanded(child: _statCard(Icons.currency_rupee_rounded, AppColors.evaGreen50, AppColors.evaGreenDeep, '₹${_formatCurrency(earnedRevenue)}', 'Earned Revenue', null)),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          // ── Total Revenue full-width card ──────────────────────────────
-          AppCard(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-            child: Row(
-              children: [
-                Container(
-                  width: 44, height: 44,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(12)),
-                  child: const Icon(Icons.currency_rupee_rounded, size: 22, color: AppColors.evaGreenDeep),
-                ),
-                const SizedBox(width: 14),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('₹${_formatCurrency(totalRevenue)}',
-                        style: AppText.poppins(size: 24, weight: FontWeight.w800, color: AppColors.ink, letterSpacing: -0.5)),
-                    const SizedBox(height: 2),
-                    Text('Total Revenue',
-                        style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          // ── 3 mini summary cards ───────────────────────────────────────
-          Row(
-            children: [
-              _miniDetailCard('${successRate.toStringAsFixed(1)}%', 'success rate', progress: successRate / 100.0),
-              const SizedBox(width: 8),
-              _miniDetailCard('₹${_formatCurrency(avgRevenue)}', 'Avg Revenue'),
-              const SizedBox(width: 8),
-              _miniDetailCard('₹${_formatCurrency(completedRevenue)}', 'Completed Rev.'),
-            ],
-          ),
-          const SizedBox(height: 22),
-          // ── Agent Performance header ───────────────────────────────────
-          Row(
-            children: [
-              Container(
-                width: 28, height: 28,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(8)),
-                child: const Icon(Icons.groups_rounded, size: 16, color: AppColors.evaGreenDeep),
+          for (var r = 0; r < stats.length; r += 2) ...[
+            if (r > 0) const SizedBox(height: 12),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _statCard(stats[r].$1, stats[r].$2, stats[r].$3, stats[r].$4, stats[r].$5)),
+                  const SizedBox(width: 12),
+                  Expanded(child: _statCard(stats[r + 1].$1, stats[r + 1].$2, stats[r + 1].$3, stats[r + 1].$4, stats[r + 1].$5)),
+                ],
               ),
-              const SizedBox(width: 9),
-              Text('Agent Performance',
-                  style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-            ],
+            ),
+          ],
+          const SizedBox(height: 12),
+          // ── Total Revenue: the green gradient card (`.gcard`) ─────────
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment(-1, -0.6),
+                end: Alignment(1, 0.6),
+                colors: [Color(0xFF56C221), Color(0xFF67CB1D), Color(0xFF79D317)],
+                stops: [0, 0.6, 1],
+              ),
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: const [BoxShadow(color: Color(0x4056C221), blurRadius: 24, offset: Offset(0, 10))],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Total Revenue',
+                    style: AppText.sans(size: 16, weight: FontWeight.w600, color: Colors.white.withValues(alpha: 0.85)).copyWith(shadows: _apOnGreen)),
+                const SizedBox(height: 8),
+                Text('₹${_formatCurrency(totalRevenue)}',
+                    style: ProtoText.num(29, color: Colors.white).copyWith(shadows: _apOnGreen)),
+              ],
+            ),
           ),
+          const SizedBox(height: 12),
+          // ── 3 mini summary cards (`.cstat`) ────────────────────────────
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: _ApCStat(value: '${successRate.toStringAsFixed(1)}%', label: 'success rate', progress: successRate / 100.0)),
+                const SizedBox(width: 8),
+                Expanded(child: _ApCStat(value: '₹${_formatCurrency(avgRevenue)}', label: 'Avg Revenue')),
+                const SizedBox(width: 8),
+                Expanded(child: _ApCStat(value: '₹${_formatCurrency(completedRevenue)}', label: 'Completed Rev.')),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          // ── Agent Performance header ───────────────────────────────────
+          Text('Agent Performance', style: ProtoText.h2(17)),
           const SizedBox(height: 12),
           if (agentStats.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 24),
-              child: Center(
-                child: Text('No agent data available',
-                    style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4)),
-              ),
-            ),
+            const ProtoEmptyState(icon: Icons.group_outlined, title: 'No agent data available'),
           // ── Agent cards ────────────────────────────────────────────────
           ...agentStats.map((a) => Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: AppCard(
-              padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   // Top: avatar + name + role
                   Row(
                     children: [
-                      InitialsAvatar(initials: _initials(a.name), color: a.c, size: 40, radius: 11),
-                      const SizedBox(width: 11),
+                      InitialsAvatar(initials: _initials(a.name), color: a.c, size: 38, radius: 19),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(a.name,
-                                style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                                style: AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink),
                                 overflow: TextOverflow.ellipsis, maxLines: 1),
-                            Text(a.role.isEmpty ? 'Agent' : a.role,
-                                style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
+                            Text(a.role.isEmpty ? 'Agent' : a.role, style: ProtoText.t3()),
                           ],
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   // Bottom: 4 metric columns
-                  IntrinsicHeight(
-                    child: Row(
-                      children: [
-                        _metric('${a.appts}', 'Appts', AppColors.ink),
-                        _vertDivider(),
-                        _metric('${a.done}', 'Done', AppColors.ink),
-                        _vertDivider(),
-                        _metric('₹${_formatCurrency(a.rev)}', 'Revenue', AppColors.ink),
-                        _vertDivider(),
-                        _metric('₹${_formatCurrency(a.earned)}', 'Earned', AppColors.evaGreenDeep),
-                      ],
-                    ),
+                  Row(
+                    children: [
+                      _metric('${a.appts}', 'Appts', AppColors.ink),
+                      _metric('${a.done}', 'Done', AppColors.ink),
+                      _metric('₹${_formatCurrency(a.rev)}', 'Revenue', AppColors.ink),
+                      _metric('₹${_formatCurrency(a.earned)}', 'Earned', AppColors.evaGreenDark),
+                    ],
                   ),
                 ],
               ),
@@ -794,82 +745,22 @@ class _DashboardTabState extends State<_DashboardTab> {
     );
   }
 
-  Widget _vertDivider() => Container(
-        width: 1,
-        margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-        color: AppColors.line,
-      );
-
-  Widget _miniDetailCard(String value, String label, {double? progress}) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-        decoration: BoxDecoration(
-          color: const Color(0xFFEAF8ED),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFFD4EFE0)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(value,
-                  style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
-            ),
-            const SizedBox(height: 2),
-            Text(label,
-                style: AppText.poppins(size: 10, weight: FontWeight.w600, color: AppColors.ink3),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis),
-            if (progress != null) ...[
-              const SizedBox(height: 6),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: SizedBox(
-                  height: 3.5,
-                  child: LinearProgressIndicator(
-                    value: progress.clamp(0.0, 1.0),
-                    backgroundColor: const Color(0xFFD4EFE0),
-                    valueColor: const AlwaysStoppedAnimation<Color>(AppColors.evaGreenDeep),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _statCard(IconData icon, Color bg, Color fg, String value, String label, String? sub) {
+  Widget _statCard(IconData icon, (Color, Color) pal, String value, String label, String? sub) {
     return AppCard(
       padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 36, height: 36,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(10)),
-            child: Icon(icon, size: 18, color: fg),
-          ),
-          const SizedBox(height: 12),
-          Text(value,
-              style: AppText.poppins(size: 22, weight: FontWeight.w800, color: AppColors.ink, letterSpacing: -0.5)),
-          const SizedBox(height: 2),
-          Text(label,
-              maxLines: 2, overflow: TextOverflow.ellipsis,
-              style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-          const SizedBox(height: 3),
-          // Always reserve the sub-text height — invisible placeholder keeps cards equal
-          sub != null
-              ? Text(sub,
-                  style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep))
-              : const SizedBox(height: 14), // same line-height as sub text
+          ProtoTile(icon, size: 34, pal: pal),
+          const SizedBox(height: 6),
+          Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.num(21)),
+          const SizedBox(height: 6),
+          Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, style: ProtoText.t3()),
+          if (sub != null) ...[
+            const SizedBox(height: 6),
+            Text(sub, style: AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.evaGreenDark)),
+          ],
         ],
       ),
     );
@@ -879,13 +770,11 @@ class _DashboardTabState extends State<_DashboardTab> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text(value,
-                style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: color),
-                textAlign: TextAlign.center),
-            const SizedBox(height: 2),
-            Text(label,
-                style: AppText.poppins(size: 10, weight: FontWeight.w600, color: AppColors.ink3),
-                textAlign: TextAlign.center),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(value, maxLines: 1, style: AppText.sans(size: 16, weight: FontWeight.w700, color: color), textAlign: TextAlign.center),
+            ),
+            Text(label, style: ProtoText.t3(), textAlign: TextAlign.center),
           ],
         ),
       );
@@ -926,13 +815,15 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
   String _searchQuery = '';
   String _activeListTab = 'Current'; // 'Current', 'Rescheduled', 'Completed', 'Feedbacks'
   bool _filterByDate = true;
-  bool _hasSelectedCalendarDate = false;
+  // As on the web, the date strip opens on today, so only today's appointments show.
+  bool _hasSelectedCalendarDate = true;
 
   // Advanced Filter state (matches Web App Filter Appointments drawer)
   late String _filterAgent = widget.selectedAgent;
   String _filterDepartment = 'All Departments';
   DateTimeRange? _filterDateRange;
   String _filterPaymentType = 'All Payment Types';
+  bool _downloading = false;
 
   bool get _hasActiveFilters {
     return (_filterAgent != 'All Agents' && _filterAgent != widget.selectedAgent) ||
@@ -941,7 +832,17 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
         _filterPaymentType != 'All Payment Types';
   }
 
+  /// The agents the filter lists come from (see [appointmentFilterAgentsFor]).
+  List<Map<String, dynamic>> get _filterAgents {
+    final session = AppScope.of(context).session;
+    return appointmentFilterAgentsFor(widget.allAgents, role: session.role, email: session.email);
+  }
+
   List<String> get _departmentNames {
+    // Agents loaded: the departments of their appointment setup, as the web.
+    if (widget.allAgents.isNotEmpty) {
+      return ['All Departments', ...appointmentFilterDepartmentNames(_filterAgents)];
+    }
     final depts = _allAppointments
         ?.map((a) => a.department)
         .where((d) => d.isNotEmpty)
@@ -954,15 +855,9 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
   List<String> get _paymentTypeNames => const ['All Payment Types', 'Prepaid', 'Postpaid'];
 
   List<String> get _agentNamesList {
-    final activeNames = widget.allAgents
-        .where((m) => (m['status'] ?? m['active'] ?? true) != false)
-        .map((m) => (m['username'] ?? m['name'] ?? m['agentName'] ?? m['displayName'] ?? '').toString().trim())
-        .where((s) => s.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
-    if (activeNames.isNotEmpty) {
-      return ['All Agents', ...activeNames];
+    // Agents loaded: list the same users as the web's filter.
+    if (widget.allAgents.isNotEmpty) {
+      return ['All Agents', ...appointmentFilterUserNames(_filterAgents)];
     }
     final managersWithAppointments = _allAppointments
         ?.map((apt) => apt.agent)
@@ -1033,220 +928,143 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
                 ? "${tempRange!.end.day.toString().padLeft(2, '0')}/${tempRange!.end.month.toString().padLeft(2, '0')}/${tempRange!.end.year}"
                 : 'End date';
 
-            return Container(
-              height: MediaQuery.of(ctx).size.height * 0.75,
-              decoration: const BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            return _ApSheet(
+              title: 'Filter Appointments',
+              footer: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  // Header
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('Filter Appointments', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink3),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
+                  ProtoButton(
+                    'Apply Filters',
+                    block: true,
+                    onTap: () {
+                      setState(() {
+                        _filterAgent = tempAgent;
+                        _filterDepartment = tempDept;
+                        _filterDateRange = tempRange;
+                        _filterPaymentType = tempPay;
+                      });
+                      Navigator.of(ctx).pop();
+                    },
                   ),
-                  const Divider(height: 1, color: AppColors.line),
-                  const SizedBox(height: 12),
-
-                  Expanded(
-                    child: ListView(
-                      children: [
-                        // 1. User
-                        Text('User', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
-                        const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface2,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              isExpanded: true,
-                              value: _agentNamesList.contains(tempAgent) ? tempAgent : 'All Agents',
-                              items: _agentNamesList.map((a) => DropdownMenuItem(
-                                value: a,
-                                child: Text(a == 'All Agents' ? 'All Users' : a, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
-                              )).toList(),
-                              onChanged: (v) {
-                                if (v != null) setSheetState(() => tempAgent = v);
-                              },
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // 2. Department
-                        Text('Department', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
-                        const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface2,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              isExpanded: true,
-                              value: _departmentNames.contains(tempDept) ? tempDept : 'All Departments',
-                              items: _departmentNames.map((d) => DropdownMenuItem(
-                                value: d,
-                                child: Text(d, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
-                              )).toList(),
-                              onChanged: (v) {
-                                if (v != null) setSheetState(() => tempDept = v);
-                              },
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // 3. Date Range
-                        Text('Date Range', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
-                        const SizedBox(height: 6),
-                        InkWell(
-                          onTap: () async {
-                            final picked = await showDateRangePicker(
-                              context: ctx,
-                              firstDate: DateTime(2020),
-                              lastDate: DateTime(2030),
-                              initialDateRange: tempRange,
-                              builder: (context, child) {
-                                return Theme(
-                                  data: Theme.of(context).copyWith(
-                                    colorScheme: const ColorScheme.light(
-                                      primary: AppColors.evaGreen,
-                                      onPrimary: Colors.white,
-                                      surface: AppColors.surface,
-                                      onSurface: AppColors.ink,
-                                    ),
-                                  ),
-                                  child: child!,
-                                );
-                              },
-                            );
-                            if (picked != null) {
-                              setSheetState(() => tempRange = picked);
-                            }
-                          },
-                          borderRadius: BorderRadius.circular(12),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                            decoration: BoxDecoration(
-                              color: AppColors.surface2,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AppColors.line),
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    tempRange != null ? "$startStr  ➔  $endStr" : 'Start date  ➔  End date',
-                                    style: AppText.poppins(
-                                      size: 13,
-                                      weight: tempRange != null ? FontWeight.w700 : FontWeight.w500,
-                                      color: tempRange != null ? AppColors.evaGreenDeep : AppColors.ink4,
-                                    ),
-                                  ),
+                  const SizedBox(height: 10),
+                  ProtoButton.soft(
+                    'Clear All Filters',
+                    block: true,
+                    onTap: () {
+                      setSheetState(() {
+                        tempAgent = 'All Agents';
+                        tempDept = 'All Departments';
+                        tempRange = null;
+                        tempPay = 'All Payment Types';
+                      });
+                    },
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Date range (`.chip` button: "Start date ➔ End date")
+                  Material(
+                    color: tempRange != null ? AppColors.evaGreen50 : Colors.white,
+                    shape: StadiumBorder(side: BorderSide(color: tempRange != null ? AppColors.evaGreen : AppColors.line)),
+                    child: InkWell(
+                      customBorder: const StadiumBorder(),
+                      onTap: () async {
+                        final picked = await showDateRangePicker(
+                          context: ctx,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2030),
+                          initialDateRange: tempRange,
+                          builder: (context, child) {
+                            return Theme(
+                              data: Theme.of(context).copyWith(
+                                colorScheme: const ColorScheme.light(
+                                  primary: AppColors.evaGreen,
+                                  onPrimary: Colors.white,
+                                  surface: AppColors.surface,
+                                  onSurface: AppColors.ink,
                                 ),
-                                if (tempRange != null)
-                                  GestureDetector(
-                                    onTap: () => setSheetState(() => tempRange = null),
-                                    child: const Padding(
-                                      padding: EdgeInsets.only(right: 6),
-                                      child: Icon(Icons.clear_rounded, size: 18, color: AppColors.ink4),
-                                    ),
-                                  ),
-                                const Icon(Icons.calendar_month_outlined, size: 20, color: AppColors.evaGreenDeep),
-                              ],
+                              ),
+                              child: child!,
+                            );
+                          },
+                        );
+                        if (picked != null) {
+                          setSheetState(() => tempRange = picked);
+                        }
+                      },
+                      child: SizedBox(
+                        height: 38,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.calendar_today_outlined, size: 14, color: tempRange != null ? AppColors.evaGreenDark : AppColors.ink2),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                tempRange != null ? "$startStr  ➔  $endStr" : 'Start date  ➔  End date',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: tempRange != null ? AppColors.evaGreenDark : AppColors.ink2),
+                              ),
                             ),
-                          ),
+                            if (tempRange != null) ...[
+                              const SizedBox(width: 6),
+                              GestureDetector(
+                                onTap: () => setSheetState(() => tempRange = null),
+                                child: const Icon(Icons.clear_rounded, size: 16, color: AppColors.ink3),
+                              ),
+                            ],
+                          ],
                         ),
-                        const SizedBox(height: 16),
-
-                        // 4. Payment Type
-                        Text('Payment Type', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
-                        const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface2,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              isExpanded: true,
-                              value: _paymentTypeNames.contains(tempPay) ? tempPay : 'All Payment Types',
-                              items: _paymentTypeNames.map((p) => DropdownMenuItem(
-                                value: p,
-                                child: Text(p, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
-                              )).toList(),
-                              onChanged: (v) {
-                                if (v != null) setSheetState(() => tempPay = v);
-                              },
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                      ],
+                      ),
                     ),
                   ),
-
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: AppColors.line),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                          ),
-                          onPressed: () {
-                            setSheetState(() {
-                              tempAgent = 'All Agents';
-                              tempDept = 'All Departments';
-                              tempRange = null;
-                              tempPay = 'All Payment Types';
-                            });
-                          },
-                          child: Text('Clear All Filters', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.evaGreen,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            elevation: 0,
-                          ),
-                          onPressed: () {
-                            setState(() {
-                              _filterAgent = tempAgent;
-                              _filterDepartment = tempDept;
-                              _filterDateRange = tempRange;
-                              _filterPaymentType = tempPay;
-                            });
-                            Navigator.of(ctx).pop();
-                          },
-                          child: Text('Apply Filters', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
-                        ),
-                      ),
-                    ],
+                  const SizedBox(height: 14),
+                  // 1. User
+                  _ApField(
+                    label: 'User',
+                    child: _ApSelectBox<String>(
+                      value: _agentNamesList.contains(tempAgent) ? tempAgent : 'All Agents',
+                      items: _agentNamesList.map((a) => DropdownMenuItem(
+                        value: a,
+                        child: Text(a == 'All Agents' ? 'All Users' : a, style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink)),
+                      )).toList(),
+                      onChanged: (v) {
+                        if (v != null) setSheetState(() => tempAgent = v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  // 2. Department
+                  _ApField(
+                    label: 'Department',
+                    child: _ApSelectBox<String>(
+                      value: _departmentNames.contains(tempDept) ? tempDept : 'All Departments',
+                      items: _departmentNames.map((d) => DropdownMenuItem(
+                        value: d,
+                        child: Text(d, style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink)),
+                      )).toList(),
+                      onChanged: (v) {
+                        if (v != null) setSheetState(() => tempDept = v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  // 3. Payment Type
+                  _ApField(
+                    label: 'Payment Type',
+                    child: _ApSelectBox<String>(
+                      value: _paymentTypeNames.contains(tempPay) ? tempPay : 'All Payment Types',
+                      items: _paymentTypeNames.map((p) => DropdownMenuItem(
+                        value: p,
+                        child: Text(p, style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink)),
+                      )).toList(),
+                      onChanged: (v) {
+                        if (v != null) setSheetState(() => tempPay = v);
+                      },
+                    ),
                   ),
                 ],
               ),
@@ -1329,6 +1147,35 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
     }
   }
 
+  /// The appointment a feedback answer belongs to. The feedback flow sends
+  /// back only the customer's number, so match on that. When the customer has
+  /// several appointments, take the latest one at or before the answer
+  /// (feedback is asked after the visit), else the one nearest to it.
+  AppointmentDto? _appointmentForFeedback(String userNumber, DateTime? answeredAt) {
+    final number = userNumber.replaceAll(RegExp(r'\D'), '');
+    if (number.length < 7) return null;
+    final matches = (_allAppointments ?? const <AppointmentDto>[]).where((apt) {
+      final m = apt.mobile.replaceAll(RegExp(r'\D'), '');
+      if (m.length < 7) return false; // an empty number must not match everyone
+      return m == number || m.endsWith(number) || number.endsWith(m);
+    }).toList();
+    if (matches.isEmpty) return null;
+    if (answeredAt == null) return matches.first; // the list is newest first
+    AppointmentDto? before, nearest;
+    Duration? gap;
+    for (final apt in matches) {
+      final at = apt.scheduledAt;
+      if (at == null) continue;
+      if (!at.isAfter(answeredAt) && (before == null || at.isAfter(before.scheduledAt!))) before = apt;
+      final d = at.difference(answeredAt).abs();
+      if (gap == null || d < gap) {
+        gap = d;
+        nearest = apt;
+      }
+    }
+    return before ?? nearest ?? matches.first;
+  }
+
   bool _matchesSelectedAgent(AppointmentDto apt) {
     if (widget.selectedAgent == 'All Agents') return true;
     final selectedAgentObj = widget.allAgents.firstWhere(
@@ -1352,14 +1199,40 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
            (email.isNotEmpty && aptAgentLower == email.toLowerCase());
   }
 
+  /// The web's "Download Appointments": every appointment, saved as
+  /// appointments_<tab>_<date>.csv.
+  Future<void> _downloadAppointments() async {
+    if (_downloading) return;
+    setState(() => _downloading = true);
+    final repo = AppScope.of(context).appointments;
+    try {
+      // All appointments, not just the 90 days either side this screen loads.
+      final list = await repo.fetchAppointments();
+      if (!mounted) return;
+      if (list.isEmpty) {
+        appToast(context, 'No appointments to download.');
+        return;
+      }
+      await saveExportFile(
+        context: context,
+        filename: appointmentsExportFilename(_activeListTab, DateTime.now()),
+        content: appointmentsCsv(list),
+      );
+    } catch (e) {
+      if (mounted) appToast(context, e.toString().replaceFirst('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
+  }
+
   int _appointmentsCountOn(DateTime d) {
     if (_allAppointments == null) return 0;
-    var list = _filterAppointmentsList(_allAppointments!).where((apt) =>
+    return _allAppointments!.where((apt) =>
         apt.scheduledAt != null &&
         apt.scheduledAt!.year == d.year &&
         apt.scheduledAt!.month == d.month &&
-        apt.scheduledAt!.day == d.day);
-    return list.length;
+        apt.scheduledAt!.day == d.day &&
+        _matchesSelectedAgent(apt)).length;
   }
 
   double _amountPerBooking(AppointmentDto apt) {
@@ -1416,44 +1289,25 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
       );
     }
     if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(_error!, style: AppText.poppins(size: 14, color: AppColors.ink2), textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                onPressed: () {
-                  setState(() {
-                    _loading = true;
-                    _error = null;
-                  });
-                  _loadAppointments();
-                },
-                child: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
+      return _ApError(
+        message: _error!,
+        onRetry: () {
+          setState(() {
+            _loading = true;
+            _error = null;
+          });
+          _loadAppointments();
+        },
       );
     }
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                _subTab(Icons.calendar_today_rounded, 'Calendar View', 0),
-                const SizedBox(width: 24),
-                _subTab(Icons.list_rounded, 'Appointments', 1),
-              ],
-            ),
-          ),
+        // `lineTabs(['Calendar View', 'Appointments'])`
+        _ApLineTabs(
+          tabs: const ['Calendar View', 'Appointments'],
+          selected: _sub,
+          onChanged: (i) => setState(() => _sub = i),
         ),
         Expanded(
           child: RefreshIndicator(
@@ -1463,24 +1317,6 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
           ),
         ),
       ],
-    );
-  }
-
-  Widget _subTab(IconData icon, String label, int i) {
-    final active = _sub == i;
-    return GestureDetector(
-      onTap: () => setState(() => _sub = i),
-      child: Column(
-        children: [
-          Row(children: [
-            Icon(icon, size: 15, color: active ? AppColors.evaGreenDeep : AppColors.ink3),
-            const SizedBox(width: 6),
-            Text(label, style: AppText.poppins(size: 13.5, weight: active ? FontWeight.w800 : FontWeight.w600, color: active ? AppColors.evaGreenDeep : AppColors.ink3)),
-          ]),
-          const SizedBox(height: 7),
-          Container(height: 2.5, width: 40, color: active ? AppColors.evaGreen : Colors.transparent),
-        ],
-      ),
     );
   }
 
@@ -1500,260 +1336,257 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
     }
 
     final total = selectedDayAppts.length;
-    final closed = selectedDayAppts.where((apt) =>
-        apt.status.toLowerCase() == 'completed' || apt.status.toLowerCase() == 'cancelled').length;
-    final current = total - closed;
+    final closed = selectedDayAppts.where((apt) {
+      final s = apt.status.toLowerCase();
+      return s == 'completed' || s == 'cancelled';
+    }).length;
+    final current = selectedDayAppts.where((apt) {
+      final s = apt.status.toLowerCase();
+      return s != 'completed' && s != 'cancelled' && s != 'rescheduled';
+    }).length;
 
     selectedDayAppts.sort((a, b) {
       final dtA = a.scheduledAt ?? DateTime.fromMillisecondsSinceEpoch(0);
       final dtB = b.scheduledAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return dtB.compareTo(dtA);
+      return dtA.compareTo(dtB);
     });
 
+    final today = DateTime.now();
+    final isSelectedToday = _selectedDate.year == today.year &&
+        _selectedDate.month == today.month &&
+        _selectedDate.day == today.day;
+
+    Widget legend(Color c, String label) => Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(width: 12, height: 12, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(4))),
+          const SizedBox(width: 5),
+          Text(label, style: ProtoText.t3()),
+        ]);
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
       children: [
         AppCard(
+          padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  GestureDetector(
-                    onTap: () => setState(() => _calendarMonth = DateTime(_calendarMonth.year, _calendarMonth.month - 1)),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(8)),
-                      child: const Icon(Icons.chevron_left_rounded, color: AppColors.ink3),
-                    ),
+                  _ApArrowBtn(
+                    icon: Icons.arrow_back_rounded,
+                    onTap: () => setState(() => _calendarMonth = DateTime(_calendarMonth.year, _calendarMonth.month - 1, 1)),
                   ),
-                  Text(monthStr, style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-                  GestureDetector(
-                    onTap: () => setState(() => _calendarMonth = DateTime(_calendarMonth.year, _calendarMonth.month + 1)),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(8)),
-                      child: const Icon(Icons.chevron_right_rounded, color: AppColors.ink3),
-                    ),
+                  Text(monthStr, style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.4)),
+                  _ApArrowBtn(
+                    icon: Icons.chevron_right_rounded,
+                    onTap: () => setState(() => _calendarMonth = DateTime(_calendarMonth.year, _calendarMonth.month + 1, 1)),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Row(
                 children: const ['S', 'M', 'T', 'W', 'T', 'F', 'S']
-                    .map((d) => Expanded(child: Center(child: Text(d, style: AppText.poppins(size: 11, color: AppColors.ink4, weight: FontWeight.w700)))))
+                    .map((d) => Expanded(
+                        child: Padding(
+                            padding: EdgeInsets.symmetric(vertical: 4),
+                            child: Center(child: Text(d, style: AppText.sans(size: 11, color: AppColors.ink3, weight: FontWeight.w700))))))
                     .toList(),
               ),
-              const SizedBox(height: 6),
-              GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: grid.length,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 7,
-                  childAspectRatio: 1.0,
-                ),
-                itemBuilder: (context, index) {
-                  final day = grid[index];
-                  if (day == null) return const SizedBox.shrink();
-                  final isSel = day.year == _selectedDate.year && day.month == _selectedDate.month && day.day == _selectedDate.day;
-                  final count = _appointmentsCountOn(day);
-                  
-                  final today = DateTime.now();
-                  final isToday = day.year == today.year && day.month == today.month && day.day == today.day;
-                  
-                  Color bg = Colors.transparent;
-                  Color txtColor = AppColors.ink2;
-                  Border border = Border.all(color: Colors.transparent);
-                  
-                  if (isSel) {
-                    bg = AppColors.evaGreen;
-                    txtColor = Colors.white;
-                  } else {
-                    if (count > 0) {
-                      bg = AppColors.evaGreen50;
-                      txtColor = AppColors.evaGreenDeep;
-                    }
-                    if (isToday) {
-                      border = Border.all(color: AppColors.evaGreen, width: 1.5);
-                    }
-                  }
+              const SizedBox(height: 4),
+              for (var r = 0; r < grid.length; r += 7) ...[
+                if (r > 0) const SizedBox(height: 4),
+                Row(
+                  children: [
+                    for (var c = 0; c < 7; c++) ...[
+                      if (c > 0) const SizedBox(width: 4),
+                      Expanded(
+                        child: Builder(
+                          builder: (context) {
+                            final day = grid[r + c];
+                            if (day == null) return const SizedBox(height: 40);
+                            final isSel = day.year == _selectedDate.year &&
+                                day.month == _selectedDate.month &&
+                                day.day == _selectedDate.day;
+                            final count = _appointmentsCountOn(day);
+                            final isToday = day.year == today.year &&
+                                day.month == today.month &&
+                                day.day == today.day;
 
-                  return GestureDetector(
-                    onTap: () => setState(() {
-                      _selectedDate = day;
-                      _calendarMonth = day;
-                    }),
-                    child: Container(
-                      margin: const EdgeInsets.all(3),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: bg,
-                        borderRadius: BorderRadius.circular(10),
-                        border: border,
+                            // `.dcell`: selected = solid green circle/pill,
+                            // has appointments = tint rounded square with a dot,
+                            // today = green ring.
+                            return GestureDetector(
+                              onTap: () => setState(() {
+                                _selectedDate = day;
+                                _calendarMonth = DateTime(day.year, day.month, 1);
+                              }),
+                              child: Container(
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: isSel
+                                      ? AppColors.evaGreen
+                                      : (count > 0 ? AppColors.evaGreen50 : Colors.transparent),
+                                  borderRadius: BorderRadius.circular(isSel || count == 0 ? 999 : 10),
+                                  border: isToday && !isSel ? Border.all(color: AppColors.evaGreen, width: 2) : null,
+                                ),
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    Center(
+                                      child: Text(
+                                        '${day.day}',
+                                        style: AppText.sans(
+                                          size: 13,
+                                          weight: FontWeight.w600,
+                                          color: isSel ? Colors.white : AppColors.ink,
+                                        ),
+                                      ),
+                                    ),
+                                    if (count > 0)
+                                      Positioned(
+                                        bottom: 4,
+                                        child: Container(
+                                          width: 4,
+                                          height: 4,
+                                          decoration: BoxDecoration(
+                                            color: isSel ? Colors.white : AppColors.evaGreen,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                       ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            '${day.day}',
-                            style: AppText.poppins(size: 13, weight: FontWeight.w700, color: txtColor),
-                          ),
-                          if (count > 0 && !isSel)
-                            Container(
-                              margin: const EdgeInsets.only(top: 2),
-                              width: 4,
-                              height: 4,
-                              decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
-                            ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
+                    ],
+                  ],
+                ),
+              ],
+              const SizedBox(height: 10),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  children: [
+                    Text('Calendar Legend', style: AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
+                    const SizedBox(width: 14),
+                    legend(AppColors.evaGreen, 'Selected date'),
+                    const SizedBox(width: 14),
+                    legend(AppColors.evaGreen50, 'Has appointments'),
+                  ],
+                ),
               ),
-              const SizedBox(height: 14),
-              Text('Calendar Legend', style: AppText.poppins(size: 11, weight: FontWeight.w800, color: AppColors.ink4)),
-              const SizedBox(height: 6),
-              Row(children: [
-                Container(width: 8, height: 8, decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle)),
-                const SizedBox(width: 6),
-                Text('Selected date', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                const SizedBox(width: 16),
-                Container(width: 4, height: 4, decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle)),
-                const SizedBox(width: 6),
-                Text('Has appointments', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-              ]),
             ],
           ),
         ),
         const SizedBox(height: 12),
         Row(
           children: [
-            _miniStat('$total', 'Total', const Color(0xFF3B82F6), const Color(0xFFE7F0FE)),
-            const SizedBox(width: 10),
-            _miniStat('$closed', 'Closed', AppColors.evaGreenDeep, AppColors.evaGreen50),
-            const SizedBox(width: 10),
-            _miniStat('$current', 'Current', const Color(0xFFB07908), const Color(0xFFFDF3E0)),
+            Expanded(child: _ApCStat(value: '$total', label: 'Total', valueSize: 17)),
+            const SizedBox(width: 8),
+            Expanded(child: _ApCStat(value: '$closed', label: 'Closed', valueSize: 17)),
+            const SizedBox(width: 8),
+            Expanded(child: _ApCStat(value: '$current', label: 'Current', valueSize: 17)),
           ],
         ),
-        const SizedBox(height: 16),
-        Row(children: [
-          const Icon(Icons.schedule_rounded, size: 17, color: AppColors.evaGreenDeep),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Appointments for Today, ${_formatFullDate(_selectedDate)}',
-              style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
-            ),
-          ),
-        ]),
+        const SizedBox(height: 12),
+        Text(
+          'Appointments for ${isSelectedToday ? 'Today, ' : ''}${_formatFullDate(_selectedDate)}',
+          style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.4),
+        ),
         const SizedBox(height: 12),
         if (selectedDayAppts.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 24),
-            child: Center(
-              child: Text('No appointments scheduled for this day', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4)),
-            ),
-          ),
-        ...selectedDayAppts.map(_timelineRow),
+          const ProtoEmptyState(icon: Icons.calendar_today_outlined, title: 'No appointments scheduled for this day'),
+        for (var i = 0; i < selectedDayAppts.length; i++) _timelineRow(selectedDayAppts[i], last: i == selectedDayAppts.length - 1),
       ],
     );
   }
 
-  Widget _timelineRow(AppointmentDto apt) {
+  Widget _timelineRow(AppointmentDto apt, {bool last = false}) {
     final timeStr = _formatTime(apt.scheduledAt);
-    final isCompleted = apt.status.toLowerCase() == 'completed';
-    final isCancelled = apt.status.toLowerCase() == 'cancelled';
-    final isRescheduled = apt.status.toLowerCase() == 'rescheduled';
-    final statusText = isCompleted ? 'Completed' : (isCancelled ? 'Cancelled' : (isRescheduled ? 'Rescheduled' : 'Pending'));
-    final statusColor = isCompleted ? AppColors.evaGreenDeep : (isCancelled ? Colors.red : (isRescheduled ? const Color(0xFFF59E0B) : const Color(0xFFB07908)));
-    final statusBg = isCompleted ? AppColors.evaGreen50 : (isCancelled ? Colors.red.shade50 : (isRescheduled ? const Color(0xFFFFFBEB) : const Color(0xFFFDF3E0)));
+    final (statusText, statusPal) = _apStatusLook(apt.status);
 
     final isDeptDiagnostics = apt.department.toLowerCase().contains('diagnose') || apt.department.toLowerCase().contains('diag');
-    final deptColor = isDeptDiagnostics ? const Color(0xFFE5489B) : AppColors.evaGreenDeep;
+    final deptColor = isDeptDiagnostics ? const Color(0xFFDB2777) : AppColors.ink3;
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 58,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              timeStr,
-              textAlign: TextAlign.right,
-              style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2),
+    // `.tl .st`: time · rail (dot + line) · tappable card.
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 68,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(timeStr, style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink)),
             ),
           ),
-        ),
-        const SizedBox(width: 12),
-        Column(
-          children: [
-            Container(
-              width: 8,
-              height: 8,
-              decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
-            ),
-            Container(
-              width: 1.5,
-              height: 62,
-              color: AppColors.line,
-            ),
-          ],
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: AppCard(
-              padding: const EdgeInsets.all(13),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => AppointmentDetailScreen(
-                    id: apt.id,
-                    code: apt.code,
-                    patient: apt.name,
-                    mobile: apt.mobile,
+          const SizedBox(width: 12),
+          Column(
+            children: [
+              Container(
+                margin: const EdgeInsets.only(top: 5),
+                width: 10,
+                height: 10,
+                decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
+              ),
+              if (!last)
+                Expanded(child: Container(width: 2, margin: const EdgeInsets.symmetric(vertical: 4), color: AppColors.line)),
+            ],
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: AppCard(
+                padding: const EdgeInsets.all(12),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => AppointmentDetailScreen(
+                      id: apt.id,
+                      code: apt.code,
+                      patient: apt.name,
+                      mobile: apt.mobile,
+                    ),
                   ),
                 ),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          apt.name.isEmpty ? 'Customer' : apt.name,
-                          style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          apt.department.isEmpty ? 'Consultation' : apt.department,
-                          style: AppText.poppins(size: 12, weight: FontWeight.w700, color: deptColor),
-                        ),
-                      ],
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            apt.name.isEmpty ? 'Customer' : apt.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.sans(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            apt.department.isEmpty ? 'Consultation' : apt.department,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.sans(size: 11, weight: FontWeight.w500, color: deptColor),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(999)),
-                    child: Text(
-                      statusText,
-                      style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: statusColor),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.ink3),
-                ],
+                    const SizedBox(width: 10),
+                    ProtoPill(statusText, pal: statusPal),
+                    const SizedBox(width: 10),
+                    const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.ink3),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1824,244 +1657,250 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
     final stripDates = List.generate(7, (i) => center.add(Duration(days: i - 3)));
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 90),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
       children: [
-        // Search & Filter Row
+        // Search, date-strip toggle and Filter (`searchBox` + `.xbtn` + `.btn.sm`)
         Row(
           children: [
             Expanded(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.line)),
-                child: Row(
-                  children: [
-                    const Icon(Icons.search_rounded, size: 18, color: AppColors.ink4),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        onChanged: (v) => setState(() => _searchQuery = v),
-                        style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          border: InputBorder.none,
-                          hintText: 'Search name or number',
-                          hintStyle: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4),
-                        ),
+              child: ProtoSearchBox(
+                hint: 'Search name or number',
+                onChanged: (v) => setState(() => _searchQuery = v),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Material(
+              color: _filterByDate ? AppColors.evaGreen : Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: _filterByDate ? AppColors.evaGreen : AppColors.line),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  setState(() {
+                    _filterByDate = !_filterByDate;
+                    // Turning the strip on goes back to today, as on the web.
+                    _hasSelectedCalendarDate = _filterByDate;
+                    if (_filterByDate) _listSelectedDate = DateTime.now();
+                    if (_filterByDate && _activeListTab == 'Upcoming') {
+                      _activeListTab = 'Current';
+                    }
+                  });
+                },
+                child: SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Icon(Icons.calendar_today_outlined, size: 16, color: _filterByDate ? Colors.white : AppColors.ink2),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                _hasActiveFilters
+                    ? ProtoButton('Filter', icon: Icons.filter_alt_outlined, small: true, onTap: _openFilterModal)
+                    : ProtoButton.outline('Filter', icon: Icons.filter_alt_outlined, small: true, onTap: _openFilterModal),
+                if (_hasActiveFilters)
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF5B829),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.surface2, width: 1.5),
                       ),
                     ),
-                  ],
-                ),
-              ),
+                  ),
+              ],
             ),
             const SizedBox(width: 8),
-            GestureDetector(
-              onTap: () {
-                setState(() {
-                  _filterByDate = !_filterByDate;
-                  _hasSelectedCalendarDate = false;
-                  if (_filterByDate && _activeListTab == 'Upcoming') {
-                    _activeListTab = 'Current';
-                  }
-                });
-              },
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: _filterByDate ? AppColors.evaGreen : AppColors.surface,
+            Tooltip(
+              message: 'Download Appointments',
+              child: Material(
+                color: Colors.white,
+                shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: _filterByDate ? AppColors.evaGreen : AppColors.line),
+                  side: BorderSide(color: AppColors.line),
                 ),
-                child: Icon(
-                  Icons.calendar_today_outlined,
-                  size: 18,
-                  color: _filterByDate ? Colors.white : AppColors.ink2,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            GestureDetector(
-              onTap: _openFilterModal,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                decoration: BoxDecoration(
-                  color: _hasActiveFilters ? AppColors.evaGreenDeep : AppColors.evaGreen,
+                child: InkWell(
                   borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.filter_list_rounded, size: 18, color: Colors.white),
-                    const SizedBox(width: 6),
-                    Text('Filter', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
-                    if (_hasActiveFilters) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: const BoxDecoration(color: Colors.amber, shape: BoxShape.circle),
-                      ),
-                    ],
-                  ],
+                  onTap: _downloading ? null : _downloadAppointments,
+                  child: SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Center(
+                      child: _downloading
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen))
+                          : Icon(Icons.download_rounded, size: 18, color: AppColors.ink2),
+                    ),
+                  ),
                 ),
               ),
             ),
           ],
         ),
         if (_filterByDate) ...[
-          const SizedBox(height: 14),
-          // Date carousel strip
+          const SizedBox(height: 12),
+          // Date strip (`.day` cells): weekday, date, month; a blue count
+          // badge and a red dot on today.
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              GestureDetector(
+              _ApArrowBtn(
+                icon: Icons.arrow_back_rounded,
+                size: 36,
+                bare: true,
                 onTap: () => setState(() {
                   _listSelectedDate = _listSelectedDate.subtract(const Duration(days: 1));
                   _hasSelectedCalendarDate = true;
                 }),
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(8)),
-                  child: const Icon(Icons.chevron_left_rounded, size: 18, color: AppColors.ink3),
-                ),
               ),
-              const SizedBox(width: 4),
-              ...stripDates.map((day) {
-                final active = _hasSelectedCalendarDate && day.year == _listSelectedDate.year && day.month == _listSelectedDate.month && day.day == _listSelectedDate.day;
-                final count = _appointmentsCountOn(day);
-                final weekdayStr = _weekDayLabel(day.weekday);
-                final monthStr = _monthShort(day.month);
-                
-                final today = DateTime.now();
-                final isToday = day.year == today.year && day.month == today.month && day.day == today.day;
+              const SizedBox(width: 6),
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  clipBehavior: Clip.none,
+                  child: Row(
+                    children: [
+                      for (final day in stripDates) ...[
+                        if (day != stripDates.first) const SizedBox(width: 6),
+                        Builder(builder: (_) {
+                          final active = _hasSelectedCalendarDate && day.year == _listSelectedDate.year && day.month == _listSelectedDate.month && day.day == _listSelectedDate.day;
+                          final count = _appointmentsCountOn(day);
+                          final weekdayStr = _weekDayLabel(day.weekday);
+                          final monthStr = _monthShort(day.month);
 
-                return Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: GestureDetector(
-                      onTap: () => setState(() {
-                        _listSelectedDate = day;
-                        _hasSelectedCalendarDate = true;
-                      }),
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            decoration: BoxDecoration(
-                              color: active ? AppColors.evaGreen : AppColors.surface2,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: active ? AppColors.evaGreen : AppColors.line),
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
+                          final today = DateTime.now();
+                          final isToday = day.year == today.year && day.month == today.month && day.day == today.day;
+                          // Today: solid theme green. A picked day: a lighter
+                          // shade of it (tint + green border).
+                          final sub = isToday
+                              ? Colors.white.withValues(alpha: 0.8)
+                              : active
+                                  ? AppColors.evaGreenDark
+                                  : AppColors.ink3;
+                          final dayColor = isToday ? Colors.white : (active ? AppColors.evaGreenDark : AppColors.ink);
+                          final bg = isToday ? AppColors.evaGreen : (active ? AppColors.evaGreen100 : Colors.white);
+                          final border = isToday
+                              ? (active ? AppColors.evaGreenDark : AppColors.evaGreen)
+                              : (active ? AppColors.evaGreen : AppColors.line);
+
+                          return GestureDetector(
+                            onTap: () => setState(() {
+                              _listSelectedDate = day;
+                              _hasSelectedCalendarDate = true;
+                            }),
+                            child: Stack(
+                              clipBehavior: Clip.none,
                               children: [
-                                Text(weekdayStr, style: AppText.poppins(size: 9, weight: FontWeight.w700, color: active ? Colors.white : AppColors.ink4)),
-                                const SizedBox(height: 3),
-                                Text('${day.day}', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: active ? Colors.white : AppColors.ink)),
-                                const SizedBox(height: 2),
-                                Text(monthStr, style: AppText.poppins(size: 9, weight: FontWeight.w700, color: active ? Colors.white : AppColors.ink3)),
-                                if (isToday) ...[
-                                  const SizedBox(height: 3),
-                                  AnimatedBuilder(
-                                    animation: _blinkAnim,
-                                    builder: (_, __) => Opacity(
-                                      opacity: _blinkAnim.value,
-                                      child: Container(
-                                        width: 5,
-                                        height: 5,
-                                        decoration: BoxDecoration(
-                                          color: active ? Colors.white : AppColors.evaGreen,
-                                          shape: BoxShape.circle,
+                                Container(
+                                  width: 54,
+                                  height: 70,
+                                  decoration: BoxDecoration(
+                                    color: bg,
+                                    borderRadius: BorderRadius.circular(18),
+                                    border: Border.all(color: border, width: active ? 2 : 1),
+                                  ),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(weekdayStr, style: AppText.sans(size: 10.5, weight: FontWeight.w700, color: sub)),
+                                      const SizedBox(height: 2),
+                                      Text('${day.day}',
+                                          style: AppText.display(size: 19, weight: FontWeight.w600, color: dayColor, height: 1.1)),
+                                      const SizedBox(height: 2),
+                                      Text(monthStr, style: AppText.sans(size: 10.5, weight: FontWeight.w700, color: sub)),
+                                    ],
+                                  ),
+                                ),
+                                if (isToday)
+                                  Positioned(
+                                    top: 4,
+                                    left: 4,
+                                    child: AnimatedBuilder(
+                                      animation: _blinkAnim,
+                                      builder: (_, __) => Opacity(
+                                        opacity: _blinkAnim.value,
+                                        child: Container(
+                                          width: 6,
+                                          height: 6,
+                                          decoration: const BoxDecoration(color: Color(0xFFEF4444), shape: BoxShape.circle),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ],
+                                if (count > 0)
+                                  Positioned(
+                                    top: -6,
+                                    right: -6,
+                                    child: Container(
+                                      constraints: const BoxConstraints(minWidth: 18),
+                                      height: 18,
+                                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(color: const Color(0xFF3B82F6), borderRadius: BorderRadius.circular(999)),
+                                      child: Text('$count', style: AppText.sans(size: 9.5, weight: FontWeight.w800, color: Colors.white)),
+                                    ),
+                                  ),
                               ],
                             ),
-                          ),
-                          if (count > 0)
-                            Positioned(
-                              top: -6,
-                              right: -2,
-                              child: Container(
-                                padding: const EdgeInsets.all(4),
-                                decoration: BoxDecoration(
-                                  color: active ? Colors.white : const Color(0xFF3B82F6),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Text(
-                                  '$count',
-                                  style: AppText.poppins(
-                                    size: 8,
-                                    weight: FontWeight.w800,
-                                    color: active ? AppColors.evaGreenDeep : Colors.white,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
+                          );
+                        }),
+                      ],
+                    ],
                   ),
-                );
-              }),
-              const SizedBox(width: 4),
-              GestureDetector(
+                ),
+              ),
+              const SizedBox(width: 6),
+              _ApArrowBtn(
+                icon: Icons.chevron_right_rounded,
+                size: 36,
+                bare: true,
                 onTap: () => setState(() {
                   _listSelectedDate = _listSelectedDate.add(const Duration(days: 1));
                   _hasSelectedCalendarDate = true;
                 }),
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(8)),
-                  child: const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.ink3),
-                ),
               ),
             ],
           ),
         ],
-        const SizedBox(height: 18),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              _subStatusTab('Current', currentCount),
-              const SizedBox(width: 16),
-              _subStatusTab('Rescheduled', rescheduledCount),
-              if (!_filterByDate) ...[
-                const SizedBox(width: 16),
-                _subStatusTab('Upcoming', upcomingCount),
-              ],
-              const SizedBox(width: 16),
-              _subStatusTab('Completed', completedCount),
-              const SizedBox(width: 16),
-              _subStatusTab('Feedbacks', feedbacksCount),
-            ],
-          ),
+        const SizedBox(height: 12),
+        // Status chips with counts (`chipTabs`).
+        ProtoChipRow(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          chips: [
+            _subStatusTab('Current', currentCount),
+            _subStatusTab('Rescheduled', rescheduledCount),
+            if (!_filterByDate) _subStatusTab('Upcoming', upcomingCount),
+            _subStatusTab('Completed', completedCount),
+            _subStatusTab('Feedbacks', feedbacksCount),
+          ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         if (_activeListTab == 'Feedbacks') ...[
           if (_allFeedbacks == null || _allFeedbacks!.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 40),
-              child: Center(
-                child: Text(
-                  'No feedbacks found',
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4),
-                ),
-              ),
-            )
+            const ProtoEmptyState(icon: Icons.star_outline_rounded, title: 'No feedbacks found')
           else
             ..._allFeedbacks!.map((fb) {
               final responseMap = Map<String, dynamic>.from(fb['response'] ?? {});
               final userNumber = (responseMap['userNumber'] ?? responseMap['user_number'] ?? '').toString();
-              final appointmentNo = (responseMap['appointmentNo'] ?? responseMap['appointment_no'] ?? '').toString();
               final experience = (responseMap['experience'] ?? '').toString();
               final rating = (responseMap['rating'] ?? '').toString();
 
-              final timeStr = fb['responsedTime'] ?? fb['responsed_time'] ?? fb['createdAt'] ?? '';
-              final time = DateTime.tryParse(timeStr) ?? DateTime.now();
+              // When the customer answered, in the phone's own time (the
+              // server sends UTC). No time is shown rather than a made-up one.
+              final time = appointmentFeedbackTime(fb);
+
+              // The feedback's own appointment number if the flow sent one,
+              // else the number of the customer's appointment it belongs to.
+              final matchedApt = _appointmentForFeedback(userNumber, time);
+              final sentNo = feedbackAppointmentNo(fb);
+              final appointmentNo = sentNo.isNotEmpty ? sentNo : (matchedApt?.code ?? '');
+              final patientName = matchedApt?.name ?? '';
 
               final extraFields = <Widget>[];
               responseMap.forEach((key, val) {
@@ -2077,11 +1916,11 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('$displayTitle: ', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2)),
+                        Text('$displayTitle: ', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
                         Expanded(
                           child: Text(
                             '$val',
-                            style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                            style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2),
                           ),
                         ),
                       ],
@@ -2090,36 +1929,25 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
                 );
               });
 
-              String patientName = '';
-              if (userNumber.isNotEmpty) {
-                final cleanNumber = userNumber.replaceAll(RegExp(r'\D'), '');
-                final matchedApt = _allAppointments?.firstWhere(
-                  (apt) {
-                    final cleanAptNumber = apt.mobile.replaceAll(RegExp(r'\D'), '');
-                    return cleanAptNumber.endsWith(cleanNumber) || cleanNumber.endsWith(cleanAptNumber);
-                  },
-                  orElse: () => AppointmentDto(
-                    id: '',
-                    code: '',
-                    name: '',
-                    mobile: '',
-                    scheduledAt: null,
-                    status: '',
-                    payment: '',
-                    agent: '',
-                    managerId: '',
-                    department: '',
-                  ),
-                );
-                if (matchedApt != null && matchedApt.id.isNotEmpty) {
-                  patientName = matchedApt.name;
-                }
+              final expLower = experience.toLowerCase();
+              final expPal = expLower == 'excellent' || expLower == 'good'
+                  ? ProtoPal.green
+                  : (expLower == 'bad' ? ProtoPal.red : ProtoPal.grey);
+              final cleanRating = rating.trim();
+              int starVal = 0;
+              final numMatch = RegExp(r'\d+').firstMatch(cleanRating);
+              if (numMatch != null) {
+                starVal = int.tryParse(numMatch.group(0)!) ?? 0;
+              } else {
+                starVal = '⭐'.allMatches(cleanRating).length;
               }
 
+              // The prototype's feedback card: avatar, name, appointment no and
+              // the experience pill; the star row; any extra answers.
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: AppCard(
-                  padding: const EdgeInsets.all(13),
+                  padding: const EdgeInsets.all(14),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -2129,30 +1957,26 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
                           InitialsAvatar(
                             initials: _ini(patientName.isNotEmpty ? patientName : (userNumber.isNotEmpty ? userNumber : 'U')),
                             color: avatarColorFor(patientName.isNotEmpty ? patientName : userNumber),
-                            size: 42,
-                            radius: 12,
+                            size: 46,
+                            radius: 23,
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
                                   patientName.isNotEmpty ? patientName : (userNumber.isNotEmpty ? userNumber : 'User'),
-                                  style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink),
                                 ),
                                 if (patientName.isNotEmpty && userNumber.isNotEmpty) ...[
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    userNumber,
-                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
-                                  ),
+                                  const SizedBox(height: 1),
+                                  Text(userNumber, style: ProtoText.t3()),
                                 ],
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Appointment No: ${appointmentNo.isNotEmpty ? appointmentNo : "N/A"}',
-                                  style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3),
-                                ),
+                                const SizedBox(height: 1),
+                                Text('Appointment No: ${appointmentNo.isNotEmpty ? appointmentNo : "N/A"}', style: ProtoText.t3()),
                               ],
                             ),
                           ),
@@ -2160,70 +1984,39 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
-                              Text(
-                                '${time.day.toString().padLeft(2, '0')}/${time.month.toString().padLeft(2, '0')}/${time.year}',
-                                style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3),
-                              ),
-                              Text(
-                                '${time.hour % 12 == 0 ? 12 : time.hour % 12}:${time.minute.toString().padLeft(2, '0')} ${time.hour >= 12 ? 'PM' : 'AM'}',
-                                style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4),
-                              ),
+                              if (experience.isNotEmpty) ...[
+                                ProtoPill(experience.toUpperCase(), pal: expPal),
+                                const SizedBox(height: 6),
+                              ],
+                              if (time != null) ...[
+                                Text(
+                                  '${time.day.toString().padLeft(2, '0')}/${time.month.toString().padLeft(2, '0')}/${time.year}',
+                                  style: ProtoText.t3(),
+                                ),
+                                Text(
+                                  '${time.hour % 12 == 0 ? 12 : time.hour % 12}:${time.minute.toString().padLeft(2, '0')} ${time.hour >= 12 ? 'PM' : 'AM'}',
+                                  style: ProtoText.t3(),
+                                ),
+                              ] else
+                                Text('No Response Time', style: ProtoText.t3()),
                             ],
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
-                      const Divider(height: 1, color: AppColors.line),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          if (experience.isNotEmpty) ...[
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: experience.toLowerCase() == 'excellent' || experience.toLowerCase() == 'good'
-                                    ? AppColors.evaGreen50
-                                    : (experience.toLowerCase() == 'bad' ? Colors.red.shade50 : AppColors.surface2),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                experience.toUpperCase(),
-                                style: AppText.poppins(
-                                  size: 10,
-                                  weight: FontWeight.w800,
-                                  color: experience.toLowerCase() == 'excellent' || experience.toLowerCase() == 'good'
-                                      ? AppColors.evaGreenDeep
-                                      : (experience.toLowerCase() == 'bad' ? Colors.red : AppColors.ink2),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                          ],
-                          if (rating.isNotEmpty) ...[
-                            Row(
-                              children: List.generate(5, (index) {
-                                final cleanRating = rating.trim();
-                                int starVal = 0;
-                                final numMatch = RegExp(r'\d+').firstMatch(cleanRating);
-                                if (numMatch != null) {
-                                  starVal = int.tryParse(numMatch.group(0)!) ?? 0;
-                                } else {
-                                  starVal = '⭐'.allMatches(cleanRating).length;
-                                }
-                                return Icon(
-                                  Icons.star,
-                                  size: 16,
-                                  color: index < starVal ? const Color(0xFFFFB800) : const Color(0xFFE2E8F0),
-                                );
-                              }),
-                            ),
-                          ],
-                        ],
-                      ),
-                      if (extraFields.isNotEmpty) ...[
+                      if (rating.isNotEmpty) ...[
                         const SizedBox(height: 6),
-                        ...extraFields,
+                        Row(
+                          children: List.generate(5, (index) => Padding(
+                                padding: const EdgeInsets.only(right: 2),
+                                child: Icon(
+                                  Icons.star_rounded,
+                                  size: 18,
+                                  color: index < starVal ? const Color(0xFFF5B829) : const Color(0xFFD2DACF),
+                                ),
+                              )),
+                        ),
                       ],
+                      if (extraFields.isNotEmpty) ...extraFields,
                     ],
                   ),
                 ),
@@ -2231,38 +2024,25 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
             }),
         ] else ...[
           if (filtered.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 40),
-              child: Center(
-                child: Text(
-                  'No appointments match',
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4),
-                ),
-              ),
-            ),
+            const ProtoEmptyState(icon: Icons.calendar_today_outlined, title: 'No appointments match'),
           ...filtered.map((apt) {
             final isCompleted = apt.status.toLowerCase() == 'completed';
-            final isCancelled = apt.status.toLowerCase() == 'cancelled';
-            final isRescheduled = apt.status.toLowerCase() == 'rescheduled';
-            
-            final statusText = isCompleted ? 'Completed' : (isCancelled ? 'Cancelled' : (isRescheduled ? 'Rescheduled' : 'Pending'));
-            final statusColor = isCompleted ? AppColors.evaGreenDeep : (isCancelled ? Colors.red : (isRescheduled ? const Color(0xFFF59E0B) : const Color(0xFFB07908)));
-            final statusBg = isCompleted ? AppColors.evaGreen50 : (isCancelled ? Colors.red.shade50 : (isRescheduled ? const Color(0xFFFFFBEB) : const Color(0xFFFDF3E0)));
+            final (statusText, statusPal) = _apStatusLook(apt.status);
 
             final isPrepaid = apt.payment.toLowerCase() == 'prepaid';
             final payText = isPrepaid ? 'Prepaid' : 'Postpaid';
             final paySuccess = isPrepaid || isCompleted;
             final payTagText = paySuccess ? 'Success' : 'Pending';
-            final payTagColor = paySuccess ? AppColors.evaGreenDeep : const Color(0xFFB07908);
-            final payTagBg = paySuccess ? AppColors.evaGreen50 : const Color(0xFFFDF3E0);
 
             final double fee = _amountPerBooking(apt);
             final feeStr = fee > 0 ? '₹${fee.toStringAsFixed(0)}' : '₹1,500';
 
+            // The prototype's booking card: avatar, name and status; dept · ID;
+            // date · time · agent; amount · payment type with its status pill.
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: AppCard(
-                padding: const EdgeInsets.all(13),
+                padding: const EdgeInsets.all(14),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => AppointmentDetailScreen(
@@ -2273,78 +2053,56 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
                     ),
                   ),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    InitialsAvatar(initials: _ini(apt.name), color: avatarColorFor(apt.name), size: 42, radius: 12),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  apt.name.isEmpty ? 'Customer' : apt.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(999)),
-                                child: Text(
-                                  statusText,
-                                  style: AppText.poppins(size: 11, weight: FontWeight.w700, color: statusColor),
-                                ),
-                              ),
-                            ],
+                    Row(
+                      children: [
+                        InitialsAvatar(initials: _ini(apt.name), color: avatarColorFor(apt.name), size: 40, radius: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            apt.name.isEmpty ? 'Customer' : apt.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.sans(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            [apt.department.isEmpty ? 'Consultation' : apt.department, if (apt.code.isNotEmpty) apt.code].join(' · '),
-                            style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3),
-                          ),
-                          const SizedBox(height: 5),
-                          Row(
-                            children: [
-                              const Icon(Icons.schedule_rounded, size: 13, color: AppColors.ink4),
-                              const SizedBox(width: 5),
-                              Expanded(
-                                child: Text(
-                                  '${_formatFullDate(apt.scheduledAt)} · ${_formatTime(apt.scheduledAt)} · ${apt.agent}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Text(
-                                '$feeStr · $payText',
-                                style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2),
-                              ),
-                              const SizedBox(width: 10),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                decoration: BoxDecoration(color: payTagBg, borderRadius: BorderRadius.circular(999)),
-                                child: Text(
-                                  payTagText,
-                                  style: AppText.poppins(size: 10, weight: FontWeight.w800, color: payTagColor),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 8),
+                        ProtoPill(statusText, pal: statusPal),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.ink3),
+                    const SizedBox(height: 6),
+                    Text(
+                      [apt.department.isEmpty ? 'Consultation' : apt.department, if (apt.code.isNotEmpty) apt.code].join(' · '),
+                      style: ProtoText.t3(),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        const Icon(Icons.schedule_rounded, size: 14, color: AppColors.ink3),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            '${_formatFullDate(apt.scheduledAt)} · ${_formatTime(apt.scheduledAt)} · ${apt.agent}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: ProtoText.t3(),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Text(
+                          '$feeStr · $payText',
+                          style: AppText.sans(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+                        ),
+                        const SizedBox(width: 6),
+                        ProtoPill(payTagText, pal: paySuccess ? ProtoPal.green : ProtoPal.amber),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -2357,64 +2115,14 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
 
   Widget _subStatusTab(String label, int count) {
     final active = _activeListTab == label;
-    return GestureDetector(
+    // `chipTabs(..., counts)`: a pill chip with the count after the label.
+    return ProtoChip(
+      label: label,
+      selected: active,
+      count: count > 0 ? '$count' : null,
       onTap: () => setState(() => _activeListTab = label),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Text(
-                label,
-                style: AppText.poppins(
-                  size: 13,
-                  weight: active ? FontWeight.w800 : FontWeight.w600,
-                  color: active ? AppColors.evaGreenDeep : AppColors.ink3,
-                ),
-              ),
-              if (count > 0) ...[
-                const SizedBox(width: 4),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: active ? AppColors.evaGreen50 : Colors.grey.shade100,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    '$count',
-                    style: AppText.poppins(
-                      size: 10,
-                      weight: FontWeight.w800,
-                      color: active ? AppColors.evaGreenDeep : AppColors.ink3,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 6),
-          Container(
-            height: 2.5,
-            width: 36,
-            color: active ? AppColors.evaGreen : Colors.transparent,
-          ),
-        ],
-      ),
     );
   }
-
-  Widget _miniStat(String value, String label, Color fg, Color bg) => Expanded(
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(14)),
-          child: Column(
-            children: [
-              Text(value, style: AppText.poppins(size: 20, weight: FontWeight.w800, color: fg)),
-              const SizedBox(height: 2),
-              Text(label, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-            ],
-          ),
-        ),
-      );
 
   String _weekDayLabel(int weekday) {
     switch (weekday) {
@@ -2472,7 +2180,7 @@ class _BookingsTabState extends State<_BookingsTab> with SingleTickerProviderSta
     final dayLabel = _weekDayLabel(d.weekday).toLowerCase();
     final dayFormatted = dayLabel[0].toUpperCase() + dayLabel.substring(1);
     final m = _monthShort(d.month);
-    return '$dayFormatted ${d.day} $m';
+    return '$dayFormatted, ${d.day} $m';
   }
 
   String _formatTime(DateTime? d) {
@@ -2503,35 +2211,28 @@ class _PaymentsTab extends StatefulWidget {
 }
 
 class _PaymentsTabState extends State<_PaymentsTab> {
-  List<AppointmentDto> _allAppointments = [];
+  List<PaymentTransactionDto> _all = [];
   bool _loading = true;
   String? _error;
   String _searchQuery = '';
-  String _statusFilter = 'All Status'; // All Status, Success, Pending, Failed
+  String _statusFilter = 'All Status'; // All Status, Pending, Success, Failed
   int _currentPage = 1;
-  static const int _pageSize = 8;
+  static const int _pageSize = 10; // the web table's page size
 
   @override
   void initState() {
     super.initState();
-    _loadAppointments();
+    _loadTransactions();
   }
 
-  Future<void> _loadAppointments() async {
+  /// The web's Payment Transactions: GET /v1/whatsapp-pays/transactions,
+  /// only the `appointment` ones.
+  Future<void> _loadTransactions() async {
     try {
-      final now = DateTime.now();
-      final start = now.subtract(const Duration(days: 365));
-      final end = now.add(const Duration(days: 365));
-      String fmtDate(DateTime d) =>
-          '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-
-      final list = await AppScope.of(context).appointments.fetchAppointments(
-        startDate: fmtDate(start),
-        endDate: fmtDate(end),
-      );
+      final list = await AppScope.of(context).payments.fetchAppointmentTransactions();
       if (mounted) {
         setState(() {
-          _allAppointments = list;
+          _all = list;
           _loading = false;
           _error = null;
         });
@@ -2546,115 +2247,22 @@ class _PaymentsTabState extends State<_PaymentsTab> {
     }
   }
 
-  bool _matchesSelectedAgent(AppointmentDto apt) {
-    if (widget.selectedAgent == 'All Agents') return true;
-    final selectedAgentObj = widget.allAgents.firstWhere(
-      (a) {
-        final name = (a['username'] ?? a['name'] ?? '').toString();
-        return name == widget.selectedAgent;
-      },
-      orElse: () => <String, dynamic>{},
-    );
-    if (selectedAgentObj.isEmpty) {
-      return apt.agent.toLowerCase() == widget.selectedAgent.toLowerCase();
-    }
-    final id = (selectedAgentObj['_id'] ?? selectedAgentObj['id'] ?? '').toString();
-    final name = (selectedAgentObj['username'] ?? selectedAgentObj['name'] ?? '').toString();
-    final email = (selectedAgentObj['email'] ?? '').toString();
-    final aptAgentLower = apt.agent.toLowerCase();
-    final aptManagerId = apt.managerId;
-    return (aptManagerId.isNotEmpty && aptManagerId == id) ||
-           aptAgentLower == name.toLowerCase() ||
-           (email.isNotEmpty && aptAgentLower == email.toLowerCase());
-  }
-
-  String _orderIdOf(AppointmentDto apt) {
-    final rawOrd = apt.rawJson['orderId'] ?? apt.rawJson['order_id'] ?? apt.rawJson['orderNo'] ?? apt.rawJson['order_no'] ?? apt.code;
-    if (rawOrd != null && rawOrd.toString().trim().isNotEmpty) {
-      return rawOrd.toString().trim();
-    }
-    final ms = apt.scheduledAt?.millisecondsSinceEpoch ?? 1700000000000;
-    return "APMT_${ms}_${apt.id.length > 3 ? apt.id.substring(apt.id.length - 3) : apt.id}";
-  }
-
-  String _paymentMethodOf(AppointmentDto apt) {
-    final m = (apt.rawJson['method'] ?? apt.rawJson['paymentMode'] ?? apt.rawJson['paymentType'] ?? apt.rawJson['mode'] ?? 'UPI').toString().toUpperCase();
-    if (m.contains('CASH')) return 'Cash';
-    if (m.contains('CARD')) return 'Card';
-    if (m.contains('NET')) return 'NetBanking';
-    return 'UPI';
-  }
-
-  String _fmtDate(DateTime? dt) {
-    if (dt == null) return '—';
-    final local = dt.toLocal();
-    final dd = local.day.toString().padLeft(2, '0');
-    final mm = local.month.toString().padLeft(2, '0');
-    final yy = local.year.toString().substring(2);
-    final hh = local.hour.toString().padLeft(2, '0');
-    final mi = local.minute.toString().padLeft(2, '0');
-    return "$dd/$mm/$yy, $hh:$mi";
-  }
-
   void _showStatusFilterPicker() {
-    final options = ['All Status', 'Success', 'Pending', 'Failed'];
+    final options = ['All Status', 'Pending', 'Success', 'Failed'];
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-        ),
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Filter by status', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 14),
-            for (final opt in options)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: InkWell(
-                  onTap: () {
-                    setState(() {
-                      _statusFilter = opt;
-                      _currentPage = 1;
-                    });
-                    Navigator.pop(context);
-                  },
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                    decoration: BoxDecoration(
-                      color: _statusFilter == opt ? AppColors.evaGreen50 : Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _statusFilter == opt ? AppColors.evaGreen : AppColors.line,
-                        width: _statusFilter == opt ? 1.5 : 1.0,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          opt,
-                          style: AppText.poppins(
-                            size: 14,
-                            weight: _statusFilter == opt ? FontWeight.w700 : FontWeight.w600,
-                            color: _statusFilter == opt ? AppColors.evaGreenDeep : AppColors.ink,
-                          ),
-                        ),
-                        if (_statusFilter == opt)
-                          const Icon(Icons.check_circle_rounded, size: 18, color: AppColors.evaGreenDeep),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
+      builder: (_) => _ApChooseSheet(
+        title: 'Filter by status',
+        options: options,
+        selected: _statusFilter,
+        onPick: (opt) {
+          setState(() {
+            _statusFilter = opt;
+            _currentPage = 1;
+          });
+          Navigator.pop(context);
+        },
       ),
     );
   }
@@ -2665,251 +2273,120 @@ class _PaymentsTabState extends State<_PaymentsTab> {
       return const SkeletonList(avatarSize: 26, lines: 3, padding: EdgeInsets.only(top: 8));
     }
     if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.error_outline_rounded, size: 42, color: Colors.red),
-              const SizedBox(height: 12),
-              Text(_error!, style: AppText.poppins(size: 13.5, color: AppColors.ink2), textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              ElevatedButton.icon(
-                onPressed: () {
-                  setState(() => _loading = true);
-                  _loadAppointments();
-                },
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('Retry'),
-                style: ElevatedButton.styleFrom(backgroundColor: AppColors.evaGreen, foregroundColor: Colors.white),
-              ),
-            ],
-          ),
-        ),
+      return _ApError(
+        message: _error!,
+        onRetry: () {
+          setState(() => _loading = true);
+          _loadTransactions();
+        },
       );
     }
 
-    // Filter appointments
-    final filtered = _allAppointments.where((apt) {
-      if (!_matchesSelectedAgent(apt)) return false;
-      if (apt.amount <= 0 && apt.payment.isEmpty) return false;
-
-      // Status filter
-      final stLower = apt.status.toLowerCase();
-      final payLower = apt.payment.toLowerCase();
-      if (_statusFilter == 'Success') {
-        if (payLower != 'paid' && stLower != 'completed' && payLower != 'success') return false;
-      } else if (_statusFilter == 'Pending') {
-        if (payLower != 'pending' && stLower != 'current' && stLower != 'pending') return false;
-      } else if (_statusFilter == 'Failed') {
-        if (payLower != 'failed' && stLower != 'cancelled' && stLower != 'failed') return false;
-      }
-
-      // Search query
-      if (_searchQuery.isNotEmpty) {
-        final q = _searchQuery.trim().toLowerCase();
-        final matchOrd = _orderIdOf(apt).toLowerCase().contains(q);
-        final matchMob = apt.mobile.toLowerCase().contains(q);
-        final matchName = apt.name.toLowerCase().contains(q);
-        final matchMethod = _paymentMethodOf(apt).toLowerCase().contains(q);
-        if (!matchOrd && !matchMob && !matchName && !matchMethod) return false;
-      }
-
-      return true;
-    }).toList();
-
-    // Sort by scheduledAt / date descending
-    filtered.sort((a, b) {
-      final dtA = a.scheduledAt ?? DateTime(2020);
-      final dtB = b.scheduledAt ?? DateTime(2020);
-      return dtB.compareTo(dtA);
-    });
-
+    final filtered = filterAppointmentPayments(_all, status: _statusFilter, search: _searchQuery);
     final totalRecords = filtered.length;
     final totalPages = (totalRecords / _pageSize).ceil().clamp(1, 9999);
     final currentPage = _currentPage.clamp(1, totalPages);
     final startIndex = (currentPage - 1) * _pageSize;
     final endIndex = (startIndex + _pageSize).clamp(0, totalRecords);
-    final pagedItems = (startIndex < totalRecords) ? filtered.sublist(startIndex, endIndex) : <AppointmentDto>[];
+    final pagedItems = (startIndex < totalRecords) ? filtered.sublist(startIndex, endIndex) : <PaymentTransactionDto>[];
+    final filtering = _searchQuery.trim().isNotEmpty || _statusFilter != 'All Status';
 
     return RefreshIndicator(
-      onRefresh: _loadAppointments,
+      onRefresh: _loadTransactions,
       color: AppColors.evaGreen,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Search & Filter Header Card
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.line),
-                boxShadow: AppColors.shadowSm,
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Container(
-                      height: 42,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface2,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              onChanged: (val) => setState(() {
-                                _searchQuery = val;
-                                _currentPage = 1;
-                              }),
-                              style: AppText.poppins(size: 13, color: AppColors.ink),
-                              decoration: InputDecoration(
-                                hintText: 'Search by Order ID, Recipient…',
-                                hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                                border: InputBorder.none,
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                          if (_searchQuery.isNotEmpty)
-                            GestureDetector(
-                              onTap: () => setState(() => _searchQuery = ''),
-                              child: const Icon(Icons.close_rounded, size: 16, color: AppColors.ink3),
-                            ),
-                        ],
-                      ),
-                    ),
+            // Search + status chip
+            Row(
+              children: [
+                Expanded(
+                  child: ProtoSearchBox(
+                    hint: 'Search by Order ID, Recipient…',
+                    onChanged: (val) => setState(() {
+                      _searchQuery = val;
+                      _currentPage = 1;
+                    }),
+                    trailing: _searchQuery.isNotEmpty
+                        ? GestureDetector(
+                            onTap: () => setState(() => _searchQuery = ''),
+                            child: const Icon(Icons.close_rounded, size: 16, color: AppColors.ink3),
+                          )
+                        : null,
                   ),
-                  const SizedBox(width: 10),
-                  InkWell(
-                    onTap: _showStatusFilterPicker,
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      height: 42,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: AppColors.evaGreen50,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.evaGreen.withValues(alpha: 0.3)),
-                      ),
-                      child: Row(
-                        children: [
-                          Text(_statusFilter, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                          const SizedBox(width: 4),
-                          const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.evaGreenDeep),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                ProtoChip(
+                  label: _statusFilter,
+                  onTap: _showStatusFilterPicker,
+                  trailing: const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: AppColors.ink2),
+                ),
+              ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
 
             // Column Header Label
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
               child: Row(
                 children: [
-                  Text('S.No', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-                  const SizedBox(width: 24),
-                  Text('Recipient / Order', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-                  const Spacer(),
-                  Text('Amount', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
+                  SizedBox(width: 34, child: Text('S.No', style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3))),
+                  Expanded(child: Text('Recipient / Order', style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3))),
+                  Text('Amount', style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3)),
                 ],
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
 
             // Transactions Records List
-            if (pagedItems.isEmpty) ...[
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 20),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: Column(
-                  children: [
-                    const Icon(Icons.credit_card_off_rounded, size: 42, color: AppColors.ink4),
-                    const SizedBox(height: 12),
-                    Text('No transactions found', style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink)),
-                    const SizedBox(height: 4),
-                    Text('Try a different search or filter.', style: AppText.poppins(size: 12, color: AppColors.ink3)),
-                  ],
-                ),
-              ),
-            ] else ...[
+            if (pagedItems.isEmpty)
+              ProtoEmptyState(
+                icon: Icons.credit_card_rounded,
+                title: filtering ? 'No transactions match your filters' : 'No payment transactions found',
+              )
+            else
               for (int i = 0; i < pagedItems.length; i++)
                 _buildTransactionCard(startIndex + i + 1, pagedItems[i]),
-            ],
-
-            const SizedBox(height: 14),
 
             // Pagination Footer Bar
             if (totalRecords > 0)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.line),
-                  boxShadow: AppColors.shadowXs,
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'Showing ${startIndex + 1}–$endIndex of $totalRecords',
-                      style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
-                    ),
-                    Row(
-                      children: [
-                        InkWell(
-                          onTap: currentPage > 1 ? () => setState(() => _currentPage--) : null,
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            padding: const EdgeInsets.all(6),
-                            decoration: BoxDecoration(
-                              color: currentPage > 1 ? AppColors.surface2 : AppColors.surface3,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Icon(Icons.chevron_left_rounded, size: 18, color: currentPage > 1 ? AppColors.ink : AppColors.ink4),
-                          ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('Showing ${startIndex + 1}–$endIndex of $totalRecords', style: ProtoText.t3()),
+                  Row(
+                    children: [
+                      Opacity(
+                        opacity: currentPage > 1 ? 1 : 0.35,
+                        child: _ApArrowBtn(
+                          icon: Icons.arrow_back_rounded,
+                          size: 36,
+                          bare: true,
+                          onTap: () {
+                            if (currentPage > 1) setState(() => _currentPage--);
+                          },
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Page $currentPage of $totalPages',
-                          style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink),
+                      ),
+                      const SizedBox(width: 4),
+                      Text('Page $currentPage of $totalPages', style: ProtoText.t3()),
+                      const SizedBox(width: 4),
+                      Opacity(
+                        opacity: currentPage < totalPages ? 1 : 0.35,
+                        child: _ApArrowBtn(
+                          icon: Icons.chevron_right_rounded,
+                          size: 36,
+                          bare: true,
+                          onTap: () {
+                            if (currentPage < totalPages) setState(() => _currentPage++);
+                          },
                         ),
-                        const SizedBox(width: 8),
-                        InkWell(
-                          onTap: currentPage < totalPages ? () => setState(() => _currentPage++) : null,
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            padding: const EdgeInsets.all(6),
-                            decoration: BoxDecoration(
-                              color: currentPage < totalPages ? AppColors.surface2 : AppColors.surface3,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Icon(Icons.chevron_right_rounded, size: 18, color: currentPage < totalPages ? AppColors.ink : AppColors.ink4),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
           ],
         ),
@@ -2917,157 +2394,122 @@ class _PaymentsTabState extends State<_PaymentsTab> {
     );
   }
 
-  Widget _buildTransactionCard(int sno, AppointmentDto apt) {
-    final ordId = _orderIdOf(apt);
-    final method = _paymentMethodOf(apt);
-    final dateStr = _fmtDate(apt.scheduledAt);
-    final amt = apt.amount > 0 ? apt.amount : 50.0;
+  Widget _buildTransactionCard(int sno, PaymentTransactionDto t) {
+    final method = appointmentPaymentMethodLabel(t.method);
+    final dateStr = appointmentPaymentDate(t.createdAt);
+    final st = t.status.toLowerCase();
+    final (String statusLabel, (Color, Color) statusPal) = switch (st) {
+      'success' => ('✓ Success', ProtoPal.green),
+      'pending' => ('Pending', ProtoPal.amber),
+      'failed' => ('Failed', ProtoPal.red),
+      _ => (t.status, ProtoPal.grey),
+    };
 
-    // Status logic matching appointments-payments.js
-    final payLower = apt.payment.toLowerCase();
-    final stLower = apt.status.toLowerCase();
-    final bool isPaid = payLower == 'paid' || payLower == 'success' || stLower == 'completed';
-    final bool isPending = payLower == 'pending' || stLower == 'current' || stLower == 'pending';
+    final IconData methodIcon = switch (t.method.toLowerCase()) {
+      'cash' => Icons.account_balance_wallet_outlined,
+      'card' => Icons.credit_card_rounded,
+      'netbanking' => Icons.account_balance_outlined,
+      _ => Icons.bolt_rounded,
+    };
 
-    final statusLabel = isPaid ? 'Success' : (isPending ? 'Pending' : 'Failed');
-    final statusColor = isPaid ? AppColors.evaGreenDeep : (isPending ? Colors.amber.shade900 : AppColors.danger);
-    final statusBg = isPaid ? AppColors.evaGreen50 : (isPending ? Colors.amber.withValues(alpha: 0.12) : AppColors.danger.withValues(alpha: 0.1));
-
-    IconData methodIcon;
-    if (method == 'Cash') {
-      methodIcon = Icons.payments_outlined;
-    } else if (method == 'Card') {
-      methodIcon = Icons.credit_card_rounded;
-    } else {
-      methodIcon = Icons.account_balance_wallet_outlined;
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowXs,
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => AppointmentDetailScreen(
-                id: apt.id,
-                code: apt.code,
-                patient: apt.name,
-                mobile: apt.mobile,
-              ),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    // The prototype's transaction card: S.No pill, number and amount; the
+    // order ID in mono; method · date and the status pill.
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AppCard(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                // S.No Badge
                 Container(
-                  width: 26,
+                  constraints: const BoxConstraints(minWidth: 26),
                   height: 26,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
                   alignment: Alignment.center,
-                  decoration: const BoxDecoration(
-                    color: AppColors.surface2,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Text('$sno', style: AppText.poppins(size: 11, weight: FontWeight.w800, color: AppColors.ink2)),
+                  decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(999)),
+                  child: Text('$sno', style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink)),
                 ),
-                const SizedBox(width: 10),
-
-                // Body Info
+                const SizedBox(width: 8),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Recipient Mobile & Amount
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              apt.mobile.isNotEmpty ? apt.mobile : (apt.name.isNotEmpty ? apt.name : '919042498025'),
-                              style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '₹${amt.toStringAsFixed(2)}',
-                            style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-
-                      // Order ID
-                      Text(
-                        ordId,
-                        style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink3),
-                      ),
-                      const SizedBox(height: 6),
-
-                      // Meta (Method + Dot + Date) & Status Pill
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(methodIcon, size: 13, color: AppColors.ink3),
-                              const SizedBox(width: 4),
-                              Text(method, style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
-                              const SizedBox(width: 6),
-                              Text('·', style: AppText.poppins(size: 11.5, color: AppColors.ink4)),
-                              const SizedBox(width: 6),
-                              Text(dateStr, style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
-                            ],
-                          ),
-
-                          // Status Pill
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: statusBg,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  isPaid ? Icons.check_circle_rounded : Icons.fiber_manual_record_rounded,
-                                  size: 10,
-                                  color: statusColor,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  statusLabel,
-                                  style: AppText.poppins(size: 10.5, weight: FontWeight.w800, color: statusColor),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                  child: Text(
+                    t.recipientId,
+                    style: AppText.sans(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
+                const SizedBox(width: 8),
+                Text(appointmentPaymentAmount(t.amount), style: ProtoText.num(15)),
               ],
             ),
-          ),
+            const SizedBox(height: 6),
+            Text(t.orderId, style: const TextStyle(fontFamily: AppFonts.mono, fontSize: 10.5, color: AppColors.ink3)),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Icon(methodIcon, size: 14, color: AppColors.ink3),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text('$method · $dateStr', maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3()),
+                ),
+                const SizedBox(width: 6),
+                ProtoPill(statusLabel, pal: statusPal),
+              ],
+            ),
+          ],
         ),
       ),
     );
   }
 }
 
+/// The web's Payment Transactions filters: status (exact) and a search on the
+/// order ID, recipient number or transaction ID.
+List<PaymentTransactionDto> filterAppointmentPayments(List<PaymentTransactionDto> all, {String status = 'All Status', String search = ''}) {
+  final st = status.toLowerCase();
+  final q = search.trim().toLowerCase();
+  return [
+    for (final t in all)
+      if ((st == 'all status' || t.status.toLowerCase() == st) &&
+          (q.isEmpty ||
+              t.orderId.toLowerCase().contains(q) ||
+              t.recipientId.toLowerCase().contains(q) ||
+              (t.rawJson?['transactionId'] ?? '').toString().toLowerCase().contains(q)))
+        t,
+  ];
+}
+
+/// The web's method labels.
+String appointmentPaymentMethodLabel(String method) => switch (method.toLowerCase()) {
+      'upi' => 'UPI',
+      'card' => 'Card',
+      'netbanking' => 'Net Banking',
+      'cash' => 'Cash',
+      _ => method,
+    };
+
+/// `₹100`, `₹1,250` — the web's `₹${amount.toLocaleString()}`.
+String appointmentPaymentAmount(double amount) {
+  final whole = amount == amount.roundToDouble();
+  final s = whole ? amount.toInt().toString() : amount.toStringAsFixed(2);
+  final parts = s.split('.');
+  final digits = parts[0];
+  final buf = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) buf.write(',');
+    buf.write(digits[i]);
+  }
+  return '₹$buf${parts.length > 1 ? '.${parts[1]}' : ''}';
+}
+
+/// `09/12/26, 14:46` — the web's en-GB date and time.
+String appointmentPaymentDate(DateTime? dt) {
+  if (dt == null) return '—';
+  final l = dt.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(l.day)}/${two(l.month)}/${two(l.year % 100)}, ${two(l.hour)}:${two(l.minute)}';
+}
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -3091,6 +2533,17 @@ class _SettingsTabState extends State<_SettingsTab> {
 
   // Departments.
   List<({String name, int agents})> _departments = [];
+
+  /// Which departments are in use, from the booking configuration's
+  /// `departmentInUse` — what the web's "Department Status" shows. Null when
+  /// the server doesn't send it (then agents' departments are counted).
+  Map<String, dynamic>? _deptInUse;
+
+  bool _isDepartmentInUse(({String name, int agents}) dept) {
+    final map = _deptInUse;
+    if (map != null) return map[dept.name] == true;
+    return dept.agents > 0;
+  }
   
   String _webhookUrl = '';
   bool _webhookEnabled = true;
@@ -3170,6 +2623,7 @@ class _SettingsTabState extends State<_SettingsTab> {
       _statusOptions = data['statusOptions'] ?? [];
       _paymentOptions = data['paymentOptions'] ?? [];
       
+      final rawInUse = data['departmentInUse'];
       final rawDepts = data['departmentOptions'];
       final List<String> deptNames = [];
       if (rawDepts is List) {
@@ -3232,6 +2686,7 @@ class _SettingsTabState extends State<_SettingsTab> {
           _updateTogglesFromData();
           
           // Update departments from list of names
+          _deptInUse = rawInUse is Map ? Map<String, dynamic>.from(rawInUse) : null;
           _departments = deptNames.map((name) {
             final count = _countAgentsInDepartment(name);
             return (name: name, agents: count);
@@ -3291,6 +2746,19 @@ class _SettingsTabState extends State<_SettingsTab> {
   }
 
   Future<void> _toggleAlert(String cardType, bool value) async {
+    // Ask first, as the web does; switch only on Yes.
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => protoConfirmDialog(
+        title: value ? 'Enable Alert' : 'Disable Alert',
+        text: appointmentAlertConfirmText(userAlerts: _userBiz == 0, title: cardType, enable: value),
+        cancelLabel: 'No',
+        onCancel: () => Navigator.of(ctx).pop(false),
+        okLabel: 'Yes',
+        onOk: () => Navigator.of(ctx).pop(true),
+      ),
+    );
+    if (ok != true || !mounted) return;
     final key = cardType.toLowerCase().replaceAll(RegExp(r'\s+'), '_');
     final alertsMap = _userBiz == 0 ? _userAlertsData : _bizAlertsData;
     final existingConfig = alertsMap?[key];
@@ -3346,20 +2814,12 @@ class _SettingsTabState extends State<_SettingsTab> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-          child: SizedBox(
-            height: 34,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                for (final (i, t) in ['Alerts', 'Webhook', 'Booking Form', 'Departments'].indexed) ...[
-                  _topPill(t, i),
-                  const SizedBox(width: 8),
-                ],
-              ],
-            ),
-          ),
+        // Section chips (`.chips`): Alerts / Webhook / Booking Form / Departments
+        ProtoChipRow(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          chips: [
+            for (final (i, t) in ['Alerts', 'Webhook', 'Booking Form', 'Departments'].indexed) _topPill(t, i),
+          ],
         ),
         Expanded(child: switch (_sub) {
           1 => _webhook(),
@@ -3374,19 +2834,19 @@ class _SettingsTabState extends State<_SettingsTab> {
   Widget _alerts() {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-        child: Row(children: [
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
           _segText('User Alerts', 0),
-          const SizedBox(width: 20),
+          const SizedBox(width: 18),
           _segText('Business Alerts', 1),
         ]),
       ),
       Expanded(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 6, 16, 90),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
           children: [
             _toggleCard(
-              icon: Icons.event_available_rounded,
+              icon: Icons.calendar_today_outlined,
               title: 'New Booking',
               desc: _userBiz == 0 
                   ? 'Track and manage all new appointment bookings in your system with real-time updates.'
@@ -3395,9 +2855,9 @@ class _SettingsTabState extends State<_SettingsTab> {
               value: _newBooking,
               onChanged: (v) => _toggleAlert('New Booking', v),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             _toggleCard(
-              icon: Icons.event_repeat_rounded,
+              icon: Icons.history_rounded,
               title: 'Reschedule Booking',
               desc: _userBiz == 0
                   ? 'Handle rescheduling requests and send automated alerts to customers about their new slots.'
@@ -3406,10 +2866,10 @@ class _SettingsTabState extends State<_SettingsTab> {
               value: _reschedule,
               onChanged: (v) => _toggleAlert('Reschedule Booking', v),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             if (_userBiz == 0) ...[
               _toggleCard(
-                icon: Icons.task_alt_rounded,
+                icon: Icons.check_circle_outline_rounded,
                 title: 'Appointment Completion',
                 desc: 'Monitor completed appointments and gather feedback to improve service quality.',
                 alertKey: 'completion_booking_user',
@@ -3424,249 +2884,212 @@ class _SettingsTabState extends State<_SettingsTab> {
   }
 
   InputDecoration _inputDec(String hint, bool editMode) {
+    // `.input`: 48px, radius 14, 1.5px hairline; read-only ones sit on the
+    // page colour like the prototype's static fields.
+    OutlineInputBorder b(Color c) => OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c, width: 1.5));
     return InputDecoration(
       isDense: true,
       hintText: hint,
-      hintStyle: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink4),
+      hintStyle: AppText.sans(size: 14, weight: FontWeight.w400, color: AppColors.ink3),
       filled: true,
       fillColor: !editMode ? AppColors.surface2 : Colors.white,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppColors.line),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppColors.line),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
-      ),
-      disabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppColors.line),
-      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      border: b(AppColors.line),
+      enabledBorder: b(AppColors.line),
+      focusedBorder: b(AppColors.evaGreen),
+      disabledBorder: b(AppColors.line),
     );
   }
 
   Widget _webhook() {
+    Widget check(String label, String sub, bool value, ValueChanged<bool?>? onChanged) => InkWell(
+          onTap: onChanged == null ? null : () => onChanged(!value),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              SizedBox(
+                width: 24,
+                height: 24,
+                child: Checkbox(
+                  value: value,
+                  activeColor: AppColors.evaGreen,
+                  side: const BorderSide(color: Color(0xFFC9D2C6), width: 1.5),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                  onChanged: onChanged,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(label, style: AppText.sans(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
+                  Text(sub, style: const TextStyle(fontFamily: AppFonts.mono, fontSize: 10.5, color: AppColors.ink3)),
+                ]),
+              ),
+            ]),
+          ),
+        );
+
+    // `webhookPanel()`: one card with the URL, events, headers, payload and
+    // the Edit / Test / Reset buttons.
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: const [
-                Icon(Icons.link_rounded, color: AppColors.evaGreen, size: 22),
-                SizedBox(width: 10),
-                Text('Webhook Configuration', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.ink)),
-              ],
-            ),
-            Row(
-              children: [
-                Text('Enabled', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
-                const SizedBox(width: 8),
-                _OnOff(
-                  value: _webhookEnabled,
-                  onChanged: (v) async {
-                    if (!_editMode) {
-                      _snack('Click Edit Configuration to modify settings', isError: true);
-                      return;
-                    }
-                    setState(() {
-                      _webhookEnabled = v;
-                    });
-                  },
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: Text('Webhook Configuration', style: ProtoText.h2(17))),
+                  Text('Enabled', style: ProtoText.t3()),
+                  const SizedBox(width: 8),
+                  ProtoSwitch(
+                    value: _webhookEnabled,
+                    onChanged: (v) async {
+                      if (!_editMode) {
+                        _snack('Click Edit Configuration to modify settings', isError: true);
+                        return;
+                      }
+                      setState(() {
+                        _webhookEnabled = v;
+                      });
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _ApField(
+                label: 'Webhook URL',
+                required: true,
+                child: TextField(
+                  controller: _webhookUrlCtrl,
+                  readOnly: !_editMode,
+                  style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                  decoration: _inputDec('Enter webhook URL (e.g., https://api.example.com/webhook)', _editMode),
                 ),
+              ),
+              const SizedBox(height: 12),
+              _ApField(
+                label: 'Events',
+                required: true,
+                child: Opacity(
+                  opacity: _editMode ? 1 : 0.7,
+                  child: DropdownButtonFormField<String>(
+                    value: _eventType,
+                    decoration: _inputDec('Event Type', _editMode),
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                    borderRadius: BorderRadius.circular(16),
+                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                    items: const [
+                      DropdownMenuItem(value: 'All', child: Text('All Events')),
+                      DropdownMenuItem(value: 'Custom', child: Text('Custom Events')),
+                    ],
+                    onChanged: !_editMode ? null : (v) {
+                      if (v != null) {
+                        setState(() {
+                          _eventType = v;
+                        });
+                      }
+                    },
+                  ),
+                ),
+              ),
+              if (_eventType == 'Custom') ...[
+                const SizedBox(height: 12),
+                Text('Select Events', style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
+                const SizedBox(height: 6),
+                check('Appointment Creation', 'appointment.created', _chkCreation, !_editMode ? null : (v) => setState(() => _chkCreation = v ?? true)),
+                check('Appointment Reschedule', 'appointment.rescheduled', _chkReschedule, !_editMode ? null : (v) => setState(() => _chkReschedule = v ?? true)),
+                check('Appointment Completion', 'appointment.completed', _chkCompletion, !_editMode ? null : (v) => setState(() => _chkCompletion = v ?? true)),
               ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 20),
-        Text('Webhook URL *', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _webhookUrlCtrl,
-          readOnly: !_editMode,
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-          decoration: _inputDec('Enter webhook URL (e.g., https://api.example.com/webhook)', _editMode),
-        ),
-        const SizedBox(height: 20),
-        Text('Event Type *', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 8),
-        DropdownButtonFormField<String>(
-          value: _eventType,
-          decoration: _inputDec('Event Type', _editMode),
-          items: const [
-            DropdownMenuItem(value: 'All', child: Text('All Events')),
-            DropdownMenuItem(value: 'Custom', child: Text('Custom Events')),
-          ],
-          onChanged: !_editMode ? null : (v) {
-            if (v != null) {
-              setState(() {
-                _eventType = v;
-              });
-            }
-          },
-        ),
-        if (_eventType == 'Custom') ...[
-          const SizedBox(height: 12),
-          CheckboxListTile(
-            title: const Text('Appointment Creation'),
-            subtitle: const Text('appointment.created'),
-            value: _chkCreation,
-            activeColor: AppColors.evaGreen,
-            controlAffinity: ListTileControlAffinity.leading,
-            onChanged: !_editMode ? null : (v) => setState(() => _chkCreation = v ?? true),
-          ),
-          CheckboxListTile(
-            title: const Text('Appointment Reschedule'),
-            subtitle: const Text('appointment.rescheduled'),
-            value: _chkReschedule,
-            activeColor: AppColors.evaGreen,
-            controlAffinity: ListTileControlAffinity.leading,
-            onChanged: !_editMode ? null : (v) => setState(() => _chkReschedule = v ?? true),
-          ),
-          CheckboxListTile(
-            title: const Text('Appointment Completion'),
-            subtitle: const Text('appointment.completed'),
-            value: _chkCompletion,
-            activeColor: AppColors.evaGreen,
-            controlAffinity: ListTileControlAffinity.leading,
-            onChanged: !_editMode ? null : (v) => setState(() => _chkCompletion = v ?? true),
-          ),
-        ],
-        const SizedBox(height: 20),
-        Text('Header Parameters (Optional)', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 10),
-        for (var i = 0; i < _headerCtrls.length; i++)
-          Container(
-            margin: const EdgeInsets.only(bottom: 16),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.line),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Parameter #${i + 1}', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                    if (_editMode && _headerCtrls.length > 1)
-                      GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _headerCtrls[i].keyCtrl.dispose();
-                            _headerCtrls[i].valCtrl.dispose();
-                            _headerCtrls.removeAt(i);
-                          });
-                        },
-                        child: const Icon(Icons.remove_circle_outline_rounded, size: 18, color: Colors.red),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(child: Text('Header Parameters (Optional)', style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink))),
+                  if (_editMode)
+                    GestureDetector(
+                      onTap: () {
+                        setState(() {
+                          _headerCtrls.add((keyCtrl: TextEditingController(), valCtrl: TextEditingController()));
+                        });
+                      },
+                      child: const ProtoPill('Add Parameter', icon: Icons.add_rounded),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              for (var i = 0; i < _headerCtrls.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _headerCtrls[i].keyCtrl,
+                          readOnly: !_editMode,
+                          style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                          decoration: _inputDec('Header Key (e.g., Authorization)', _editMode),
+                        ),
                       ),
-                  ],
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _headerCtrls[i].valCtrl,
+                          readOnly: !_editMode,
+                          style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                          decoration: _inputDec('Header Value (e.g., Bearer token123)', _editMode),
+                        ),
+                      ),
+                      if (_editMode && _headerCtrls.length > 1)
+                        IconButton(
+                          tooltip: 'Remove header',
+                          onPressed: () {
+                            setState(() {
+                              _headerCtrls[i].keyCtrl.dispose();
+                              _headerCtrls[i].valCtrl.dispose();
+                              _headerCtrls.removeAt(i);
+                            });
+                          },
+                          icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.danger),
+                        ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _headerCtrls[i].keyCtrl,
-                  readOnly: !_editMode,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                  decoration: _inputDec('Header Key (e.g., Authorization)', _editMode),
+              const SizedBox(height: 2),
+              Text('Sample Payload', style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.surface2,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.line2),
                 ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _headerCtrls[i].valCtrl,
-                  readOnly: !_editMode,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                  decoration: _inputDec('Header Value (e.g., Bearer token123)', _editMode),
-                ),
-              ],
-            ),
-          ),
-        if (_editMode) ...[
-          const SizedBox(height: 4),
-          OutlinedButton.icon(
-            onPressed: () {
-              setState(() {
-                _headerCtrls.add((keyCtrl: TextEditingController(), valCtrl: TextEditingController()));
-              });
-            },
-            icon: const Icon(Icons.add_rounded),
-            label: const Text('Add Parameter'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.evaGreenDeep,
-              side: const BorderSide(color: AppColors.evaGreen200),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-          ),
-        ],
-        const SizedBox(height: 20),
-        Text('Sample Payload Structure', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 8),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF1F5F9),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.line),
-          ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: buildSyntaxHighlightJson(_samplePayloadJson),
-          ),
-        ),
-        const SizedBox(height: 24),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: _editMode ? _saveWebhook : () => setState(() => _editMode = true),
-                icon: Icon(_editMode ? Icons.save_rounded : Icons.edit_rounded, size: 18),
-                label: Text(_editMode ? 'Save Configuration' : 'Edit Configuration'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: buildSyntaxHighlightJson(_samplePayloadJson),
                 ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: _testWebhook,
-                icon: const Icon(Icons.play_arrow_outlined, size: 18, color: AppColors.ink),
-                label: Text('Test Webhook', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  side: const BorderSide(color: AppColors.line),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ProtoButton(
+                    _editMode ? 'Save Configuration' : 'Edit Configuration',
+                    icon: _editMode ? Icons.save_outlined : Icons.edit_outlined,
+                    small: true,
+                    onTap: _editMode ? _saveWebhook : () => setState(() => _editMode = true),
+                  ),
+                  ProtoButton.outline('Test Webhook', icon: Icons.play_arrow_outlined, small: true, onTap: _testWebhook),
+                  SizedBox(width: 90, child: _ApSoftDangerButton(label: 'Reset', small: true, onTap: _resetWebhook)),
+                ],
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: OutlinedButton(
-                onPressed: _resetWebhook,
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  side: const BorderSide(color: Colors.red),
-                  foregroundColor: Colors.red,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                child: Text('Reset', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.red)),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ],
     );
@@ -3752,263 +3175,133 @@ class _SettingsTabState extends State<_SettingsTab> {
   }
 
   Widget _bookingForm() {
-    return Column(children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    // Header card: title, Publish / Add Field and the blue tip; then one card
+    // per field with the drag handle, label, type and kind pills, edit/delete.
+    final header = Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AppCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text('Booking Form Configuration', style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.4)),
+            const SizedBox(height: 2),
+            Text('Configure the fields for your appointment booking form', style: ProtoText.t3()),
+            const SizedBox(height: 10),
             Row(
               children: [
-                Text('Booking Form Configuration', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+                ProtoButton('Publish', small: true, onTap: _publishForm),
+                const SizedBox(width: 8),
+                ProtoButton.outline('Add Field', icon: Icons.add_rounded, small: true, onTap: () => _openAddFieldSheet()),
               ],
             ),
-            const SizedBox(height: 4),
-            Row(
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(color: const Color(0xFFE8F1FD), borderRadius: BorderRadius.circular(12)),
+              child: Text(
+                'Drag and drop to reorder fields. Changes are saved automatically.\nNote: Core step fields (Department, User, Date, Time) move together as a group.',
+                style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: const Color(0xFF1D4FB8), height: 1.4),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return ReorderableListView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
+      header: header,
+      itemCount: _formFields.length,
+      onReorder: _reorderFields,
+      itemBuilder: (context, i) {
+        final f = _formFields[i];
+        final key = f['fieldKey'] ?? '';
+        final label = (f['fieldName'] ?? key).toString();
+        final type = (f['fieldType'] ?? 'input').toString();
+        final isMandatory = f['mandatory'] == true;
+        final placeholder = f['placeholder']?.toString() ?? '';
+
+        final coreKeys = const ['department', 'manager', 'appointmentDate', 'timing'];
+        final nonDeletable = const [
+          'department', 'manager', 'appointmentDate', 'timing', 'payment', 'name', 'mobile', 'age', 'dob', 'description'
+        ];
+
+        final isCore = coreKeys.contains(key);
+        final isNonDeletable = nonDeletable.contains(key);
+
+        return Padding(
+          key: ValueKey(key),
+          padding: const EdgeInsets.only(bottom: 12),
+          child: AppCard(
+            padding: const EdgeInsets.all(12),
+            child: Row(
               children: [
+                ReorderableDragStartListener(
+                  index: i,
+                  child: CustomPaint(
+                    painter: DashedBorderPainter(color: const Color(0xFFC9D2C6), strokeWidth: 1.5, gap: 3.0, radius: 8),
+                    child: const SizedBox(
+                      width: 30,
+                      height: 30,
+                      child: Icon(Icons.drag_indicator_rounded, size: 15, color: AppColors.ink3),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: Text('Configure the fields for your appointment booking form', style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink3)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            '$label${isMandatory ? ' *' : ''}',
+                            style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink),
+                          ),
+                          ProtoPill(type, pal: ProtoPal.grey),
+                          if (isCore)
+                            const ProtoPill('Step Field', pal: ProtoPal.blue)
+                          else if (isNonDeletable)
+                            const ProtoPill('Non Deletable', pal: ProtoPal.amber),
+                        ],
+                      ),
+                      if (placeholder.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text('Placeholder: $placeholder', style: ProtoText.t3()),
+                      ],
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Edit',
+                  onPressed: () => _openAddFieldSheet(editingField: f),
+                  icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.ink3),
+                ),
+                if (!isNonDeletable)
+                  IconButton(
+                    tooltip: 'Delete',
+                    onPressed: () async {
+                      try {
+                        await AppScope.of(context).appointments.deleteField(key);
+                        _snack('Field deleted successfully');
+                        _loadAllSettings();
+                      } catch (e) {
+                        _snack('Failed to delete field: $e');
+                      }
+                    },
+                    icon: const Icon(Icons.delete_outline_rounded, size: 16, color: AppColors.danger),
+                  ),
               ],
             ),
-          ],
-        ),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: _publishForm,
-                icon: const Icon(Icons.upload_rounded, size: 18, color: Colors.white),
-                label: Text('Publish', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: () => _openAddFieldSheet(),
-                icon: const Icon(Icons.add_rounded, size: 18, color: Colors.white),
-                label: Text('Add Field', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-      // Info card
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF8FAFC),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Drag and drop to reorder fields. Changes are saved automatically.',
-                style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: const Color(0xFF475569)),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Note: Core step fields (Department, User, Date, Time) move together as a group.',
-                style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: const Color(0xFF64748B)),
-              ),
-            ],
-          ),
-        ),
-      ),
-      const SizedBox(height: 12),
-      Expanded(
-        child: ReorderableListView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 90),
-          itemCount: _formFields.length,
-          onReorder: _reorderFields,
-          itemBuilder: (context, i) {
-            final f = _formFields[i];
-            final key = f['fieldKey'] ?? '';
-            final label = (f['fieldName'] ?? key).toString();
-            final type = (f['fieldType'] ?? 'input').toString();
-            final isMandatory = f['mandatory'] == true;
-            final placeholder = f['placeholder']?.toString() ?? '';
-            
-            final coreKeys = const ['department', 'manager', 'appointmentDate', 'timing'];
-            final nonDeletable = const [
-              'department', 'manager', 'appointmentDate', 'timing', 'payment', 'name', 'mobile', 'age', 'dob', 'description'
-            ];
-            
-            final isCore = coreKeys.contains(key);
-            final isNonDeletable = nonDeletable.contains(key);
-            
-            return Container(
-              key: ValueKey(key),
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.line),
-              ),
-              child: Row(
-                children: [
-                  ReorderableDragStartListener(
-                    index: i,
-                    child: CustomPaint(
-                      painter: DashedBorderPainter(color: const Color(0xFFCBD5E1), gap: 3.0),
-                      child: Container(
-                        width: 44,
-                        height: 44,
-                        alignment: Alignment.center,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              '+',
-                              style: AppText.poppins(size: 13, weight: FontWeight.w700, color: const Color(0xFF64748B), height: 1.0),
-                            ),
-                            Text(
-                              'Drag',
-                              style: AppText.poppins(size: 8, weight: FontWeight.w700, color: const Color(0xFF64748B), height: 1.0),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: [
-                            Text(
-                              '$label${isMandatory ? ' *' : ''}',
-                              style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                border: Border.all(color: const Color(0xFF81C784)),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                type,
-                                style: AppText.poppins(size: 9.5, weight: FontWeight.w700, color: const Color(0xFF2E7D32)),
-                              ),
-                            ),
-                            if (isCore)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  border: Border.all(color: const Color(0xFF93C5FD)),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  'Step Field',
-                                  style: AppText.poppins(size: 9.5, weight: FontWeight.w700, color: const Color(0xFF1D4ED8)),
-                                ),
-                              )
-                            else if (isNonDeletable)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  border: Border.all(color: const Color(0xFFD8B4FE)),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  'Non Deletable',
-                                  style: AppText.poppins(size: 9.5, weight: FontWeight.w700, color: const Color(0xFF7E22CE)),
-                                ),
-                              ),
-                          ],
-                        ),
-                        if (placeholder.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            'Placeholder: $placeholder',
-                            style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink3),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  InkWell(
-                    onTap: () => _openAddFieldSheet(editingField: f),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                      ),
-                      child: const Icon(
-                        Icons.edit_note_rounded,
-                        size: 20,
-                        color: Colors.blue,
-                      ),
-                    ),
-                  ),
-                  if (!isNonDeletable) ...[
-                    const SizedBox(width: 8),
-                    InkWell(
-                      onTap: () async {
-                        try {
-                          await AppScope.of(context).appointments.deleteField(key);
-                          _snack('Field deleted successfully');
-                          _loadAllSettings();
-                        } catch (e) {
-                          _snack('Failed to delete field: $e');
-                        }
-                      },
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFFFCA5A5)),
-                        ),
-                        child: const Icon(
-                          Icons.delete_outline_rounded,
-                          size: 18,
-                          color: Colors.red,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            );
-          },
-        ),
-      ),
-    ]);
+        );
+      },
+    );
   }
 
   Future<void> _reorderFields(int oldIndex, int newIndex) async {
@@ -4067,10 +3360,7 @@ class _SettingsTabState extends State<_SettingsTab> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      backgroundColor: Colors.transparent,
       builder: (context) {
         return _AddFieldModal(
           editingField: editingField,
@@ -4105,156 +3395,83 @@ class _SettingsTabState extends State<_SettingsTab> {
       Color(0xFFF97316), // Orange
       Color(0xFF14B8A6), // Teal
     ];
+    final th = AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.ink3);
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
       children: [
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.02),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
+        // "Manage Departments" card with Create and the note.
+        AppCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.people_outline_rounded, color: AppColors.evaGreen, size: 22),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Manage Departments',
-                        style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-                      ),
-                    ],
-                  ),
-                  FilledButton.icon(
-                    onPressed: _showCreateDepartmentDialog,
-                    icon: const Icon(Icons.add_rounded, size: 16, color: Colors.white),
-                    label: Text(
-                      'Create',
-                      style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white),
-                    ),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.evaGreen,
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      minimumSize: Size.zero,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                  ),
+                  Expanded(child: Text('Manage Departments', style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.4))),
+                  ProtoButton('Create', icon: Icons.add_rounded, small: true, onTap: _showCreateDepartmentDialog),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
+              Text(
+                'These departments power the appointment booking form, detail and agent assignment. In-use departments can\'t be deleted.',
+                style: AppText.sans(size: 11, weight: FontWeight.w500, color: AppColors.ink3, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        // The table card (`.tbl`): S.No · Department Name · Status · Action.
+        AppCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
               Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                ),
+                padding: const EdgeInsets.fromLTRB(12, 10, 6, 8),
+                decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
                 child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.warning_amber_rounded, size: 18, color: AppColors.evaGreenDeep),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'These departments power the appointment booking form, detail and agent assignment. In-use departments can\'t be deleted.',
-                        style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: const Color(0xFF64748B), height: 1.45),
-                      ),
-                    ),
+                    SizedBox(width: 40, child: Text('S.No', style: th)),
+                    Expanded(child: Text('Department Name', style: th)),
+                    SizedBox(width: 80, child: Text('Status', style: th)),
+                    // Over the delete buttons, as on the web.
+                    SizedBox(width: 48, child: Text('Action', style: th, textAlign: TextAlign.center)),
                   ],
                 ),
               ),
-              const SizedBox(height: 20),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 40,
-                      child: Text(
-                        'S.No',
-                        style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: const Color(0xFF94A3B8)),
-                      ),
-                    ),
-                    Expanded(
-                      child: Text(
-                        'Department Name',
-                        style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: const Color(0xFF94A3B8)),
-                      ),
-                    ),
-                    SizedBox(
-                      width: 80,
-                      child: Text(
-                        'Status',
-                        style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: const Color(0xFF94A3B8)),
-                      ),
-                    ),
-                    const SizedBox(width: 32),
-                  ],
-                ),
-              ),
-              const Divider(color: Color(0xFFE2E8F0)),
               if (_departments.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Center(
-                    child: Text(
-                      'No departments found',
-                      style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3),
-                    ),
-                  ),
-                )
+                const ProtoEmptyState(icon: Icons.apartment_rounded, title: 'No departments found')
               else
-                ListView.separated(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: _departments.length,
-                  separatorBuilder: (context, index) => const Divider(color: Color(0xFFF1F5F9), height: 1),
-                  itemBuilder: (context, i) {
+                for (var i = 0; i < _departments.length; i++)
+                  Builder(builder: (_) {
                     final dept = _departments[i];
-                    final inUse = dept.agents > 0;
+                    final inUse = _isDepartmentInUse(dept);
                     final dotColor = dotColors[i % dotColors.length];
-
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                    return Container(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
+                      decoration: BoxDecoration(
+                        border: i == _departments.length - 1 ? null : const Border(bottom: BorderSide(color: AppColors.line2)),
+                      ),
                       child: Row(
                         children: [
-                          SizedBox(
-                            width: 40,
-                            child: Text(
-                              '${i + 1}',
-                              style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: const Color(0xFF2563EB)),
-                            ),
-                          ),
+                          SizedBox(width: 40, child: Text('${i + 1}', style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink))),
                           Expanded(
                             child: Row(
                               children: [
                                 Container(
-                                  width: 8,
-                                  height: 8,
+                                  width: 11,
+                                  height: 11,
                                   decoration: BoxDecoration(
                                     color: dotColor,
                                     shape: BoxShape.circle,
+                                    border: Border.all(color: Colors.white, width: 1.5),
+                                    boxShadow: const [BoxShadow(color: Color(0x1415231A), spreadRadius: 1)],
                                   ),
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
                                     dept.name,
-                                    style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+                                    style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -4266,45 +3483,22 @@ class _SettingsTabState extends State<_SettingsTab> {
                             width: 80,
                             child: Align(
                               alignment: Alignment.centerLeft,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: inUse ? const Color(0xFFF0FDF4) : const Color(0xFFF8FAFC),
-                                  border: Border.all(
-                                    color: inUse ? const Color(0xFFBBF7D0) : const Color(0xFFE2E8F0),
-                                  ),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  inUse ? 'In Use' : 'Not Used',
-                                  style: AppText.poppins(
-                                    size: 10,
-                                    weight: FontWeight.w700,
-                                    color: inUse ? const Color(0xFF166534) : const Color(0xFF64748B),
-                                  ),
-                                ),
-                              ),
+                              child: ProtoPill(inUse ? 'In Use' : 'Not Used', pal: inUse ? ProtoPal.green : ProtoPal.grey),
                             ),
                           ),
-                          InkWell(
-                            onTap: inUse
-                                ? null
-                                : () => _confirmDeleteDepartment(i),
-                            borderRadius: BorderRadius.circular(4),
-                            child: Padding(
-                              padding: const EdgeInsets.all(4),
-                              child: Icon(
-                                Icons.delete_outline_rounded,
-                                size: 18,
-                                color: inUse ? const Color(0xFFE2E8F0) : const Color(0xFFEF4444),
-                              ),
+                          IconButton(
+                            tooltip: inUse ? 'This department is in use and cannot be deleted' : 'Delete',
+                            onPressed: inUse ? null : () => _confirmDeleteDepartment(i),
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 16,
+                              color: inUse ? AppColors.danger.withValues(alpha: 0.35) : AppColors.danger,
                             ),
                           ),
                         ],
                       ),
                     );
-                  },
-                ),
+                  }),
             ],
           ),
         ),
@@ -4331,91 +3525,43 @@ class _SettingsTabState extends State<_SettingsTab> {
     final name = _departments[index].name;
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Delete Department', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text('Are you sure you want to delete the department "$name"?', style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
-          ),
-          TextButton(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              setState(() {
-                _departments.removeAt(index);
-              });
-              await _saveDepartments();
-            },
-            child: Text('Delete', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.red)),
-          ),
-        ],
+      builder: (ctx) => _ApConfirmDialog(
+        title: 'Delete Department',
+        message: 'Are you sure you want to delete the department "$name"?',
+        okLabel: 'Delete',
+        danger: true,
+        onCancel: () => Navigator.of(ctx).pop(),
+        onOk: () async {
+          Navigator.of(ctx).pop();
+          setState(() {
+            _departments.removeAt(index);
+          });
+          await _saveDepartments();
+        },
       ),
     );
   }
 
   void _showCreateDepartmentDialog() {
     final c = TextEditingController();
-    showDialog(
+    // `formSheet('Create Department')`: one field and the Create button.
+    showModalBottomSheet(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
-        title: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.people_outline_rounded, color: AppColors.evaGreen, size: 20),
-                const SizedBox(width: 8),
-                Text(
-                  'Create Department',
-                  style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-                ),
-              ],
-            ),
-            GestureDetector(
-              onTap: () => Navigator.of(ctx).pop(),
-              child: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink4),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 8),
-            TextField(
-              controller: c,
-              autofocus: true,
-              style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-              decoration: _inputDec('Enter department name', true),
-            ),
-          ],
-        ),
-        actions: [
-          Row(
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+        child: _ApSheet(
+          title: 'Create Department',
+          footer: Row(
             children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    side: const BorderSide(color: AppColors.line),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  child: Text(
-                    'Cancel',
-                    style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
-                  ),
-                ),
-              ),
+              Expanded(child: ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(ctx).pop())),
               const SizedBox(width: 10),
               Expanded(
-                child: FilledButton(
-                  onPressed: () async {
+                child: ProtoButton(
+                  'Create',
+                  block: true,
+                  onTap: () async {
                     final name = c.text.trim();
                     if (name.isEmpty) {
                       _snack('Please enter a department name', isError: true);
@@ -4427,20 +3573,21 @@ class _SettingsTabState extends State<_SettingsTab> {
                     });
                     await _saveDepartments();
                   },
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.evaGreen,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  child: Text(
-                    'Create',
-                    style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white),
-                  ),
                 ),
               ),
             ],
           ),
-        ],
+          child: _ApField(
+            label: 'Department name',
+            required: true,
+            child: TextField(
+              controller: c,
+              autofocus: true,
+              style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+              decoration: _inputDec('Enter department name', true),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -4489,70 +3636,34 @@ class _SettingsTabState extends State<_SettingsTab> {
 
   Widget _topPill(String t, int i) {
     final active = _sub == i;
-    final IconData iconData;
-    switch (t) {
-      case 'Alerts':
-        iconData = Icons.notifications_none_rounded;
-        break;
-      case 'Webhook':
-        iconData = Icons.link_rounded;
-        break;
-      case 'Booking Form':
-        iconData = Icons.edit_note_rounded;
-        break;
-      case 'Departments':
-        iconData = Icons.people_outline_rounded;
-        break;
-      default:
-        iconData = Icons.settings_rounded;
-    }
-
-    return GestureDetector(
+    return ProtoChip(
+      label: t,
+      selected: active,
       onTap: () => setState(() {
         _sub = i;
       }),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: active ? AppColors.evaGreen50 : AppColors.surface,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: active ? AppColors.evaGreen200 : AppColors.line),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              iconData,
-              size: 16,
-              color: active ? AppColors.evaGreenDeep : AppColors.ink3,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              t,
-              style: AppText.poppins(
-                size: 13,
-                weight: FontWeight.w700,
-                color: active ? AppColors.evaGreenDeep : AppColors.ink3,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 
   Widget _segText(String t, int i) {
     final active = _userBiz == i;
+    // `.seg` text tab: heading font, short green bar under the active one.
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () => setState(() {
         _userBiz = i;
         _updateTogglesFromData();
       }),
-      child: Column(children: [
-        Text(t, style: AppText.poppins(size: 13.5, weight: active ? FontWeight.w800 : FontWeight.w600, color: active ? AppColors.evaGreenDeep : AppColors.ink3)),
-        const SizedBox(height: 6),
-        Container(height: 2.5, width: 30, color: active ? AppColors.evaGreen : Colors.transparent),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Text(t, style: AppText.display(size: 14, weight: FontWeight.w600, letterSpacing: -0.2, color: active ? AppColors.ink : AppColors.ink4)),
+        const SizedBox(height: 7),
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 250),
+          height: 3,
+          width: active ? 28 : 0,
+          decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(3)),
+        ),
+        const SizedBox(height: 3),
       ]),
     );
   }
@@ -4560,9 +3671,79 @@ class _SettingsTabState extends State<_SettingsTab> {
   final Map<String, bool> _expandedAlerts = {};
   final Map<String, TemplateDto?> _alertTemplates = {};
   final Map<String, Map<String, String>> _alertMappings = {};
+  /// New Booking / Reschedule Booking: Follow-up 1 and 2, as on the web.
+  final Map<String, List<AppointmentFollowUp>> _alertFollowUps = {};
   final Map<String, bool> _alertSaving = {};
-  final Map<String, TextEditingController> _alertRecipientControllers = {};
   List<TemplateDto> _approvedTemplates = [];
+
+  /// Each alert's setup as the server last returned it (null: none saved),
+  /// keyed like the cards. Loaded when a card opens, as on the web.
+  final Map<String, Map<String, dynamic>?> _alertConfigs = {};
+  final Set<String> _alertLoading = {};
+
+  /// The web's card title and user/business type behind a card's key.
+  static ({String card, String type}) _alertTarget(String alertKey) {
+    final card = alertKey.startsWith('new_booking')
+        ? 'New Booking'
+        : alertKey.startsWith('reschedule_booking')
+            ? 'Reschedule Booking'
+            : 'Appointment Completion';
+    return (card: card, type: alertKey.endsWith('_biz') ? 'business' : 'user');
+  }
+
+  /// Opens or closes a card; opening it the first time loads what's saved.
+  void _toggleAlertPanel(String alertKey) {
+    final open = !(_expandedAlerts[alertKey] == true);
+    setState(() => _expandedAlerts[alertKey] = open);
+    if (open && !_alertConfigs.containsKey(alertKey)) _loadAlertConfig(alertKey);
+  }
+
+  Future<void> _loadAlertConfig(String alertKey) async {
+    final target = _alertTarget(alertKey);
+    final appts = AppScope.of(context).appointments;
+    final compose = AppScope.of(context).compose;
+    setState(() => _alertLoading.add(alertKey));
+    Map<String, dynamic>? cfg;
+    try {
+      cfg = await appts.fetchNotificationConfig(target.card, target.type);
+    } catch (_) {
+      cfg = null; // Nothing saved yet (the web treats an error the same way).
+    }
+    if (_approvedTemplates.isEmpty) {
+      try {
+        _approvedTemplates = await compose.fetchApprovedTemplates();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      _alertLoading.remove(alertKey);
+      _alertConfigs[alertKey] = cfg;
+      _applyAlertConfig(alertKey, cfg);
+    });
+  }
+
+  /// Shows a saved setup: its template and variable mappings.
+  void _applyAlertConfig(String alertKey, Map<String, dynamic>? cfg) {
+    _alertFollowUps[alertKey] = [
+      appointmentFollowUpFrom('followUp1', cfg?['followUp1']),
+      appointmentFollowUpFrom('followUp2', cfg?['followUp2']),
+    ];
+    final prelim = cfg?['preliminaryMessage'];
+    final rawTpl = prelim is Map ? prelim['template'] : null;
+    if (rawTpl is! Map) {
+      _alertTemplates[alertKey] = null;
+      _alertMappings[alertKey] = {};
+      return;
+    }
+    final saved = TemplateDto.fromJson(Map<String, dynamic>.from(rawTpl));
+    // Prefer the live approved template with the same id or name.
+    _alertTemplates[alertKey] = _approvedTemplates.cast<TemplateDto?>().firstWhere(
+          (t) => (saved.id.isNotEmpty && t!.id == saved.id) || t!.name == saved.name,
+          orElse: () => saved,
+        );
+    final vars = prelim['variables'];
+    _alertMappings[alertKey] = vars is Map ? {for (final e in vars.entries) e.key.toString(): '${e.value ?? ''}'} : {};
+  }
 
   Future<void> _selectTemplateForAlert(String alertKey) async {
     if (_approvedTemplates.isEmpty) {
@@ -4571,9 +3752,14 @@ class _SettingsTabState extends State<_SettingsTab> {
       } catch (_) {}
     }
     if (!mounted) return;
+    // As on the web: templates whose link button needs a variable can't be
+    // used for appointment alerts.
+    final usable = _approvedTemplates
+        .where((t) => !t.actions.any((a) => (a['type'] ?? '').toString() == 'url' && (a['url'] ?? '').toString().contains('{{1}}')))
+        .toList();
     final picked = await showAppSheet<TemplateDto>(
       context,
-      SelectTemplateBottomSheet(templates: _approvedTemplates),
+      SelectTemplateBottomSheet(templates: usable),
     );
     if (picked != null && mounted) {
       setState(() {
@@ -4584,28 +3770,305 @@ class _SettingsTabState extends State<_SettingsTab> {
     }
   }
 
+  /// Saves the alert the web's way (POST /booking-configuration/notifications)
+  /// with the web's checks. Follow-ups and files set on the web are kept.
   Future<void> _saveAlertConfig(String alertKey) async {
+    final target = _alertTarget(alertKey);
     final template = _alertTemplates[alertKey];
     if (template == null) {
-      _snack('Please select a template before saving', isError: true);
+      _snack('Please select a template for Preliminary Message!', isError: true);
       return;
     }
-    final rec = _alertRecipientControllers[alertKey]?.text.trim() ?? '';
+    final mappings = _alertMappings[alertKey] ?? {};
+    for (final v in template.variables) {
+      if ((mappings[v] ?? '').isEmpty) {
+        _snack('Please map $v to an appointment field in initial!', isError: true);
+        return;
+      }
+    }
+    final saved = _alertConfigs[alertKey];
+    final savedPrelim = saved?['preliminaryMessage'] is Map ? Map<String, dynamic>.from(saved!['preliminaryMessage'] as Map) : <String, dynamic>{};
+    final savedTpl = savedPrelim['template'];
+    final sameTemplate = savedTpl is Map && ((savedTpl['id'] ?? savedTpl['_id'])?.toString() == template.id || savedTpl['name'] == template.name);
+    // A file uploaded on the web for this template's header is kept.
+    final fileUrl = sameTemplate ? (savedPrelim['fileUrl'] ?? '').toString() : '';
+    if (template.needsMedia && fileUrl.isEmpty) {
+      _snack('Please upload a ${template.headerType.toLowerCase()} file for initial!', isError: true);
+      return;
+    }
+    final withFollowUps = appointmentCardHasFollowUps(target.card);
+    final followUps = _alertFollowUps[alertKey] ??
+        [appointmentFollowUpFrom('followUp1', saved?['followUp1']), appointmentFollowUpFrom('followUp2', saved?['followUp2'])];
+    if (withFollowUps) {
+      final err = appointmentFollowUpsError(followUps, (t) => TemplateDto.fromJson(t).variables);
+      if (err != null) {
+        _snack(err, isError: true);
+        return;
+      }
+    }
+    // As on the web: a follow-up that is off is saved as null.
+    Object? followUp(int i) => followUps[i].enabled ? followUps[i].toJson() : null;
+
     setState(() => _alertSaving[alertKey] = true);
     try {
-      final body = {
-        'alertKey': alertKey,
-        'templateId': template.id,
-        'templateName': template.name,
-        'mappings': _alertMappings[alertKey] ?? {},
-        if (rec.isNotEmpty) 'recipientNumber': rec,
-      };
-      await AppScope.of(context).appointments.saveAlertTemplateConfig(body).catchError((_) {});
-      _snack('Template configuration saved successfully!', isSuccess: true);
+      await AppScope.of(context).appointments.saveNotificationConfig({
+        'cardType': target.card,
+        'type': target.type,
+        'triggerType': (saved?['triggerType'] ?? 'newBooking').toString(),
+        'enabled': true,
+        'preliminaryMessage': {
+          'template': template.raw.isNotEmpty ? template.raw : {'id': template.id, 'name': template.name},
+          'variables': mappings,
+          'fileUrl': fileUrl,
+          'fileList': sameTemplate ? (savedPrelim['fileList'] ?? []) : [],
+          'delay': '0 minutes',
+          'enabled': true,
+          'chatbotTrigger': savedPrelim['chatbotTrigger'] == true,
+        },
+        if (withFollowUps) 'followUp1': followUp(0),
+        if (withFollowUps) 'followUp2': followUp(1),
+      });
+      _snack('${target.card} configuration saved successfully!', isSuccess: true);
+      if (!mounted) return;
+      setState(() => _expandedAlerts[alertKey] = false);
+      _alertConfigs.remove(alertKey); // Read it fresh next time it opens.
+      await _refreshAlertToggles(target.type);
     } catch (e) {
-      _snack('Error saving configuration: $e', isError: true);
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      _snack(msg.isNotEmpty ? msg : 'Failed to save ${target.card} configuration. Please try again.', isError: true);
     } finally {
       if (mounted) setState(() => _alertSaving[alertKey] = false);
+    }
+  }
+
+  /// Reset: deletes the saved setup on the server, as the web does.
+  Future<void> _resetAlertConfig(String alertKey) async {
+    final target = _alertTarget(alertKey);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => _ApConfirmDialog(
+        title: 'Reset Configuration',
+        message: 'Are you sure you want to reset the ${target.card} configuration? This will delete all saved templates and settings.',
+        okLabel: 'Reset',
+        danger: true,
+        onCancel: () => Navigator.of(ctx).pop(false),
+        onOk: () => Navigator.of(ctx).pop(true),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await AppScope.of(context).appointments.deleteNotificationConfig(target.card, target.type);
+      if (!mounted) return;
+      setState(() {
+        _alertConfigs[alertKey] = null;
+        _alertTemplates[alertKey] = null;
+        _alertMappings[alertKey] = {};
+        _alertFollowUps.remove(alertKey);
+      });
+      _snack('${target.card} configuration deleted successfully!', isSuccess: true);
+      await _refreshAlertToggles(target.type);
+    } catch (e) {
+      _snack('Failed to delete ${target.card} configuration: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
+    }
+  }
+
+  /// Re-reads one side's alerts so the switches match what's saved.
+  Future<void> _refreshAlertToggles(String type) async {
+    try {
+      final res = await AppScope.of(context).appointments.fetchNotificationConfigurations(type);
+      if (!mounted) return;
+      final data = res['data'] ?? res;
+      setState(() {
+        if (type == 'business') {
+          _bizAlertsData = data is Map ? Map<String, dynamic>.from(data) : null;
+        } else {
+          _userAlertsData = data is Map ? Map<String, dynamic>.from(data) : null;
+        }
+      });
+      _updateTogglesFromData();
+    } catch (_) {}
+  }
+
+  // ---- Follow-up 1 / 2 (New Booking, Reschedule Booking), as on the web ----
+
+  Widget _apFollowUps(String alertKey) {
+    final all = _alertFollowUps.putIfAbsent(
+      alertKey,
+      () => [appointmentFollowUpFrom('followUp1', null), appointmentFollowUpFrom('followUp2', null)],
+    );
+    return Column(
+      key: ValueKey('appointment-follow-ups-$alertKey'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final f in all) ...[if (f != all.first) const SizedBox(height: 10), _apFollowUpCard(f, all.first, all.last)],
+      ],
+    );
+  }
+
+  Widget _apFollowUpCard(AppointmentFollowUp f, AppointmentFollowUp first, AppointmentFollowUp second) {
+    final tpl = f.template == null ? null : TemplateDto.fromJson(f.template!);
+    final types = appointmentFollowUpDelayTypes(f, first);
+    final values = appointmentFollowUpDelayValues(f, f.delayType, first);
+    final label = AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2);
+
+    // When Follow-up 1 moves, keep Follow-up 2 before it.
+    void keepSecondBeforeFirst() {
+      final t2 = appointmentFollowUpDelayTypes(second, first);
+      if (t2.isEmpty) return;
+      if (!t2.contains(second.delayType)) {
+        second
+          ..delayType = t2.first
+          ..delayValue = 1;
+      }
+      final v2 = appointmentFollowUpDelayValues(second, second.delayType, first);
+      if (v2.isNotEmpty && second.delayValue > v2.last) second.delayValue = v2.last;
+    }
+
+    return Container(
+      key: ValueKey('appointment-${f.key}'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppColors.line2)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Text(f.label, style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
+            const SizedBox(width: 8),
+            ProtoSwitch(value: f.enabled, onChanged: (v) => setState(() => f.enabled = v)),
+            const Spacer(),
+            ProtoButton.outline(
+              tpl == null ? 'Select Template' : 'Change',
+              small: true,
+              onTap: f.enabled ? () => _pickApFollowUpTemplate(f) : null,
+            ),
+          ]),
+          const SizedBox(height: 8),
+          if (tpl == null)
+            Text('No template selected', style: ProtoText.t3())
+          else ...[
+            Text.rich(TextSpan(children: [
+              TextSpan(text: 'Template: ', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
+              TextSpan(text: tpl.name, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink)),
+            ])),
+            Text.rich(TextSpan(children: [
+              TextSpan(text: 'Type: ', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
+              TextSpan(text: '${f.template?['type'] ?? tpl.category}', style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink)),
+            ])),
+          ],
+          if (f.enabled) ...[
+            if (tpl != null)
+              for (final v in tpl.variables) ...[
+                const SizedBox(height: 8),
+                Text('Map $v to appointment field *', style: label),
+                const SizedBox(height: 4),
+                formSelect<String>(
+                  value: (f.variables[v] ?? '').isNotEmpty ? f.variables[v] : null,
+                  placeholder: 'Select field to map to $v',
+                  options: kAppointmentAlertFields,
+                  onChanged: (val) => setState(() => f.variables[v] = val),
+                ),
+              ],
+            if (f.needsFile) ...[
+              const SizedBox(height: 10),
+              Row(children: [
+                ProtoButton.outline('Upload ${f.headerType} *', small: true, icon: Icons.upload_rounded, onTap: () => _uploadApFollowUpFile(f)),
+                const SizedBox(width: 8),
+                if (f.fileUrl.isNotEmpty)
+                  Expanded(child: Text('✅ File uploaded successfully', style: AppText.sans(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDark))),
+              ]),
+            ],
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Delay Type', style: label),
+                  const SizedBox(height: 4),
+                  IgnorePointer(
+                    ignoring: types.isEmpty,
+                    child: formSelect<String>(
+                      value: types.contains(f.delayType) ? f.delayType : null,
+                      placeholder: types.isEmpty ? 'Not available' : 'Select',
+                      options: [for (final t in types) (t, t == 'days' ? 'Days' : 'Hours')],
+                      onChanged: (t) => setState(() {
+                        f
+                          ..delayType = t
+                          ..delayValue = 1;
+                        if (f.key == 'followUp1') keepSecondBeforeFirst();
+                      }),
+                    ),
+                  ),
+                ]),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Delay Value', style: label),
+                  const SizedBox(height: 4),
+                  IgnorePointer(
+                    ignoring: values.isEmpty,
+                    child: formSelect<int>(
+                      value: values.contains(f.delayValue) ? f.delayValue : null,
+                      placeholder: values.isEmpty ? 'Not available' : 'Select',
+                      options: [for (final v in values) (v, appointmentDelayText(v, f.delayType))],
+                      onChanged: (v) => setState(() {
+                        f.delayValue = v;
+                        if (f.key == 'followUp1') keepSecondBeforeFirst();
+                      }),
+                    ),
+                  ),
+                ]),
+              ),
+            ]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickApFollowUpTemplate(AppointmentFollowUp f) async {
+    if (_approvedTemplates.isEmpty) {
+      try {
+        _approvedTemplates = await AppScope.of(context).compose.fetchApprovedTemplates();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    // As for the preliminary message: no templates whose link needs a variable.
+    final usable = _approvedTemplates
+        .where((t) => !t.actions.any((a) => (a['type'] ?? '').toString() == 'url' && (a['url'] ?? '').toString().contains('{{1}}')))
+        .toList();
+    final picked = await showAppSheet<TemplateDto>(context, SelectTemplateBottomSheet(templates: usable));
+    if (picked == null || !mounted) return;
+    setState(() {
+      final prev = f.variables;
+      f
+        ..template = picked.raw.isNotEmpty ? Map<String, dynamic>.from(picked.raw) : {'id': picked.id, 'name': picked.name, 'headerType': picked.headerType}
+        ..variables = {for (final v in picked.variables) v: prev[v] ?? ''}
+        ..fileUrl = ''
+        ..fileList = [];
+    });
+  }
+
+  /// The template's header file, uploaded where the web uploads it.
+  Future<void> _uploadApFollowUpFile(AppointmentFollowUp f) async {
+    final type = switch (f.headerType) { 'image' => FileType.image, 'video' => FileType.video, _ => FileType.any };
+    final res = await FilePicker.platform.pickFiles(type: type, withData: true);
+    final file = res?.files.single;
+    if (file == null || file.bytes == null || !mounted) return;
+    final compose = AppScope.of(context).compose;
+    try {
+      final url = await compose.uploadMedia(file.bytes!, file.name);
+      if (!mounted) return;
+      if (url == null || url.isEmpty) throw Exception('no file URL');
+      setState(() {
+        f
+          ..fileUrl = url
+          ..fileList = [
+            {'uid': '-1', 'name': file.name, 'status': 'done', 'url': url}
+          ];
+      });
+      _snack('${file.name} file uploaded successfully.', isSuccess: true);
+    } catch (_) {
+      if (mounted) _snack('${file.name} file upload failed.', isError: true);
     }
   }
 
@@ -4623,169 +4086,122 @@ class _SettingsTabState extends State<_SettingsTab> {
     final isSaving = _alertSaving[alertKey] == true;
     final recipientLabel = _userBiz == 0 ? 'Customer Number (Dynamic)' : 'Business Team Contact';
 
+    // `alertCards()`: tile, title + description, switch; the configure link;
+    // the template panel on the page colour when open.
     return AppCard(
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            Container(width: 38, height: 38, alignment: Alignment.center, decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(11)), child: Icon(icon, size: 19, color: AppColors.evaGreenDeep)),
-            const SizedBox(width: 12),
-            Expanded(child: Text(title, style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink))),
-            _OnOff(value: value, onChanged: onChanged),
+            ProtoTile(icon, size: 40, pal: (AppColors.evaGreen50, AppColors.evaGreen)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
+                const SizedBox(height: 2),
+                Text(desc, style: AppText.sans(size: 11, weight: FontWeight.w500, color: AppColors.ink3, height: 1.3)),
+              ]),
+            ),
+            const SizedBox(width: 10),
+            ProtoSwitch(value: value, onChanged: onChanged),
           ]),
-          const SizedBox(height: 8),
-          Text(desc, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink3, height: 1.45)),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           GestureDetector(
-            onTap: () => setState(() => _expandedAlerts[alertKey] = !isExpanded),
-            child: Row(children: [
-              Text('Configure templates & follow-ups', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-              const SizedBox(width: 4),
-              Icon(isExpanded ? Icons.expand_less_rounded : Icons.chevron_right_rounded, size: 18, color: AppColors.evaGreenDeep),
+            onTap: () => _toggleAlertPanel(alertKey),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Text('Configure templates & follow-ups', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark)),
+              const SizedBox(width: 2),
+              Icon(isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.chevron_right_rounded, size: 16, color: AppColors.evaGreenDark),
             ]),
           ),
           if (isExpanded) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             Container(
-              padding: const EdgeInsets.all(14),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: AppColors.surface2,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.line),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: AppColors.line2),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   RichText(
                     text: TextSpan(
-                      style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2),
+                      style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2),
                       children: [
                         const TextSpan(text: 'Recipient Number: '),
-                        TextSpan(
-                          text: recipientLabel,
-                          style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                        ),
+                        TextSpan(text: recipientLabel, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
                       ],
                     ),
                   ),
-                  if (_userBiz == 1) ...[
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _alertRecipientControllers.putIfAbsent(alertKey, () => TextEditingController()),
-                      keyboardType: TextInputType.phone,
-                      style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                      decoration: InputDecoration(
-                        hintText: 'e.g. +91 9876543210',
-                        helperText: 'Optional. The assigned agent always gets this alert; add a number to notify someone else too',
-                        helperMaxLines: 2,
-                        prefixIcon: const Icon(Icons.phone_outlined, size: 18, color: AppColors.evaGreenDeep),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.evaGreenDeep, width: 1.5)),
-                        filled: true,
-                        fillColor: Colors.white,
-                      ),
-                    ),
+                  if (_alertLoading.contains(alertKey)) ...[
+                    const SizedBox(height: 12),
+                    const Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen))),
                   ],
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      RichText(
-                        text: TextSpan(
-                          style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
-                          children: const [
-                            TextSpan(text: 'Select Template '),
-                            TextSpan(text: '*', style: TextStyle(color: Colors.red)),
-                          ],
+                      Expanded(
+                        child: RichText(
+                          text: TextSpan(
+                            style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink),
+                            children: const [
+                              TextSpan(text: 'Select Template '),
+                              TextSpan(text: '*', style: TextStyle(color: AppColors.danger)),
+                            ],
+                          ),
                         ),
                       ),
-                      OutlinedButton.icon(
-                        onPressed: () => _selectTemplateForAlert(alertKey),
-                        icon: const Icon(Icons.cloud_upload_outlined, size: 16, color: AppColors.evaGreenDeep),
-                        label: Text(
-                          template == null ? 'Select Template' : 'Change Template',
-                          style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          side: const BorderSide(color: AppColors.evaGreenDeep),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-                        ),
+                      ProtoButton.outline(
+                        template == null ? 'Select Template' : 'Change Template',
+                        small: true,
+                        onTap: () => _selectTemplateForAlert(alertKey),
                       ),
                     ],
                   ),
                   if (template != null) ...[
-                    const SizedBox(height: 12),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.line),
-                      ),
+                    const SizedBox(height: 10),
+                    AppCard(
+                      padding: const EdgeInsets.all(10),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: AppColors.evaGreen50,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  template.name,
-                                  style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                template.category.toUpperCase(),
-                                style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            template.message,
-                            style: AppText.poppins(size: 12.5, color: AppColors.ink2, height: 1.4),
-                          ),
+                          ProtoPill(template.name),
+                          const SizedBox(height: 6),
+                          Text(template.category.toUpperCase(), style: ProtoText.t3()),
+                          const SizedBox(height: 6),
+                          Text(template.message, style: AppText.sans(size: 12.5, color: AppColors.ink, height: 1.4)),
                         ],
                       ),
                     ),
                     if (template.variables.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Text('Variable Mappings', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 10),
+                      Text('Variable Mappings', style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
+                      const SizedBox(height: 10),
                       for (final v in template.variables) ...[
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.only(bottom: 10),
                           child: Row(
                             children: [
                               SizedBox(
-                                width: 90,
-                                child: Text(
-                                  '{{$v}} :',
-                                  style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2),
-                                ),
+                                width: 64,
+                                child: Text('{{$v}} :', style: const TextStyle(fontFamily: AppFonts.mono, fontSize: 13, color: AppColors.ink)),
                               ),
+                              const SizedBox(width: 8),
                               Expanded(
                                 child: DropdownButtonFormField<String>(
-                                  value: (mappings[v] ?? '').isNotEmpty ? mappings[v] : null,
-                                  decoration: _inputDec('Select field variable', true),
+                                  value: kAppointmentAlertFields.any((f) => f.$1 == mappings[v]) ? mappings[v] : null,
+                                  decoration: _apInputDeco('Select field variable', dense: true),
                                   isExpanded: true,
-                                  items: const [
-                                    DropdownMenuItem(value: 'name', child: Text('Customer Name')),
-                                    DropdownMenuItem(value: 'mobile', child: Text('Mobile Number')),
-                                    DropdownMenuItem(value: 'email', child: Text('Email Address')),
-                                    DropdownMenuItem(value: 'appointmentDate', child: Text('Appointment Date')),
-                                    DropdownMenuItem(value: 'timing', child: Text('Appointment Time')),
-                                    DropdownMenuItem(value: 'manager', child: Text('Assigned Agent')),
-                                    DropdownMenuItem(value: 'department', child: Text('Department')),
+                                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                                  borderRadius: BorderRadius.circular(16),
+                                  style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                                  // The web's appointment fields, in its order.
+                                  items: [
+                                    for (final f in kAppointmentAlertFields) DropdownMenuItem(value: f.$1, child: Text(f.$2)),
                                   ],
                                   onChanged: (val) {
                                     if (val != null) {
@@ -4802,38 +4218,25 @@ class _SettingsTabState extends State<_SettingsTab> {
                       ],
                     ],
                   ],
-                  const SizedBox(height: 16),
+                  if (appointmentCardHasFollowUps(_alertTarget(alertKey).card)) ...[
+                    const SizedBox(height: 14),
+                    _apFollowUps(alertKey),
+                  ],
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
-                        child: OutlinedButton(
-                          onPressed: () {
-                            setState(() {
-                              _alertTemplates[alertKey] = null;
-                              _alertMappings[alertKey] = {};
-                            });
-                          },
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            side: const BorderSide(color: AppColors.line),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          child: Text('Reset', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
+                        child: _ApSoftDangerButton(
+                          label: 'Reset',
+                          onTap: () => _resetAlertConfig(alertKey),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
-                        child: FilledButton(
-                          onPressed: isSaving ? null : () => _saveAlertConfig(alertKey),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: AppColors.evaGreen,
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          child: Text(
-                            isSaving ? 'Saving...' : 'Save',
-                            style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white),
-                          ),
+                        child: ProtoButton(
+                          isSaving ? 'Saving...' : 'Save',
+                          block: true,
+                          onTap: isSaving ? null : () => _saveAlertConfig(alertKey),
                         ),
                       ),
                     ],
@@ -4848,33 +4251,21 @@ class _SettingsTabState extends State<_SettingsTab> {
   }
 }
 
-/// Pill ON/OFF switch matching the design's green toggle.
-class _OnOff extends StatelessWidget {
-  final bool value;
-  final ValueChanged<bool> onChanged;
-  const _OnOff({required this.value, required this.onChanged});
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: () => onChanged(!value),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        width: 58,
-        height: 28,
-        padding: const EdgeInsets.symmetric(horizontal: 5),
-        alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-        decoration: BoxDecoration(color: value ? AppColors.evaGreen : AppColors.surface3, borderRadius: BorderRadius.circular(999)),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (value) Text('ON', style: AppText.poppins(size: 9.5, weight: FontWeight.w800, color: Colors.white)),
-            Container(width: 20, height: 20, margin: const EdgeInsets.symmetric(horizontal: 3), decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle)),
-          ],
-        ),
-      ),
-    );
-  }
-}
+/// The appointment fields a template variable can be filled from, exactly
+/// as the web lists them (value, label).
+const kAppointmentAlertFields = <(String, String)>[
+  ('name', 'Name'),
+  ('appointmentNo', 'Appointment Number'),
+  ('appointmentDate', 'Appointment Date'),
+  ('manager', 'Agent Name'),
+  ('department', 'Department'),
+  ('payment', 'Payment Type'),
+  ('status', 'Status'),
+  ('timing', 'Timing'),
+  ('mobile', 'Mobile Number'),
+  ('age', 'Age'),
+  ('dob', 'Date of Birth'),
+];
 
 String _ini(String name) {
   final parts = name.trim().split(RegExp(r'\s+'));
@@ -5010,68 +4401,37 @@ class _AddFieldModalState extends State<_AddFieldModal> {
   Widget _buildStepIndicators() {
     final step1Done = _step > 1;
     final step2Active = _step == 2;
-    
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Container(
+
+    Widget dot(Widget child, bool on) => Container(
           width: 24,
           height: 24,
           alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: step1Done ? AppColors.evaGreen : AppColors.evaGreen,
-            shape: BoxShape.circle,
-          ),
-          child: step1Done
-              ? const Icon(Icons.check, size: 14, color: Colors.white)
-              : const Text(
-                  '1',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
-                ),
+          decoration: BoxDecoration(color: on ? AppColors.evaGreen : AppColors.surface3, shape: BoxShape.circle),
+          child: child,
+        );
+
+    return Row(
+      children: [
+        dot(
+          step1Done
+              ? const Icon(Icons.check_rounded, size: 14, color: Colors.white)
+              : Text('1', style: AppText.sans(size: 11.5, weight: FontWeight.w800, color: Colors.white)),
+          true,
         ),
         const SizedBox(width: 8),
-        Text(
-          'Select Type',
-          style: AppText.poppins(
-            size: 13,
-            weight: FontWeight.bold,
-            color: AppColors.ink,
-          ),
-        ),
-        const SizedBox(width: 12),
+        Text('Select Type', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
+        const SizedBox(width: 10),
         Expanded(
           child: Container(
-            height: 2,
-            color: step1Done ? AppColors.evaGreen : const Color(0xFFCBD5E1),
+            height: 3,
+            decoration: BoxDecoration(color: step1Done ? AppColors.evaGreen : AppColors.surface3, borderRadius: BorderRadius.circular(999)),
           ),
         ),
-        const SizedBox(width: 12),
-        Container(
-          width: 24,
-          height: 24,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: step2Active ? AppColors.evaGreen : const Color(0xFFCBD5E1),
-            shape: BoxShape.circle,
-          ),
-          child: Text(
-            '2',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              color: step2Active ? Colors.white : AppColors.ink3,
-            ),
-          ),
-        ),
+        const SizedBox(width: 10),
+        dot(Text('2', style: AppText.sans(size: 11.5, weight: FontWeight.w800, color: step2Active ? Colors.white : AppColors.ink3)), step2Active),
         const SizedBox(width: 8),
-        Text(
-          'Configure',
-          style: AppText.poppins(
-            size: 13,
-            weight: step2Active ? FontWeight.bold : FontWeight.w600,
-            color: step2Active ? AppColors.ink : AppColors.ink3,
-          ),
-        ),
+        Text('Configure',
+            style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: step2Active ? AppColors.ink : AppColors.ink3)),
       ],
     );
   }
@@ -5086,316 +4446,186 @@ class _AddFieldModalState extends State<_AddFieldModal> {
     return type ?? '';
   }
 
+  /// A labelled `.field` (12px bold label, 6px gap, control).
+  Widget _field(String label, Widget child, {bool required = false}) => Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: _ApField(label: label, required: required, child: child),
+      );
+
+  Widget _buttons({required String primary, required VoidCallback? onPrimary}) => Padding(
+        padding: const EdgeInsets.only(top: 18),
+        child: Row(
+          children: [
+            Expanded(flex: 10, child: ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(context).pop())),
+            const SizedBox(width: 10),
+            Expanded(flex: 14, child: ProtoButton(primary, block: true, onTap: onPrimary)),
+          ],
+        ),
+      );
+
   Widget _buildStep1() {
+    // `type: 'chips'` fields: the category, then the field type.
+    const textTypes = [('text', 'ShortAnswer'), ('textarea', 'Paragraph'), ('date', 'DatePicker')];
+    const selectionTypes = [('radio', 'SingleChoice'), ('checkbox', 'MultipleChoice'), ('select', 'Dropdown')];
     return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildStepIndicators(),
-        const SizedBox(height: 24),
-        Text('Category', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 8),
-        DropdownButtonFormField<String>(
-          value: _category,
-          hint: const Text('Select a category'),
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-          decoration: InputDecoration(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-            filled: true,
-            fillColor: Colors.white,
-          ),
-          items: const [
-            DropdownMenuItem(value: 'Text Answer', child: Text('Text Answer')),
-            DropdownMenuItem(value: 'Selections', child: Text('Selections')),
-          ],
-          onChanged: (v) {
-            setState(() {
-              _category = v;
-              _type = null;
-            });
-          },
-        ),
-        if (_category != null) ...[
-          const SizedBox(height: 20),
-          Text('Field Type', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-          const SizedBox(height: 8),
-          DropdownButtonFormField<String>(
-            value: _type,
-            hint: const Text('Select a field type'),
-            style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-            decoration: InputDecoration(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-              filled: true,
-              fillColor: Colors.white,
-            ),
-            items: _category == 'Text Answer'
-                ? const [
-                    DropdownMenuItem(value: 'text', child: Text('ShortAnswer')),
-                    DropdownMenuItem(value: 'textarea', child: Text('Paragraph')),
-                    DropdownMenuItem(value: 'date', child: Text('DatePicker')),
-                  ]
-                : const [
-                    DropdownMenuItem(value: 'radio', child: Text('SingleChoice')),
-                    DropdownMenuItem(value: 'checkbox', child: Text('MultipleChoice')),
-                    DropdownMenuItem(value: 'select', child: Text('Dropdown')),
-                  ],
-            onChanged: (v) {
-              setState(() {
-                _type = v;
-              });
-            },
-          ),
-        ],
-        const SizedBox(height: 24),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () => Navigator.of(context).pop(),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  side: const BorderSide(color: AppColors.line),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),
+        _field(
+          'Category',
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final c in const ['Text Answer', 'Selections'])
+              ProtoChip(
+                label: c,
+                selected: _category == c,
+                onTap: () {
+                  setState(() {
+                    _category = c;
+                    _type = null;
+                  });
+                },
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton(
-                onPressed: _type == null ? null : () => setState(() => _step = 2),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text('Next: Configure ', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
-                    const Icon(Icons.chevron_right_rounded, size: 18, color: Colors.white),
-                  ],
-                ),
-              ),
-            ),
-          ],
+          ]),
         ),
+        if (_category != null)
+          _field(
+            'Field Type',
+            required: true,
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final (v, label) in _category == 'Text Answer' ? textTypes : selectionTypes)
+                ProtoChip(
+                  label: label,
+                  selected: _type == v,
+                  onTap: () {
+                    setState(() {
+                      _type = v;
+                    });
+                  },
+                ),
+            ]),
+          ),
+        _buttons(primary: 'Next: Configure ›', onPrimary: _type == null ? null : () => setState(() => _step = 2)),
       ],
     );
   }
 
   Widget _buildStep2() {
     final isSelections = _type == 'select' || _type == 'checkbox' || _type == 'radio';
-    
+
+    Widget toggle(String label, String? hint, bool value, ValueChanged<bool> onChanged) => Padding(
+          padding: const EdgeInsets.only(top: 14),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(label, style: AppText.sans(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
+                if (hint != null) ...[const SizedBox(height: 2), Text(hint, style: ProtoText.t3())],
+              ]),
+            ),
+            const SizedBox(width: 12),
+            ProtoSwitch(value: value, onChanged: onChanged),
+          ]),
+        );
+
     return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildStepIndicators(),
-        const SizedBox(height: 24),
-        Text('Field Label *', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _nameCtrl,
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-          decoration: InputDecoration(
-            hintText: 'Enter field label',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        _field(
+          'Field Label',
+          required: true,
+          TextField(
+            controller: _nameCtrl,
+            style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+            decoration: _apInputDeco('Enter field label'),
           ),
         ),
-        const SizedBox(height: 14),
-        Text('Placeholder Text', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _placeholderCtrl,
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-          decoration: InputDecoration(
-            hintText: 'Enter placeholder text',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        _field(
+          'Placeholder Text',
+          TextField(
+            controller: _placeholderCtrl,
+            style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+            decoration: _apInputDeco('Enter placeholder text'),
           ),
         ),
-        const SizedBox(height: 14),
-        Text('Input Type', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 8),
-        DropdownButtonFormField<String>(
-          value: _type,
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-          decoration: InputDecoration(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-            filled: true,
-            fillColor: const Color(0xFFF1F5F9),
-          ),
-          items: [
-            DropdownMenuItem(value: _type, child: Text(_getTypeLabel(_type))),
-          ],
-          onChanged: null,
-        ),
-        const SizedBox(height: 14),
-        Text('Maximum Length', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _maxLengthCtrl,
-          keyboardType: TextInputType.number,
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-          decoration: InputDecoration(
-            hintText: 'Maximum character length',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        _field(
+          'Input Type',
+          Container(
+            height: 48,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            alignment: Alignment.centerLeft,
+            decoration: BoxDecoration(
+              color: AppColors.surface2,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.line, width: 1.5),
+            ),
+            child: Text(_getTypeLabel(_type), style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink)),
           ),
         ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Checkbox(
-              value: _mandatory,
-              activeColor: AppColors.evaGreen,
-              onChanged: (v) {
-                if (v != null) {
-                  setState(() {
-                    _mandatory = v;
-                  });
-                }
-              },
-            ),
-            Text(
-              'Mandatory Field',
-              style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-            ),
-          ],
+        _field(
+          'Maximum Length',
+          TextField(
+            controller: _maxLengthCtrl,
+            keyboardType: TextInputType.number,
+            style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+            decoration: _apInputDeco('Maximum character length'),
+          ),
         ),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Checkbox(
-              value: _displayInForm,
-              activeColor: AppColors.evaGreen,
-              onChanged: (v) {
-                if (v != null) {
-                  setState(() {
-                    _displayInForm = v;
-                  });
-                }
-              },
-            ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const SizedBox(height: 2),
-                  Text(
-                    'Show in Booking Form',
-                    style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'When unchecked, this field will be hidden from the booking form but still available in the database.',
-                    style: AppText.poppins(size: 11, weight: FontWeight.w500, color: const Color(0xFF64748B)),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+        toggle('Mandatory Field', null, _mandatory, (v) {
+          setState(() {
+            _mandatory = v;
+          });
+        }),
+        toggle('Show in Booking Form', 'When unchecked, this field will be hidden from the booking form but still available in the database.', _displayInForm, (v) {
+          setState(() {
+            _displayInForm = v;
+          });
+        }),
         if (isSelections) ...[
-          const SizedBox(height: 20),
-          Text('Options', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-          const SizedBox(height: 10),
+          const SizedBox(height: 14),
+          Text('Options', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
+          const SizedBox(height: 6),
           for (var i = 0; i < _optionCtrls.length; i++)
-            Container(
-              margin: const EdgeInsets.only(bottom: 8),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
               child: Row(
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _optionCtrls[i],
-                      style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                      decoration: InputDecoration(
-                        hintText: 'Option ${i + 1}',
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      ),
+                      style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                      decoration: _apInputDeco('Option ${i + 1}'),
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Remove option',
                     onPressed: () {
                       setState(() {
                         _optionCtrls[i].dispose();
                         _optionCtrls.removeAt(i);
                       });
                     },
-                    icon: const Icon(Icons.remove_circle_outline_rounded, color: Colors.red),
+                    icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.danger),
                   ),
                 ],
               ),
             ),
-          OutlinedButton.icon(
-            onPressed: () {
-              setState(() {
-                _optionCtrls.add(TextEditingController());
-              });
-            },
-            icon: const Icon(Icons.add_rounded),
-            label: const Text('Add Option'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.evaGreenDeep,
-              side: const BorderSide(color: AppColors.evaGreen200),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ProtoButton.outline(
+              'Add Option',
+              icon: Icons.add_rounded,
+              small: true,
+              onTap: () {
+                setState(() {
+                  _optionCtrls.add(TextEditingController());
+                });
+              },
             ),
           ),
         ],
-        const SizedBox(height: 24),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () => Navigator.of(context).pop(),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  side: const BorderSide(color: AppColors.line),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                child: Text(
-                  'Cancel',
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton(
-                onPressed: _saveField,
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                child: Text(
-                  widget.editingField != null ? 'Save Field' : 'Add Field',
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white),
-                ),
-              ),
-            ),
-          ],
-        ),
+        _buttons(primary: widget.editingField != null ? 'Save Field' : 'Add Field', onPrimary: _saveField),
       ],
     );
   }
@@ -5403,10 +4633,27 @@ class _AddFieldModalState extends State<_AddFieldModal> {
   @override
   Widget build(BuildContext context) {
     final bottomPad = MediaQuery.of(context).padding.bottom;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(context).viewInsets.bottom + 20 + bottomPad),
-      child: SingleChildScrollView(
-        child: _step == 1 ? _buildStep1() : _buildStep2(),
+    // `formSheet(f ? 'Configure' : 'Add Field', ..., { tall: true })`
+    return Container(
+      constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.88),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const ProtoSheetHandle(),
+          ProtoSheetHeader(widget.editingField != null ? 'Configure' : 'Add Field'),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + bottomPad),
+              child: _step == 1 ? _buildStep1() : _buildStep2(),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -5467,3 +4714,442 @@ class DashedBorderPainter extends CustomPainter {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// The new UI's building blocks for this screen (AskEVA-New-UI-Prototype.html ›
+// m-11-appointments.js). Presentation only: every callback comes from the
+// screen code above.
+// ---------------------------------------------------------------------------
+
+const _apOnGreen = [Shadow(color: Color(0x40235A0C), blurRadius: 1, offset: Offset(0, 1))];
+
+/// Appointment status label + pill colours (`AST`): current → Pending (amber),
+/// rescheduled → orange, completed → green, cancelled → red.
+(String, (Color, Color)) _apStatusLook(String status) {
+  final s = status.toLowerCase();
+  if (s == 'completed') return ('Completed', ProtoPal.green);
+  if (s == 'cancelled') return ('Cancelled', ProtoPal.red);
+  if (s == 'rescheduled') return ('Rescheduled', ProtoPal.orange);
+  return ('Pending', ProtoPal.amber);
+}
+
+/// `.hpill`: the white pill in the header (agent filter).
+class _ApHeaderPill extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+  const _ApHeaderPill({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      shape: const StadiumBorder(),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: onTap,
+        child: Container(
+          height: 36,
+          constraints: const BoxConstraints(maxWidth: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Flexible(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark)),
+            ),
+            const SizedBox(width: 4),
+            const Icon(Icons.keyboard_arrow_down_rounded, size: 17, color: AppColors.evaGreenDark),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// The white bottom sheet (`.bsheet`): grab handle, title with the close
+/// square, then [child] (scrolls). [footer] stays pinned under the body.
+class _ApSheet extends StatelessWidget {
+  final String title;
+  final Widget child;
+  final Widget? footer;
+  final double maxHeightFactor;
+  const _ApSheet({
+    required this.title,
+    required this.child,
+    this.footer,
+    this.maxHeightFactor = 0.88,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    const bodyPadding = EdgeInsets.fromLTRB(20, 12, 20, 20);
+    return Container(
+      constraints: BoxConstraints(maxHeight: mq.size.height * maxHeightFactor),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        boxShadow: [BoxShadow(color: Color(0x3309180E), blurRadius: 40, offset: Offset(0, -12))],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const ProtoSheetHandle(),
+          ProtoSheetHeader(title),
+          Flexible(child: SingleChildScrollView(padding: bodyPadding, child: child)),
+          if (footer != null) Padding(padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + mq.padding.bottom), child: footer!),
+          if (footer == null) SizedBox(height: 8 + mq.padding.bottom),
+        ],
+      ),
+    );
+  }
+}
+
+/// `chooseSheet()`: a list of options with an icon tile and a tick on the
+/// selected one.
+class _ApChooseSheet extends StatelessWidget {
+  final String title;
+  final List<String> options;
+  final String selected;
+  final ValueChanged<String> onPick;
+  final IconData? icon;
+  const _ApChooseSheet({required this.title, required this.options, required this.selected, required this.onPick, this.icon});
+
+  @override
+  Widget build(BuildContext context) {
+    return _ApSheet(
+      title: title,
+      maxHeightFactor: 0.75,
+      child: Column(children: [
+        for (final o in options) _ApChooseRow(label: o, icon: icon, selected: o == selected, onTap: () => onPick(o)),
+      ]),
+    );
+  }
+}
+
+/// `.li` row of a choose sheet.
+class _ApChooseRow extends StatelessWidget {
+  final String label;
+  final IconData? icon;
+  final bool selected;
+  final VoidCallback onTap;
+  const _ApChooseRow({required this.label, this.icon, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Material(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(children: [
+              if (icon != null) ...[
+                ProtoTile(icon!, size: 38, pal: (AppColors.surface3, AppColors.ink)),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 14, weight: FontWeight.w700)),
+              ),
+              if (selected) const Icon(Icons.check_rounded, size: 20, color: AppColors.ink),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// `.ltabs`: text tabs inside a page (heading font 14, short green bar).
+class _ApLineTabs extends StatelessWidget {
+  final List<String> tabs;
+  final int selected;
+  final ValueChanged<int> onChanged;
+  const _ApLineTabs({required this.tabs, required this.selected, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          for (var i = 0; i < tabs.length; i++)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => onChanged(i),
+              child: Padding(
+                padding: EdgeInsets.only(right: i == tabs.length - 1 ? 0 : 18),
+                child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(tabs[i],
+                      maxLines: 1,
+                      style: AppText.display(size: 14, weight: FontWeight.w600, letterSpacing: -0.2, color: i == selected ? AppColors.ink : AppColors.ink4)),
+                  const SizedBox(height: 7),
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 250),
+                    height: 3,
+                    width: i == selected ? 28 : 0,
+                    decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(3)),
+                  ),
+                  const SizedBox(height: 3),
+                ]),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// `.cstat`: a number over a label on the page colour.
+class _ApCStat extends StatelessWidget {
+  final String value;
+  final String label;
+  final double valueSize;
+  final double? progress;
+  const _ApCStat({required this.value, required this.label, this.valueSize = 14, this.progress});
+
+  @override
+  Widget build(BuildContext context) {
+    final v = Text(value,
+        maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.display(size: valueSize, weight: FontWeight.w700, color: AppColors.ink));
+    final l = Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 11, weight: FontWeight.w500, color: AppColors.ink3));
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        v,
+        const SizedBox(height: 2),
+        l,
+        if (progress != null) ...[
+          const SizedBox(height: 4),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: SizedBox(
+              height: 5,
+              child: LinearProgressIndicator(
+                value: progress!.clamp(0.0, 1.0),
+                backgroundColor: AppColors.surface3,
+                valueColor: const AlwaysStoppedAnimation<Color>(AppColors.evaGreen),
+              ),
+            ),
+          ),
+        ],
+      ]),
+    );
+  }
+}
+
+/// `.xbtn` small (36px) square used for calendar / strip arrows.
+class _ApArrowBtn extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback onTap;
+  final double size;
+  final bool bare;
+  const _ApArrowBtn({required this.icon, required this.onTap, this.size = 40, this.bare = false});
+
+  @override
+  Widget build(BuildContext context) {
+    if (bare) {
+      return InkResponse(
+        onTap: onTap,
+        radius: size / 2,
+        child: SizedBox(width: size, height: size, child: Icon(icon, size: 16, color: AppColors.ink3)),
+      );
+    }
+    return ProtoIconButton(icon, onTap: onTap, size: size);
+  }
+}
+
+/// `.field`: a 12px bold label over its control.
+class _ApField extends StatelessWidget {
+  final String label;
+  final bool required;
+  final Widget child;
+  const _ApField({required this.label, required this.child, this.required = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+      Text.rich(TextSpan(children: [
+        TextSpan(text: label),
+        if (required) const TextSpan(text: ' *', style: TextStyle(color: AppColors.danger)),
+      ]), style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
+      const SizedBox(height: 6),
+      child,
+    ]);
+  }
+}
+
+/// `.input` look for text fields: 48px, radius 14, 1.5px hairline, white.
+InputDecoration _apInputDeco(String? hint, {Widget? suffixIcon, Widget? prefixIcon, String? counterText, bool dense = false}) {
+  OutlineInputBorder b(Color c) => OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c, width: 1.5));
+  return InputDecoration(
+    hintText: hint,
+    hintStyle: AppText.sans(size: 14, weight: FontWeight.w400, color: AppColors.ink3),
+    filled: true,
+    fillColor: Colors.white,
+    isDense: true,
+    counterText: counterText,
+    contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: dense ? 12 : 14),
+    suffixIcon: suffixIcon,
+    prefixIcon: prefixIcon,
+    border: b(AppColors.line),
+    enabledBorder: b(AppColors.line),
+    disabledBorder: b(AppColors.line),
+    focusedBorder: b(AppColors.evaGreen),
+    errorBorder: b(const Color(0xFFC2410C)),
+    focusedErrorBorder: b(const Color(0xFFC2410C)),
+  );
+}
+
+/// A dropdown dressed as the prototype's `select.input`.
+class _ApSelectBox<T> extends StatelessWidget {
+  final T? value;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?>? onChanged;
+  final Widget? hint;
+  const _ApSelectBox({required this.value, required this.items, required this.onChanged, this.hint});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 48,
+      padding: const EdgeInsets.only(left: 14, right: 10),
+      decoration: BoxDecoration(
+        color: onChanged == null ? AppColors.surface2 : Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.line, width: 1.5),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          isExpanded: true,
+          value: value,
+          hint: hint,
+          items: items,
+          onChanged: onChanged,
+          borderRadius: BorderRadius.circular(16),
+          dropdownColor: Colors.white,
+          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+          style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+        ),
+      ),
+    );
+  }
+}
+
+/// Load error: the message and a Retry button.
+class _ApError extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  const _ApError({required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ProtoTile(Icons.error_outline_rounded, size: 56, radius: 18, pal: ProtoPal.red),
+          const SizedBox(height: 10),
+          Text(message, textAlign: TextAlign.center, style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink2)),
+          const SizedBox(height: 12),
+          ProtoButton.outline('Retry', icon: Icons.refresh_rounded, small: true, onTap: onRetry),
+        ]),
+      ),
+    );
+  }
+}
+
+/// `.btn.soft` with the danger colour (Reset).
+class _ApSoftDangerButton extends StatelessWidget {
+  final String label;
+  final VoidCallback? onTap;
+  final bool small;
+  const _ApSoftDangerButton({required this.label, this.onTap, this.small = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface2,
+      shape: const StadiumBorder(),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: onTap,
+        child: SizedBox(
+          height: small ? 38 : 48,
+          child: Center(
+            child: Text(label, style: AppText.sans(size: small ? 12.5 : 14, weight: FontWeight.w700, color: AppColors.danger)),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// `confirmBox()`: the centred white dialog with Cancel (soft) and the action.
+class _ApConfirmDialog extends StatelessWidget {
+  final String title;
+  final String message;
+  final String okLabel;
+  final bool danger;
+  final VoidCallback onCancel;
+  final VoidCallback onOk;
+  const _ApConfirmDialog({required this.title, required this.message, required this.okLabel, required this.onCancel, required this.onOk, this.danger = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.white,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 25),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(title, style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4)),
+            const SizedBox(height: 12),
+            Text(message, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5)),
+            const SizedBox(height: 18),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              ProtoButton.soft('Cancel', small: true, onTap: onCancel),
+              const SizedBox(width: 8),
+              danger ? ProtoButton.danger(okLabel, small: true, onTap: onOk) : ProtoButton(okLabel, small: true, onTap: onOk),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// The appointment number a feedback was sent for. The flow sends it as
+/// `AppointmentNo` (capital A); the key is matched without regard to case or
+/// underscores, in the response first, then on the feedback itself.
+String feedbackAppointmentNo(Map<String, dynamic> fb) {
+  String find(Object? m) {
+    if (m is! Map) return '';
+    for (final e in m.entries) {
+      final k = '${e.key}'.toLowerCase().replaceAll('_', '');
+      final v = '${e.value ?? ''}'.trim();
+      if (k == 'appointmentno' && v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
+  final inResponse = find(fb['response']);
+  return inResponse.isNotEmpty ? inResponse : find(fb);
+}
+
+/// When a feedback was answered, in the phone's local time: the server's
+/// `responsedTime` (else its `createdAt`), in any shape it sends.
+DateTime? appointmentFeedbackTime(Map<String, dynamic> fb) =>
+    (parseFlowDate(fb['responsedTime'] ?? fb['responsed_time']) ?? parseFlowDate(fb['createdAt']))?.toLocal();

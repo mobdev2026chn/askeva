@@ -6,6 +6,7 @@ import '../screens/login_screen.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'dashboard_sheets.dart' show appToast;
+import 'proto_ui.dart' show ProtoButton, ProtoPal;
 
 /// Web forgot-password rule (my.askeva.io "Set a New Password" modal): 8+
 /// characters including a special character.
@@ -25,6 +26,7 @@ Future<void> showSetNewPasswordDialog(BuildContext context) {
   return showDialog<void>(
     context: context,
     barrierDismissible: false,
+    barrierColor: const Color(0x9909180E),
     builder: (_) => const PopScope(canPop: false, child: _SetNewPasswordDialog()),
   );
 }
@@ -88,85 +90,111 @@ class _SetNewPasswordDialogState extends State<_SetNewPasswordDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 28, 22, 22),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 56,
-                height: 56,
-                decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(14)),
-                child: const Icon(Icons.lock_reset_rounded, color: Colors.white, size: 26),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Set a New Password',
-              textAlign: TextAlign.center,
-              style: AppText.poppins(size: 19, weight: FontWeight.w800, color: AppColors.ink),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              "For your account's security, please set a new password to continue.",
-              textAlign: TextAlign.center,
-              style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3, height: 1.4),
-            ),
-            const SizedBox(height: 20),
-            _passwordField(_new, 'New Password', enabled: !_saving),
-            const SizedBox(height: 10),
-            _passwordField(_confirm, 'Confirm New Password', enabled: !_saving, onSubmit: (_) => _update()),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(_error!, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.danger)),
-            ],
-            const SizedBox(height: 20),
-            SizedBox(
-              height: 48,
-              child: ElevatedButton(
-                onPressed: _saving ? null : _update,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-                child: _saving
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white))
-                    : Text('Update Password', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-              ),
-            ),
-          ],
+    // The prototype's blocking `.dlg`: title, a tinted lock tile, the
+    // note, two labelled fields and the button.
+    return _ProtoDialog(
+      children: [
+        Text('Set a New Password', style: _title),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Container(
+            width: 48,
+            height: 48,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(16)),
+            child: const Icon(Icons.lock_outline_rounded, color: AppColors.evaGreenDeep, size: 22),
+          ),
         ),
-      ),
+        const SizedBox(height: 12),
+        Text(
+          "For your account's security, please set a new password to continue.",
+          style: _sans(12.5, color: AppColors.ink2, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        _passwordField(_new, 'New Password', enabled: !_saving),
+        const SizedBox(height: 12),
+        _passwordField(_confirm, 'Confirm New Password', enabled: !_saving, onSubmit: (_) => _update()),
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Text(_error!, style: _sans(11.5, w: 600, color: AppColors.danger)),
+        ],
+        const SizedBox(height: 12),
+        ProtoButton('Update Password', block: true, busy: _saving, onTap: _saving ? null : _update),
+      ],
     );
   }
 }
 
+/// A labelled password `.field`: small bold label, 48px `.input`.
 Widget _passwordField(TextEditingController c, String hint, {bool enabled = true, ValueChanged<String>? onSubmit}) {
-  return TextField(
-    controller: c,
-    obscureText: true,
-    enabled: enabled,
-    onSubmitted: onSubmit,
-    style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-    decoration: InputDecoration(
-      hintText: hint,
-      prefixIcon: const Icon(Icons.lock_outline_rounded, size: 18, color: AppColors.ink3),
-      filled: true,
-      fillColor: AppColors.surface2,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-      disabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-    ),
+  OutlineInputBorder border(Color color) =>
+      OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: color, width: 1.5));
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text(hint, style: _sans(12, w: 700, color: AppColors.ink2)),
+      const SizedBox(height: 6),
+      TextField(
+        controller: c,
+        obscureText: true,
+        enabled: enabled,
+        onSubmitted: onSubmit,
+        cursorColor: AppColors.evaGreen,
+        style: _sans(14),
+        decoration: InputDecoration(
+          isDense: true,
+          filled: true,
+          fillColor: Colors.white,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+          border: border(AppColors.line),
+          enabledBorder: border(AppColors.line),
+          disabledBorder: border(AppColors.line),
+          focusedBorder: border(AppColors.evaGreen),
+        ),
+      ),
+    ],
   );
+}
+
+/// Text in the app's text font at the prototype's CSS weight. (AppText.sans
+/// draws every weight one step lighter, so 700 is asked for as w800.)
+TextStyle _sans(double size, {int w = 400, Color color = AppColors.ink, double? height}) => AppText.sans(
+      size: size,
+      weight: w >= 700 ? FontWeight.w800 : (w == 600 ? FontWeight.w700 : (w == 500 ? FontWeight.w500 : FontWeight.w400)),
+      color: color,
+      height: height,
+    );
+
+/// `.dlg > b`: the dialog title in the heading font.
+final TextStyle _title = AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4);
+
+/// The prototype's `.dlg`: white, radius 24, 22px padding, at most 340 wide.
+class _ProtoDialog extends StatelessWidget {
+  final List<Widget> children;
+  const _ProtoDialog({required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      insetPadding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Blocking dialog for a 403 `PASSWORD_EXPIRED`, as on my.askeva.io: the
@@ -177,6 +205,7 @@ Future<void> showPasswordExpiredDialog(BuildContext context) {
   return showDialog<void>(
     context: context,
     barrierDismissible: false,
+    barrierColor: const Color(0x9909180E),
     builder: (_) => const PopScope(canPop: false, child: _PasswordExpiredDialog()),
   );
 }
@@ -233,110 +262,66 @@ class _PasswordExpiredDialogState extends State<_PasswordExpiredDialog> {
   @override
   Widget build(BuildContext context) {
     final isMainAccount = AppScope.of(context).session.role == 'client';
-    return Dialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 26, 22, 22),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              isMainAccount ? 'Change Password' : 'Password Update Alert!',
-              style: AppText.poppins(size: 19, weight: FontWeight.w800, color: AppColors.ink),
-            ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFFDE7),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFFFF59D)),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(Icons.warning_amber_rounded, color: Color(0xFFFBC02D), size: 20),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          isMainAccount ? 'Your password has expired.' : 'For security concern password update is required.',
-                          style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          isMainAccount
-                              ? 'For security reasons, you must update your password every 30 days to continue using the application.'
-                              : 'Contact SuperAdmin to update Main Account login password.',
-                          style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3, height: 1.4),
-                        ),
-                      ],
+    return _ProtoDialog(
+      children: [
+        Text(isMainAccount ? 'Change Password' : 'Password Update Alert!', style: _title),
+        const SizedBox(height: 12),
+        // An amber note box.
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: ProtoPal.amber.$1, borderRadius: BorderRadius.circular(14)),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.warning_amber_rounded, color: ProtoPal.amber.$2, size: 18),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isMainAccount ? 'Your password has expired.' : 'For security concern password update is required.',
+                      style: _sans(12.5, w: 700, color: AppColors.ink),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            if (isMainAccount) ...[
-              const SizedBox(height: 16),
-              _passwordField(_old, 'Current password', enabled: !_saving),
-              const SizedBox(height: 10),
-              _passwordField(_new, 'New password', enabled: !_saving),
-              const SizedBox(height: 10),
-              _passwordField(_confirm, 'Confirm new password', enabled: !_saving),
-            ],
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(_error!, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.danger)),
-            ],
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: SizedBox(
-                    height: 48,
-                    child: ElevatedButton(
-                      onPressed: _saving ? null : _logout,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFF0F3EF),
-                        foregroundColor: AppColors.ink,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      ),
-                      child: Text('Logout', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
+                    const SizedBox(height: 4),
+                    Text(
+                      isMainAccount
+                          ? 'For security reasons, you must update your password every 30 days to continue using the application.'
+                          : 'Contact SuperAdmin to update Main Account login password.',
+                      style: _sans(11.5, color: ProtoPal.amber.$2, height: 1.45),
                     ),
-                  ),
+                  ],
                 ),
-                if (isMainAccount) ...[
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 2,
-                    child: SizedBox(
-                      height: 48,
-                      child: ElevatedButton(
-                        onPressed: _saving ? null : _update,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          foregroundColor: Colors.white,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                        ),
-                        child: _saving
-                            ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white))
-                            : Text('Update Password', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
+              ),
+            ],
+          ),
+        ),
+        if (isMainAccount) ...[
+          const SizedBox(height: 12),
+          _passwordField(_old, 'Current password', enabled: !_saving),
+          const SizedBox(height: 12),
+          _passwordField(_new, 'New password', enabled: !_saving),
+          const SizedBox(height: 12),
+          _passwordField(_confirm, 'Confirm new password', enabled: !_saving),
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Text(_error!, style: _sans(11.5, w: 600, color: AppColors.danger)),
+        ],
+        const SizedBox(height: 14),
+        Row(
+          children: [
+            Expanded(child: ProtoButton.soft('Logout', block: true, onTap: _saving ? null : _logout)),
+            if (isMainAccount) ...[
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: ProtoButton('Update Password', block: true, busy: _saving, onTap: _saving ? null : _update),
+              ),
+            ],
           ],
         ),
-      ),
+      ],
     );
   }
 

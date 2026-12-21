@@ -359,8 +359,9 @@ class ChatRepository {
   }
 
   /// POST /v1/chat/bulk-block  { contacts: [{ countryCode, mobile }] }
-  Future<void> bulkBlock(List<Map<String, String>> contacts) async {
-    await client.post('/chat/bulk-block', body: {'contacts': contacts});
+  Future<BulkBlockResult> bulkBlock(List<Map<String, String>> contacts) async {
+    final res = await client.post('/chat/bulk-block', body: {'contacts': contacts});
+    return BulkBlockResult.fromResponse(res);
   }
 
   /// POST /v1/chat/addnotes  { number, note: { note, username, email } }
@@ -657,5 +658,92 @@ class ChatRepository {
       contentType: contentType,
     );
     return (res['fileUrl'] ?? res['data']?['fileUrl'] ?? '').toString();
+  }
+}
+
+/// Parsed response from `POST /v1/chat/bulk-block`.
+class BulkBlockResult {
+  final bool success;
+  final int? blockedCount;
+  final int? failedCount;
+  final String? message;
+
+  const BulkBlockResult({
+    required this.success,
+    this.blockedCount,
+    this.failedCount,
+    this.message,
+  });
+
+  factory BulkBlockResult.fromResponse(dynamic res) {
+    if (res is! Map) {
+      return const BulkBlockResult(success: true);
+    }
+    final map = res.cast<String, dynamic>();
+    final data = map['data'] is Map ? (map['data'] as Map).cast<String, dynamic>() : null;
+    final result = map['result'] is Map ? (map['result'] as Map).cast<String, dynamic>() : null;
+    final summary = map['summary'] is Map ? (map['summary'] as Map).cast<String, dynamic>() : null;
+    final sources = [map, ?data, ?result, ?summary];
+
+    bool success = true;
+    for (final s in sources) {
+      if (s['success'] == false || s['status'] == false || s['ok'] == false) {
+        success = false;
+        break;
+      }
+    }
+
+    int? pickInt(List<String> keys) {
+      for (final s in sources) {
+        for (final k in keys) {
+          final v = s[k];
+          if (v is num) return v.toInt();
+          if (v is String) {
+            final parsed = int.tryParse(v.trim());
+            if (parsed != null) return parsed;
+          }
+          if (v is List) return v.length;
+        }
+      }
+      return null;
+    }
+
+    final blockedCount = pickInt(const [
+      'blockedCount',
+      'blocked',
+      'successCount',
+      'modifiedCount',
+      'updatedCount',
+      'upsertedCount',
+      'matchedCount',
+      'count',
+      'blockedContacts',
+      'updated',
+    ]);
+
+    final failedCount = pickInt(const [
+      'failedCount',
+      'failed',
+      'errorCount',
+      'skippedCount',
+      'failedContacts',
+      'errors',
+    ]);
+
+    String? message;
+    for (final s in sources) {
+      final raw = s['message'] ?? s['msg'] ?? s['error'];
+      if (raw is String && raw.trim().isNotEmpty) {
+        message = raw.trim();
+        break;
+      }
+    }
+
+    return BulkBlockResult(
+      success: success,
+      blockedCount: blockedCount,
+      failedCount: failedCount,
+      message: message,
+    );
   }
 }

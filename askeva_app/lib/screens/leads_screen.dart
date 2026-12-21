@@ -9,7 +9,6 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 
@@ -29,8 +28,14 @@ import '../widgets/async_view.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart';
 import '../widgets/donut_chart.dart';
+import '../widgets/lead_company_analytics.dart';
+import '../widgets/lead_trend_chart.dart';
 import '../widgets/leads_extra.dart';
 import '../widgets/leads_sheets.dart';
+import '../widgets/leads_table.dart';
+import '../widgets/list_pager.dart';
+import '../widgets/media_viewer.dart' show downloadMedia, kSampleContactsCsvUrl;
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
 
 class LeadsScreen extends StatefulWidget {
@@ -42,11 +47,16 @@ class LeadsScreen extends StatefulWidget {
 
 class _LeadsScreenState extends State<LeadsScreen> {
   String? _selectedLeadStatus;
-  int _top = 1; // 0 Dashboard, 1 Leads, 2 Settings
+  // Opens on Dashboard; anyone without it lands on their first allowed tab.
+  int _top = 0; // 0 Dashboard, 1 Leads, 2 Settings
   int _sub = 0; // 0 Leads, 1 Companies, 2 Customers
   int _dashboardSub = 0; // 0 Overview, 1 Performance
   int _settingsSub = 0; // 0 Reminders, 1 Configuration, 2 Webhook, 3 Quick Reply
-  bool _kanban = false;
+  bool _kanban = false; // false = Table View (the web's default), true = Kanban View
+  int _tablePage = 1;
+  int _tablePageSize = 10;
+  /// Lead Settings › Lead Fields, for the table's "Display in Table" columns.
+  List<Map<String, dynamic>> _leadFieldsCfg = const [];
 
   final _searchCtrl = TextEditingController();
   String _query = '';
@@ -69,12 +79,12 @@ class _LeadsScreenState extends State<LeadsScreen> {
   Future<AnalyticsDto>? _perfFuture;
 
   LeadFilter _filter = LeadFilter.empty;
-  bool _selectMode = false;
   final Set<String> _selected = {};
   final Map<String, int> _lifecycle = {}; // leadId -> 0 active / 1 at-risk / 2 churned
   final Map<String, String> _statusOverride = {}; // leadId -> kanban status label
 
   List<String> _leadAgentEmails = [];
+  List<Map<String, dynamic>> _leadAgentsRaw = const [];
 
   List<String> _agentNames() => _leadAgentEmails;
   List<String> _companyNames(LeadsPage p) => (p.leads.map((l) => l.company).where((c) => c.trim().isNotEmpty).toSet().toList()..sort());
@@ -84,8 +94,11 @@ class _LeadsScreenState extends State<LeadsScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _future ??= _load();
-    _overviewFuture ??= _loadOverview();
-    _perfFuture ??= _loadPerf();
+    // The dashboard futures start before their tab is shown; until then no
+    // one listens, so a failed request surfaced as an uncaught error. The
+    // dashboard's AsyncView still receives (and shows) the error.
+    _overviewFuture ??= _loadOverview()..ignore();
+    _perfFuture ??= _loadPerf()..ignore();
   }
 
   List<Map<String, dynamic>> _offlineCards = [];
@@ -104,10 +117,20 @@ class _LeadsScreenState extends State<LeadsScreen> {
 
     // Load lead-permitted agents for assignment / reminder / filter dropdowns
     _loadLeadAgents();
+    _loadLeadFieldsCfg();
 
     final page = await repo.fetchLeads(q: _query, limit: 500);
     kTotalLeadsCount.value = page.total;
     return page;
+  }
+
+  /// Loads Lead Settings › Lead Fields for the table's columns; the table
+  /// falls back to its main columns if this fails.
+  Future<void> _loadLeadFieldsCfg() async {
+    try {
+      final fields = await AppScope.of(context).leads.fetchLeadFields();
+      if (mounted) setState(() => _leadFieldsCfg = fields);
+    } catch (_) {}
   }
 
   /// Fetch only agents who have Leads module access and cache in [_leadAgentEmails].
@@ -126,7 +149,12 @@ class _LeadsScreenState extends State<LeadsScreen> {
         }
       }
 
-      if (mounted) setState(() => _leadAgentEmails = names);
+      if (mounted) {
+        setState(() {
+          _leadAgentEmails = names;
+          _leadAgentsRaw = agentsData;
+        });
+      }
     } catch (_) {}
   }
 
@@ -190,6 +218,7 @@ class _LeadsScreenState extends State<LeadsScreen> {
       if (!mounted) return;
       setState(() {
         _query = v.trim();
+        _tablePage = 1;
         _future = _load();
       });
     });
@@ -229,19 +258,24 @@ class _LeadsScreenState extends State<LeadsScreen> {
               valueListenable: kNotificationUnreadCount,
               builder: (context, count, _) {
                 if (count == 0) return const SizedBox.shrink();
+                // `.hbadge.red`. It sits over the bell, so taps must go
+                // through it to the bell, as on the Dashboard.
                 return Positioned(
-                  right: -2,
-                  top: -2,
-                  child: Container(
-                    width: 18,
-                    height: 18,
+                  right: 2,
+                  top: 3,
+                  child: IgnorePointer(
+                    child: Container(
+                    constraints: const BoxConstraints(minWidth: 20),
+                    height: 20,
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: AppColors.danger,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 1.5),
+                      color: const Color(0xFFEF4444),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: Colors.white, width: 2),
                     ),
-                    child: Text('$count', style: AppText.poppins(size: 10, weight: FontWeight.w800, color: Colors.white)),
+                    child: Text('$count', style: AppText.sans(size: 10, weight: FontWeight.w800, color: Colors.white)),
+                  ),
                   ),
                 );
               },
@@ -249,72 +283,72 @@ class _LeadsScreenState extends State<LeadsScreen> {
           ],
         ),
       ],
-      headerChild: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      // The prototype puts the tabs on the sheet: text tabs (Dashboard /
+      // Leads / Settings) and the sub-tab chips under them, both fixed while
+      // the content scrolls underneath.
+      sheet: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          GreenSegmented(
-            items: [for (final i in tabs) const ['Dashboard', 'Leads', 'Settings'][i]],
-            selected: tabs.indexOf(_top),
-            onChanged: (i) => setState(() => _top = tabs[i]),
+          if (tabs.length > 1)
+            AppTabBar(
+              tabs: [for (final i in tabs) const ['Dashboard', 'Leads', 'Settings'][i]],
+              selected: tabs.indexOf(_top),
+              onChanged: (i) => setState(() => _top = tabs[i]),
+            ),
+          _subTabs(tabs.length > 1),
+          Expanded(
+            child: _top == 2
+                ? LeadsSettingsView(tab: _settingsSub, onChanged: (i) => setState(() => _settingsSub = i))
+                : _top == 0
+                    ? _dashboardView()
+                    : Stack(
+                        children: [
+                          RefreshIndicator(
+                            color: AppColors.evaGreen,
+                            onRefresh: () async => _reload(),
+                            child: AsyncView<LeadsPage>(
+                              future: _future,
+                              onRetry: _reload,
+                              keepDataWhileLoading: true,
+                              loading: const SkeletonList(lines: 3, dividers: false, padding: EdgeInsets.only(top: 8)),
+                              builder: (page) {
+                                _page = page;
+                                return switch (_sub) {
+                                  1 => _companies(page),
+                                  2 => _customers(page),
+                                  _ => _leads(page),
+                                };
+                              },
+                            ),
+                          ),
+                          if (_sub == 0 && _selected.isEmpty)
+                            Positioned(
+                              right: 18,
+                              bottom: 22,
+                              child: _Fab(onTap: _openNewLead),
+                            ),
+                        ],
+                      ),
           ),
-          if (_top == 1) ...[
-            if (tabs.length > 1) const SizedBox(height: 14),
-            GreenChipTabs(
-              items: const ['Leads', 'Companies', 'Customers'],
-              selected: _sub,
-              onChanged: (i) => setState(() => _sub = i),
-            ),
-          ],
-          if (_top == 0) ...[
-            if (tabs.length > 1) const SizedBox(height: 14),
-            GreenChipTabs(
-              items: const ['Overview', 'Performance'],
-              selected: _dashboardSub,
-              onChanged: (i) => setState(() => _dashboardSub = i),
-            ),
-          ],
-          if (_top == 2) ...[
-            if (tabs.length > 1) const SizedBox(height: 14),
-            GreenChipTabs(
-              items: const ['Reminders', 'Configuration', 'Webhook', 'Quick Reply', 'Assignment Mode'],
-              icons: const [Icons.notifications_none_rounded, Icons.settings_outlined, Icons.link_rounded, Icons.chat_outlined, Icons.manage_accounts_outlined],
-              selected: _settingsSub,
-              onChanged: (i) => setState(() => _settingsSub = i),
-            ),
-          ],
         ],
       ),
-      sheet: _top == 2
-          ? LeadsSettingsView(tab: _settingsSub, onChanged: (i) => setState(() => _settingsSub = i))
-          : _top == 0
-              ? _dashboardView()
-              : Stack(
-                  children: [
-                    RefreshIndicator(
-                      color: AppColors.evaGreen,
-                      onRefresh: () async => _reload(),
-                      child: AsyncView<LeadsPage>(
-                        future: _future,
-                        onRetry: _reload,
-                        loading: const SkeletonList(lines: 3, dividers: false, padding: EdgeInsets.only(top: 8)),
-                        builder: (page) {
-                          _page = page;
-                          return switch (_sub) {
-                            1 => _companies(page),
-                            2 => _customers(page),
-                            _ => _leads(page),
-                          };
-                        },
-                      ),
-                    ),
-                    if (_sub == 0 && !_selectMode)
-                      Positioned(
-                        right: 18,
-                        bottom: 18,
-                        child: _Fab(onTap: _openNewLead),
-                      ),
-                  ],
-                ),
+    );
+  }
+
+  /// `chipTabs()`: the sub-tabs of the selected section, as chips.
+  Widget _subTabs(bool underTabs) {
+    final (items, selected, onChanged) = switch (_top) {
+      0 => (const ['Overview', 'Performance'], _dashboardSub, (int i) => setState(() => _dashboardSub = i)),
+      2 => (const ['Reminders', 'Configuration', 'Webhook', 'Quick Reply', 'Assignment Mode'], _settingsSub, (int i) => setState(() => _settingsSub = i)),
+      _ => (const ['Leads', 'Companies', 'Customers'], _sub, (int i) => setState(() => _sub = i)),
+    };
+    return ProtoChipRow(
+      // AppTabBar is a little taller than the prototype's tab row; the
+      // smaller top gap puts the chips where the prototype has them.
+      padding: EdgeInsets.fromLTRB(16, underTabs ? 5 : 4, 16, 8),
+      chips: [
+        for (var i = 0; i < items.length; i++) ProtoChip(label: items[i], selected: i == selected, onTap: () => onChanged(i)),
+      ],
     );
   }
 
@@ -392,21 +426,19 @@ class _LeadsScreenState extends State<LeadsScreen> {
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Delete Leads', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text('Permanently delete ${ids.length} selected lead${ids.length == 1 ? '' : 's'}? This action cannot be undone.', style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2)),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2))),
-          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text('Delete', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.danger))),
-        ],
+      builder: (ctx) => protoConfirmDialog(
+        title: 'Delete Leads',
+        text: 'Permanently delete ${ids.length} selected lead${ids.length == 1 ? '' : 's'}? This action cannot be undone.',
+        cancelLabel: 'Cancel',
+        onCancel: () => Navigator.of(ctx).pop(false),
+        okLabel: 'Delete',
+        onOk: () => Navigator.of(ctx).pop(true),
+        danger: true,
       ),
     );
     if (ok != true) return;
 
-    setState(() {
-      _selectMode = false;
-      _selected.clear();
-    });
+    setState(() => _selected.clear());
 
     final repo = AppScope.of(context).leads;
     try {
@@ -419,62 +451,48 @@ class _LeadsScreenState extends State<LeadsScreen> {
     }
   }
 
+  /// Bulk Update, as on the web: each lead gets `{status?, assigned,
+  /// assignedAgent}` (converted leads keep their status), and the lead's chat
+  /// is assigned to the agent too.
   void _bulkUpdate(List<LeadDto> all) {
-    final selectedLeads = all.where((l) => _selected.contains(l.id)).toList();
-    final hasConverted = selectedLeads.any(_isLeadConverted);
-    final allConverted = selectedLeads.isNotEmpty && selectedLeads.every(_isLeadConverted);
-    final hasNonNew = selectedLeads.any((l) => _displayStatus(l).label != 'New Lead' && _displayStatus(l).label != 'New');
+    final pool = _page?.leads ?? all;
+    final selectedLeads = pool.where((l) => _selected.contains(l.id)).toList();
+    final converted = selectedLeads.where(_isLeadConverted).toList();
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => SingleChildScrollView(
+      builder: (sheetCtx) => SingleChildScrollView(
         child: Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+          padding: EdgeInsets.only(bottom: MediaQuery.of(sheetCtx).viewInsets.bottom),
           child: _BulkUpdateSheet(
-            selectedCount: _selected.length,
-            agents: _agentNames(),
-            hasConvertedLeads: hasConverted,
-            allConvertedLeads: allConverted,
-            hasNonNewLeads: hasNonNew,
+            selectedCount: selectedLeads.length,
+            convertedCount: converted.length,
+            agents: _bulkAgentEmails(),
+            statuses: bulkStatusChoices(_leadFieldsCfg),
             onApply: (status, agent) async {
-              String? backendStatus;
-              if (status != null) {
-                backendStatus = switch (status) {
-                  'New' => 'New Lead',
-                  'Customer' => 'Converted',
-                  _ => status,
-                };
-              }
-              
-              setState(() => _selectMode = false);
-              final repo = AppScope.of(context).leads;
-              final idsToUpdate = List<String>.from(_selected);
-              _selected.clear();
-              
-              _snack('Updating ${idsToUpdate.length} leads...');
-              
-              for (final id in idsToUpdate) {
-                final leadObj = all.firstWhere((l) => l.id == id, orElse: () => selectedLeads.first);
-                final Map<String, dynamic> body = {};
-                if (backendStatus != null && !_isLeadConverted(leadObj)) {
-                  body['status'] = backendStatus;
-                }
-                if (agent != null) body['assignedTo'] = agent;
-                if (body.isNotEmpty) {
-                  try {
-                    await repo.updateLead(id, body);
-                  } catch (_) {}
+              if (status != null && converted.isNotEmpty) {
+                final ok = await showDialog<bool>(
+                  context: sheetCtx,
+                  builder: (ctx) => protoConfirmDialog(
+                    title: 'Warning: Converted Leads Detected',
+                    text: '${converted.length} of the selected leads are already converted and cannot have their status changed. '
+                        'Do you want to proceed with updating the remaining leads?',
+                    cancelLabel: 'Cancel',
+                    onCancel: () => Navigator.of(ctx).pop(false),
+                    okLabel: 'Yes, Continue',
+                    onOk: () => Navigator.of(ctx).pop(true),
+                  ),
+                );
+                if (ok != true) return false;
+                if (agent == null && selectedLeads.length == converted.length) {
+                  if (mounted) appToast(context, 'No leads available to update (all selected leads are converted)', isError: true);
+                  return true;
                 }
               }
-              
-              if (hasConverted && backendStatus != null) {
-                _snack('Bulk update complete (converted customer statuses preserved)');
-              } else {
-                _snack('Bulk update complete');
-              }
-              _reload();
+              await _runBulkUpdate(selectedLeads, status, agent);
+              return true;
             },
           ),
         ),
@@ -482,30 +500,100 @@ class _LeadsScreenState extends State<LeadsScreen> {
     );
   }
 
+  Future<void> _runBulkUpdate(List<LeadDto> leads, String? status, String? agent) async {
+    final repo = AppScope.of(context).leads;
+    var statusDone = 0, statusFailed = 0, assignDone = 0, assignFailed = 0;
+    final skipped = status == null ? 0 : leads.where(_isLeadConverted).length;
+    for (final l in leads) {
+      final keepStatus = _isLeadConverted(l);
+      final body = <String, dynamic>{
+        if (status != null && !keepStatus) 'status': status,
+        if (agent != null) ...{'assigned': agent, 'assignedAgent': agent},
+      };
+      if (body.isEmpty) continue;
+      try {
+        await repo.updateLead(l.id, body);
+        if (body.containsKey('status')) statusDone++;
+        if (agent != null) {
+          assignDone++;
+          await _assignLeadChat(agent, l);
+        }
+      } catch (_) {
+        if (body.containsKey('status')) statusFailed++;
+        if (agent != null) assignFailed++;
+      }
+    }
+    if (!mounted) return;
+    setState(() => _selected.clear());
+    final msg = bulkUpdateMessage(statusUpdated: statusDone, status: status, assigned: assignDone, agent: agent, skipped: skipped);
+    if (msg.isNotEmpty) appToast(context, msg, isSuccess: true);
+    final failed = math.max(statusFailed, assignFailed);
+    if (failed > 0) appToast(context, 'Failed to update $failed lead${failed > 1 ? 's' : ''}', isError: true);
+    _reload();
+  }
+
+  /// As the web does after assigning: give the lead's chat to the agent, but
+  /// only for agents (not superadmins) with Leads access.
+  Future<void> _assignLeadChat(String email, LeadDto l) async {
+    final mobile = '${l.rawJson?['fullMobile'] ?? ''}'.trim().isNotEmpty
+        ? '${l.rawJson!['fullMobile']}'.trim()
+        : '${l.countryCode}${l.mobile}'.replaceAll(RegExp(r'[^\d]'), '');
+    if (mobile.isEmpty) return;
+    final a = _leadAgentsRaw.firstWhere((x) => '${x['email'] ?? ''}' == email, orElse: () => const {});
+    final id = '${a['_id'] ?? a['id'] ?? ''}';
+    final type = a['agentType'];
+    if (id.isEmpty || a['role'] != 'agent' || !(type is Map && type['leads'] == true)) return;
+    try {
+      await AppScope.of(context).chat.assignAgents(mobile, [id]);
+    } catch (_) {}
+  }
+
+  /// The web's assignee list: the email of every superadmin or Leads agent.
+  List<String> _bulkAgentEmails() {
+    final out = <String>[];
+    for (final a in _leadAgentsRaw) {
+      final email = '${a['email'] ?? ''}'.trim();
+      if (email.isEmpty || out.contains(email)) continue;
+      final type = a['agentType'];
+      if (a['role'] == 'superadmin' || (type is Map && type['leads'] == true)) out.add(email);
+    }
+    // If the server's agent records lack those flags, use the app's Leads check.
+    if (out.isEmpty) {
+      for (final a in _leadAgentsRaw) {
+        final email = '${a['email'] ?? ''}'.trim();
+        if (email.isNotEmpty && !out.contains(email) && isLeadPermittedAgent(a)) out.add(email);
+      }
+    }
+    return out;
+  }
+
   Widget _buildOfflineCardsBanner() {
     if (_offlineCards.isEmpty) return const SizedBox.shrink();
+    // `.offbanner`: amber strip with a scan icon and a small primary button.
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF8E1),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.amber.shade400),
+        color: const Color(0xFFFBF1D8),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
-          const Icon(Icons.wifi_off_rounded, color: Colors.amber, size: 18),
-          const SizedBox(width: 8),
+          const Icon(Icons.qr_code_scanner_rounded, color: Color(0xFF7A5304), size: 18),
+          const SizedBox(width: 10),
           Expanded(
             child: Text(
               '${_offlineCards.length} Offline Scanned Card(s)',
-              style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: Colors.amber.shade900),
+              style: AppText.sans(size: 15, weight: FontWeight.w700, color: const Color(0xFF7A5304)),
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          const SizedBox(width: 6),
-          ElevatedButton.icon(
-            onPressed: () async {
+          const SizedBox(width: 10),
+          ProtoButton(
+            'Sync Now',
+            small: true,
+            onTap: () async {
               final repo = AppScope.of(context).leads;
               final count = await repo.syncOfflineCards();
               if (mounted) {
@@ -517,16 +605,6 @@ class _LeadsScreenState extends State<LeadsScreen> {
                 _reload();
               }
             },
-            icon: const Icon(Icons.sync_rounded, size: 12, color: Colors.white),
-            label: Text('Sync Now', style: AppText.poppins(size: 11, weight: FontWeight.w800, color: Colors.white)),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.evaGreen,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
           ),
         ],
       ),
@@ -539,43 +617,31 @@ class _LeadsScreenState extends State<LeadsScreen> {
     return Stack(
       children: [
         ListView(
-          padding: EdgeInsets.fromLTRB(16, 14, 16, _selectMode ? 120 : 90),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, _selected.isNotEmpty ? 120 : 110),
           children: [
             _buildOfflineCardsBanner(),
             Row(
               children: [
                 Expanded(child: _searchField('Search leads')),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 _filtersButton(),
               ],
             ),
             if (_filter.activeCount > 0) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               _filterChips(),
             ],
             const SizedBox(height: 12),
-            SizedBox(
-              height: 40,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  _toolBtn(Icons.sync_rounded, 'Sync', () => _sync()),
-                  const SizedBox(width: 10),
-                  _toolBtn(Icons.description_outlined, 'Sample CSV', () => _downloadSampleCsv()),
-                  const SizedBox(width: 10),
-                  _toolBtn(Icons.download_rounded, 'Import', () => showImportWizard(context, onDone: () { _snack('Leads imported'); _reload(); })),
-                  const SizedBox(width: 10),
-                  _toolBtn(Icons.file_upload_outlined, 'Export', () => _exportLeads(filtered)),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
+            _toolRow([
+              _toolBtn(Icons.sync_rounded, 'Sync', () => _sync()),
+              _toolBtn(null, 'Sample CSV', () => _downloadSampleCsv()),
+              _toolBtn(Icons.file_upload_outlined, 'Import', () => showImportWizard(context, onDone: () { _snack('Leads imported'); _reload(); })),
+              _toolBtn(Icons.file_download_outlined, 'Export', () => _exportLeads(filtered)),
+            ]),
+            const SizedBox(height: 12),
             Row(
               children: [
-                Text('${filtered.length} leads', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                const Spacer(),
-                _selectPill(filtered),
-                const SizedBox(width: 10),
+                Expanded(child: Text('${filtered.length} leads', style: _countStyle)),
                 _viewToggle(),
               ],
             ),
@@ -584,75 +650,50 @@ class _LeadsScreenState extends State<LeadsScreen> {
               _emptyState()
             else if (_kanban)
               _kanbanView(filtered)
-            else
-              ...filtered.map(_leadCard),
-          ],
-        ),
-        if (_selectMode) Positioned(left: 0, right: 0, bottom: 0, child: _bulkBar(filtered)),
-      ],
-    );
-  }
-
-  Widget _emptyState() {
-    final hasFilters = _filter.activeCount > 0 || _query.isNotEmpty;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 20),
-      child: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 72,
-              height: 72,
-              alignment: Alignment.center,
-              decoration: const BoxDecoration(
-                color: AppColors.evaGreen50,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.search_off_rounded,
-                size: 34,
-                color: AppColors.evaGreenDeep,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'No leads found',
-              style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              hasFilters
-                  ? 'No leads match your active filters or search query.'
-                  : 'There are no leads created yet.',
-              textAlign: TextAlign.center,
-              style: AppText.poppins(size: 13, color: AppColors.ink3),
-            ),
-            if (hasFilters) ...[
-              const SizedBox(height: 16),
-              OutlinedButton.icon(
-                onPressed: () {
-                  setState(() {
-                    _filter = const LeadFilter();
-                    _query = '';
-                    _searchCtrl.clear();
-                  });
-                },
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: AppColors.evaGreen),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                ),
-                icon: const Icon(Icons.filter_alt_off_rounded, size: 16, color: AppColors.evaGreenDeep),
-                label: Text(
-                  'Clear Filters',
-                  style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                ),
+            else ...[
+              _tableView(filtered),
+              const SizedBox(height: 12),
+              ListPager(
+                total: filtered.length,
+                page: _tablePage,
+                pageSize: _tablePageSize,
+                noun: 'leads',
+                onPage: (p) => setState(() => _tablePage = p),
+                onPageSize: (n) => setState(() {
+                  _tablePageSize = n;
+                  _tablePage = 1;
+                }),
               ),
             ],
           ],
         ),
-      ),
+        if (!_kanban && _selected.isNotEmpty) Positioned(left: 0, right: 0, bottom: 0, child: _bulkBar(filtered)),
+      ],
+    );
+  }
+
+  /// The bold "N leads" / "N companies" line above a list.
+  static TextStyle get _countStyle => AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink);
+
+  Widget _emptyState() {
+    final hasFilters = _filter.activeCount > 0 || _query.isNotEmpty;
+    return ProtoEmptyState(
+      icon: Icons.search_rounded,
+      title: 'No leads found',
+      subtitle: hasFilters ? 'No leads match your active filters or search query.' : 'There are no leads created yet.',
+      action: hasFilters
+          ? ProtoButton.outline(
+              'Clear Filters',
+              small: true,
+              onTap: () {
+                setState(() {
+                  _filter = const LeadFilter();
+                  _query = '';
+                  _searchCtrl.clear();
+                });
+              },
+            )
+          : null,
     );
   }
 
@@ -675,175 +716,151 @@ class _LeadsScreenState extends State<LeadsScreen> {
           final safeBottom = MediaQuery.of(ctx).padding.bottom;
           final viewInsetBottom = MediaQuery.of(ctx).viewInsets.bottom;
           return Container(
-            decoration: const BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-            ),
-            padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + safeBottom + viewInsetBottom),
+            decoration: protoSheetDecoration,
+            padding: EdgeInsets.only(bottom: 20 + safeBottom + viewInsetBottom),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFFFF3E0),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.error_outline_rounded, color: Color(0xFFE65100), size: 18),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Sync WhatsApp Contacts',
-                          style: AppText.poppins(size: 16.5, weight: FontWeight.w800, color: AppColors.ink),
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        icon: const Icon(Icons.close_rounded, size: 20),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Text.rich(
-                    TextSpan(
+                  const ProtoSheetHandle(),
+                  ProtoSheetHeader('Sync WhatsApp Contacts', onClose: () => Navigator.of(ctx).pop()),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        TextSpan(
-                          text: 'This will sync all WhatsApp contacts with ',
-                          style: AppText.poppins(size: 13, color: AppColors.ink3, height: 1.4),
+                        const ProtoTile(Icons.error_outline_rounded, size: 46, radius: 16, pal: (Color(0xFFFDF1DD), Color(0xFFB36B00))),
+                        const SizedBox(height: 14),
+                        Text.rich(
+                          TextSpan(
+                            children: [
+                              TextSpan(
+                                text: 'This will sync all WhatsApp contacts with ',
+                                style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5),
+                              ),
+                              TextSpan(
+                                text: 'User Initiated Message',
+                                style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2, height: 1.5),
+                              ),
+                              TextSpan(
+                                text: ' as new leads.',
+                                style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5),
+                              ),
+                            ],
+                          ),
                         ),
-                        TextSpan(
-                          text: 'User Initiated Message',
-                          style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink),
+                        const SizedBox(height: 14),
+                        if (createdCount != null || skippedCount != null) ...[
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: AppColors.evaGreen50,
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(color: AppColors.evaGreen200),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Last Sync Results:',
+                                  style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink),
+                                ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    const Icon(Icons.check_rounded, size: 16, color: AppColors.evaGreenDark),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Created: ${createdCount ?? 0} leads',
+                                      style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    const Icon(Icons.subdirectory_arrow_right_rounded, size: 16, color: AppColors.ink3),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Skipped: ${skippedCount ?? 0} duplicates',
+                                      style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                        ],
+                        Text(
+                          'Note: Only unique contacts will be created as leads. Existing contacts will be skipped.',
+                          style: ProtoText.t3(),
                         ),
-                        TextSpan(
-                          text: ' as new leads.',
-                          style: AppText.poppins(size: 13, color: AppColors.ink3, height: 1.4),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            SizedBox(
+                              width: 26,
+                              child: Checkbox(
+                                value: sendAlert,
+                                activeColor: AppColors.evaGreen,
+                                side: const BorderSide(color: Color(0xFFC9D2C6), width: 1.5),
+                                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                visualDensity: VisualDensity.compact,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                                onChanged: (v) => setSheetState(() => sendAlert = v ?? false),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Send New Lead Alerts to the synced leads',
+                                style: AppText.sans(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ProtoButton.soft('Cancel', onTap: () => Navigator.of(ctx).pop()),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ProtoButton(
+                                'Start Sync',
+                                busy: syncing,
+                                onTap: syncing
+                                    ? null
+                                    : () async {
+                                        setSheetState(() => syncing = true);
+                                        try {
+                                          final res = await AppScope.of(context).leads.syncWhatsAppContacts(sendAlert: sendAlert);
+                                          final created = (res['created'] ?? res['createdCount'] ?? res['newLeads'] ?? res['createdLeads'] ?? 0);
+                                          final skipped = (res['skipped'] ?? res['skippedCount'] ?? res['duplicates'] ?? 0);
+
+                                          setSheetState(() {
+                                            createdCount = int.tryParse(created.toString()) ?? 0;
+                                            skippedCount = int.tryParse(skipped.toString()) ?? 0;
+                                            syncing = false;
+                                          });
+
+                                          _snack('Sync completed! $createdCount created, $skippedCount skipped.');
+                                          _reload();
+                                        } catch (e) {
+                                          setSheetState(() => syncing = false);
+                                          _snack('Sync failed: $e');
+                                        }
+                                      },
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  if (createdCount != null || skippedCount != null) ...[
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF3FDF3),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.evaGreen200),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Last Sync Results:',
-                            style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              const Icon(Icons.check_rounded, size: 16, color: AppColors.evaGreenDeep),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Created: ${createdCount ?? 0} leads',
-                                style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              const Icon(Icons.subdirectory_arrow_right_rounded, size: 16, color: AppColors.ink3),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Skipped: ${skippedCount ?? 0} duplicates',
-                                style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
-                  Text(
-                    'Note: Only unique contacts will be created as leads. Existing contacts will be skipped.',
-                    style: AppText.poppins(size: 11.5, color: AppColors.ink4, height: 1.3),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Checkbox(
-                        value: sendAlert,
-                        activeColor: AppColors.evaGreen,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-                        onChanged: (v) => setSheetState(() => sendAlert = v ?? false),
-                      ),
-                      Expanded(
-                        child: Text(
-                          'Send New Lead Alerts to the synced leads',
-                          style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () => Navigator.of(ctx).pop(),
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: AppColors.line),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                          child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: ElevatedButton(
-                          onPressed: syncing
-                              ? null
-                              : () async {
-                                  setSheetState(() => syncing = true);
-                                  try {
-                                    final res = await AppScope.of(context).leads.syncWhatsAppContacts(sendAlert: sendAlert);
-                                    final created = (res['created'] ?? res['createdCount'] ?? res['newLeads'] ?? res['createdLeads'] ?? 0);
-                                    final skipped = (res['skipped'] ?? res['skippedCount'] ?? res['duplicates'] ?? 0);
-
-                                    setSheetState(() {
-                                      createdCount = int.tryParse(created.toString()) ?? 0;
-                                      skippedCount = int.tryParse(skipped.toString()) ?? 0;
-                                      syncing = false;
-                                    });
-
-                                    _snack('Sync completed! $createdCount created, $skippedCount skipped.');
-                                    _reload();
-                                  } catch (e) {
-                                    setSheetState(() => syncing = false);
-                                    _snack('Sync failed: $e');
-                                  }
-                                },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.evaGreen,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                          child: syncing
-                              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                              : Text('Start Sync', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
-                        ),
-                      ),
-                    ],
                   ),
                 ],
               ),
@@ -856,18 +873,8 @@ class _LeadsScreenState extends State<LeadsScreen> {
 
   void _snack(String msg) => appToast(context, msg);
 
-  Future<void> _downloadSampleCsv() async {
-    final url = Uri.parse('https://askeva.blr1.cdn.digitaloceanspaces.com/Samplecontact.csv');
-    try {
-      if (await canLaunchUrl(url)) {
-        await launchUrl(url, mode: LaunchMode.externalApplication);
-      } else {
-        _snack('Could not open download link');
-      }
-    } catch (_) {
-      _snack('Error launching download');
-    }
-  }
+  /// Saved straight to Downloads from inside the app, like Contacts.
+  Future<void> _downloadSampleCsv() => downloadMedia(context, kSampleContactsCsvUrl, fileName: 'Samplecontact.csv');
 
   Future<void> _exportLeads(List<LeadDto> filtered) async {
     if (filtered.isEmpty) {
@@ -914,18 +921,27 @@ class _LeadsScreenState extends State<LeadsScreen> {
     add(_filter.company, () => _filter.copyWith(company: null));
     add(_filter.assigned, () => _filter.copyWith(assigned: null));
     if (_filter.timePeriod != 'All time') chips.add((_filter.timePeriod, () => setState(() => _filter = _filter.copyWith(timePeriod: 'All time'))));
+    // `.rchip.green`: a 28px tinted chip with a remove cross.
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         for (final c in chips)
           Container(
-            padding: const EdgeInsets.fromLTRB(11, 6, 6, 6),
+            height: 28,
+            padding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
             decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(999), border: Border.all(color: AppColors.evaGreen200)),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(c.$1, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-              const SizedBox(width: 4),
-              InkWell(onTap: c.$2, child: const Icon(Icons.close_rounded, size: 14, color: AppColors.evaGreenDeep)),
+              Text(c.$1, style: AppText.sans(size: 11.5, weight: FontWeight.w600, color: AppColors.evaGreenDark)),
+              const SizedBox(width: 3),
+              InkWell(
+                onTap: c.$2,
+                customBorder: const CircleBorder(),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(Icons.close_rounded, size: 14, color: AppColors.evaGreenDark.withValues(alpha: 0.7)),
+                ),
+              ),
             ]),
           ),
       ],
@@ -933,29 +949,49 @@ class _LeadsScreenState extends State<LeadsScreen> {
   }
 
   Widget _bulkBar(List<LeadDto> filtered) {
-    return Container(
-      padding: EdgeInsets.fromLTRB(16, 12, 16, 12 + MediaQuery.of(context).padding.bottom),
-      decoration: BoxDecoration(color: AppColors.surface, border: const Border(top: BorderSide(color: AppColors.line)), boxShadow: AppColors.shadowMd),
-      child: Row(children: [
-        Text('${_selected.length} selected', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-        const Spacer(),
-        TextButton(
-          onPressed: () => setState(() {
-            if (_selected.length == filtered.length) {
-              _selected.clear();
-            } else {
-              _selected
-                ..clear()
-                ..addAll(filtered.map((l) => l.id));
-            }
-          }),
-          child: Text(_selected.length == filtered.length ? 'Deselect all' : 'Select all', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
+    // `.bulkbar`: a dark floating pill above the bottom edge.
+    return Padding(
+      padding: EdgeInsets.fromLTRB(12, 0, 12, 14 + MediaQuery.of(context).padding.bottom),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        decoration: BoxDecoration(
+          color: AppColors.ink,
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: const [BoxShadow(color: Color(0x5909180E), blurRadius: 30, offset: Offset(0, 14))],
         ),
-        const SizedBox(width: 4),
-        FilledButton(onPressed: _selected.isEmpty ? null : () => _bulkUpdate(filtered), style: FilledButton.styleFrom(backgroundColor: AppColors.evaGreen, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))), child: Text('Update', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white))),
-        const SizedBox(width: 8),
-        IconButton(onPressed: _selected.isEmpty ? null : () => _bulkDelete(filtered), icon: const Icon(Icons.delete_outline_rounded, color: AppColors.danger)),
-      ]),
+        child: Row(children: [
+          GestureDetector(
+            key: const ValueKey('leads-clear-selection'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(_selected.clear),
+            child: const Padding(padding: EdgeInsets.fromLTRB(0, 4, 10, 4), child: Icon(Icons.close_rounded, size: 18, color: Colors.white)),
+          ),
+          Text('${_selected.length} selected', style: AppText.sans(size: 15, weight: FontWeight.w700, color: Colors.white)),
+          const SizedBox(width: 10),
+          GestureDetector(
+            onTap: () => setState(() {
+              if (_selected.length == filtered.length) {
+                _selected.clear();
+              } else {
+                _selected
+                  ..clear()
+                  ..addAll(filtered.map((l) => l.id));
+              }
+            }),
+            child: Text(_selected.length == filtered.length ? 'Deselect all' : 'Select all',
+                style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaLimeGlow)),
+          ),
+          const Spacer(),
+          // As asked: bulk update only once two or more leads are picked.
+          if (_selected.isNotEmpty) ProtoButton('Bulk Update', small: true, onTap: () => _bulkUpdate(filtered)),
+          const SizedBox(width: 4),
+          IconButton(
+            onPressed: _selected.isEmpty ? null : () => _bulkDelete(filtered),
+            tooltip: 'Delete selected',
+            icon: const Icon(Icons.delete_outline_rounded, size: 20, color: Color(0xFFFF9C7A)),
+          ),
+        ]),
+      ),
     );
   }
 
@@ -973,18 +1009,72 @@ class _LeadsScreenState extends State<LeadsScreen> {
     );
   }
 
-  Widget _leadCard(LeadDto l) {
-    final selected = _selected.contains(l.id);
-    return _renderLeadCard(
-      context,
-      l,
-      selectMode: _selectMode,
-      selected: selected,
-      status: _displayStatus(l),
-      onTap: _selectMode
-          ? () => setState(() => selected ? _selected.remove(l.id) : _selected.add(l.id))
-          : () => _openActions(l),
+  /// Table View, like the web: the web's columns (following "Display in
+  /// Table"), 10 leads a page. Tapping a row opens the lead's actions.
+  Widget _tableView(List<LeadDto> filtered) {
+    final pageCount = pagerPageCount(filtered.length, _tablePageSize);
+    final page = _tablePage.clamp(1, pageCount);
+    return LeadsTable(
+      leads: pageSlice(filtered, page, _tablePageSize),
+      columns: leadTableColumns(_leadFieldsCfg),
+      showPosition: leadTableShowsPosition(_leadFieldsCfg),
+      firstSerial: (page - 1) * _tablePageSize + 1,
+      statusOf: (l) => _isLeadConverted(l) ? 'Converted' : (_statusOverride[l.id] ?? l.statusRaw),
+      selected: _selected,
+      onTap: _openActions,
+      onToggle: (l) => setState(() => _selected.contains(l.id) ? _selected.remove(l.id) : _selected.add(l.id)),
+      onToggleAll: (on) {
+        final ids = pageSlice(filtered, page, _tablePageSize).map((l) => l.id);
+        setState(() => on ? _selected.addAll(ids) : _selected.removeAll(ids));
+      },
+      onAction: _rowAction,
     );
+  }
+
+  /// The row's ⋮ menu, as on the web: Edit, Send Template, Delete.
+  void _rowAction(LeadDto l, String action) {
+    switch (action) {
+      case 'Edit':
+        final p = _page;
+        showLeadForm(
+          context,
+          lead: l,
+          companies: p == null ? const [] : _companyNames(p),
+          sources: p == null ? const [] : _sourceNames(p),
+          agents: _agentNames(),
+        ).then((ok) {
+          if (ok == true && mounted) _reload();
+        });
+      case 'Send Template':
+        showTemplateSheet(context, l);
+      case 'Delete':
+        _deleteOne(l);
+    }
+  }
+
+  Future<void> _deleteOne(LeadDto l) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => protoConfirmDialog(
+        title: 'Are you sure you want to delete this lead?',
+        text: 'This action cannot be undone.',
+        cancelLabel: 'No, cancel',
+        onCancel: () => Navigator.of(ctx).pop(false),
+        okLabel: 'Yes, delete it',
+        onOk: () => Navigator.of(ctx).pop(true),
+        danger: true,
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await AppScope.of(context).leads.deleteLead(l.id);
+      if (!mounted) return;
+      setState(() => _selected.remove(l.id));
+      appToast(context, 'Lead deleted successfully!');
+      _reload();
+    } catch (_) {
+      if (mounted) appToast(context, 'Failed to delete lead', isError: true);
+    }
   }
 
   Widget _kanbanView(List<LeadDto> leads) {
@@ -1009,26 +1099,26 @@ class _LeadsScreenState extends State<LeadsScreen> {
           final statusStyle = leadStatusFromString(status);
 
           return DragTarget<LeadDto>(
-            onWillAcceptWithDetails: (d) => _displayStatus(d.data).label != status,
+            onWillAcceptWithDetails: (d) => !_isLeadConverted(d.data) && _displayStatus(d.data).label != status,
             onAcceptWithDetails: (d) => _changeStatus(d.data, status),
             builder: (ctx, candidate, rejected) {
               final hovering = candidate.isNotEmpty;
-              return Container(
+              // `.kcol`: a page-coloured column (tinted with a green ring
+              // while a card hovers over it).
+              return AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
                 width: 250,
-                margin: const EdgeInsets.only(right: 12),
+                margin: const EdgeInsets.only(right: 10),
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: hovering ? AppColors.evaGreen50 : AppColors.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: hovering ? AppColors.evaGreen : AppColors.line,
-                    width: hovering ? 2 : 1,
-                  ),
+                  color: hovering ? AppColors.evaGreen50 : AppColors.surface2,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: hovering ? AppColors.evaGreen : Colors.transparent, width: 2),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Status Column Header
+                    // `.khead`: the status colour band with its count.
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                       decoration: BoxDecoration(
@@ -1038,53 +1128,55 @@ class _LeadsScreenState extends State<LeadsScreen> {
                       child: Row(
                         children: [
                           Container(
-                            width: 8,
-                            height: 8,
+                            width: 7,
+                            height: 7,
                             decoration: BoxDecoration(color: statusStyle.fg, shape: BoxShape.circle),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 6),
                           Expanded(
                             child: Text(
                               status,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: statusStyle.fg),
+                              style: AppText.sans(size: 15, weight: FontWeight.w700, color: statusStyle.fg),
                             ),
                           ),
                           const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              '${list.length}',
-                              style: AppText.poppins(size: 12, weight: FontWeight.w800, color: statusStyle.fg),
-                            ),
-                          ),
+                          ProtoPill('${list.length}', pal: (Colors.white, statusStyle.fg)),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
 
                     // Column Lead Cards List
                     Expanded(
                       child: list.isEmpty
-                          ? Center(
-                              child: Text(
-                                'Drop lead here',
-                                style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink4),
+                          ? Align(
+                              alignment: Alignment.topCenter,
+                              child: CustomPaint(
+                                painter: _DashedRRectPainter(),
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 8),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    'Drop lead here',
+                                    style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink3),
+                                  ),
+                                ),
                               ),
                             )
                           : ListView.builder(
+                              padding: EdgeInsets.zero,
                               itemCount: list.length,
                               itemBuilder: (ctx, i) {
                                 final l = list[i];
                                 final display = l.name.isEmpty ? l.mobile : l.name;
 
+                                // `.kcard`
                                 final cardContent = AppCard(
-                                  padding: const EdgeInsets.all(12),
+                                  padding: const EdgeInsets.all(10),
+                                  radius: 14,
                                   onTap: () => _openActions(l),
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1094,32 +1186,46 @@ class _LeadsScreenState extends State<LeadsScreen> {
                                           InitialsAvatar(
                                             initials: _initials(display),
                                             color: avatarColorFor(display),
-                                            size: 30,
-                                            radius: 9,
+                                            size: 32,
+                                            radius: 16,
                                           ),
                                           const SizedBox(width: 8),
                                           Expanded(
-                                            child: Text(
-                                              display,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  display,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink),
+                                                ),
+                                                Text(
+                                                  l.mobile,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: ProtoText.t3(),
+                                                ),
+                                              ],
                                             ),
                                           ),
                                         ],
                                       ),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        l.mobile,
-                                        style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
+                                      const SizedBox(height: 6),
+                                      Row(
+                                        children: [
+                                          const Icon(Icons.person_outline_rounded, size: 14, color: AppColors.ink3),
+                                          const SizedBox(width: 4),
+                                          Flexible(
+                                            child: Text(
+                                              l.assignedTo ?? 'Unassigned',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: ProtoText.t3(),
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        l.assignedTo ?? 'Unassigned',
-                                        style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink4),
-                                      ),
-                                      const SizedBox(height: 8),
-                                      const Divider(height: 1, color: AppColors.line),
                                       const SizedBox(height: 6),
                                       // Left-to-Right Status Change Buttons (Overflow-safe)
                                       Row(
@@ -1131,20 +1237,12 @@ class _LeadsScreenState extends State<LeadsScreen> {
                                                 borderRadius: BorderRadius.circular(6),
                                                 onTap: () => _changeStatus(l, cols[colIndex - 1]),
                                                 child: Padding(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                                  child: Row(
-                                                    mainAxisSize: MainAxisSize.min,
-                                                    children: [
-                                                      const Icon(Icons.chevron_left_rounded, size: 16, color: AppColors.ink3),
-                                                      Flexible(
-                                                        child: Text(
-                                                          cols[colIndex - 1],
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.ink3),
-                                                        ),
-                                                      ),
-                                                    ],
+                                                  padding: const EdgeInsets.symmetric(vertical: 2),
+                                                  child: Text(
+                                                    '‹ ${cols[colIndex - 1]}',
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3),
                                                   ),
                                                 ),
                                               ),
@@ -1157,21 +1255,12 @@ class _LeadsScreenState extends State<LeadsScreen> {
                                                 borderRadius: BorderRadius.circular(6),
                                                 onTap: () => _changeStatus(l, cols[colIndex + 1]),
                                                 child: Padding(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                                  child: Row(
-                                                    mainAxisSize: MainAxisSize.min,
-                                                    mainAxisAlignment: MainAxisAlignment.end,
-                                                    children: [
-                                                      Flexible(
-                                                        child: Text(
-                                                          cols[colIndex + 1],
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: AppText.poppins(size: 10.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                                                        ),
-                                                      ),
-                                                      const Icon(Icons.chevron_right_rounded, size: 16, color: AppColors.evaGreenDeep),
-                                                    ],
+                                                  padding: const EdgeInsets.symmetric(vertical: 2),
+                                                  child: Text(
+                                                    '${cols[colIndex + 1]} ›',
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark),
                                                   ),
                                                 ),
                                               ),
@@ -1184,8 +1273,13 @@ class _LeadsScreenState extends State<LeadsScreen> {
                                   ),
                                 );
 
+                                // A converted lead is a customer: its stage is
+                                // fixed, so its card can't be dragged.
+                                if (_isLeadConverted(l)) {
+                                  return Padding(padding: const EdgeInsets.only(bottom: 8), child: cardContent);
+                                }
                                 return Padding(
-                                  padding: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.only(bottom: 8),
                                   child: Draggable<LeadDto>(
                                     data: l,
                                     affinity: Axis.horizontal,
@@ -1269,101 +1363,79 @@ class _LeadsScreenState extends State<LeadsScreen> {
     }
     final entries = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 90),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
       children: [
         Row(
           children: [
             Expanded(child: _searchField('Search companies')),
-            const SizedBox(width: 10),
-            GestureDetector(onTap: _reload, child: _iconBtn(Icons.refresh_rounded, isLoading: _isReloading)),
+            const SizedBox(width: 8),
+            GestureDetector(onTap: _reload, child: _iconBtn(Icons.sync_rounded, isLoading: _isReloading)),
           ],
         ),
         const SizedBox(height: 12),
-        SizedBox(
-          height: 40,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            children: [
-              _toolBtn(Icons.download_rounded, 'Import Customers', () => showImportWizard(context, onDone: () { _snack('Customers imported'); _reload(); })),
-              const SizedBox(width: 10),
-              _toolBtn(Icons.description_outlined, 'Sample CSV', () => _downloadSampleCsv()),
-              const SizedBox(width: 10),
-              _toolBtn(Icons.file_upload_outlined, 'Export', () => _exportLeads(page.leads.where(_isLeadConverted).toList())),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        Text('${entries.length} companies', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),
+        _toolRow([
+          _toolBtn(Icons.file_upload_outlined, 'Import Customers', () => showImportWizard(context, asCustomers: true, onDone: () { _snack('Customers imported'); _reload(); })),
+        ]),
+        const SizedBox(height: 12),
+        Text('${entries.length} companies', style: _countStyle),
         const SizedBox(height: 12),
         if (entries.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 40),
-            child: Center(
-              child: Text(
-                'No companies found',
-                style: AppText.poppins(size: 14, color: AppColors.ink3, weight: FontWeight.w600),
-              ),
-            ),
-          )
+          const ProtoEmptyState(icon: Icons.apartment_rounded, title: 'No companies found')
         else
           ...entries.map((e) => Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: AppCard(
-                  padding: const EdgeInsets.all(15),
+                  padding: const EdgeInsets.all(14),
                   onTap: () {
                     final members = page.leads.where((l) => _isLeadConverted(l) && (l.company.trim().isEmpty ? 'No Company' : l.company.trim()) == e.key).toList();
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => _CompanyCustomersScreen(company: e.key, leads: members)));
-                },
-                child: Row(
-                  children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: AppColors.surface2,
-                        borderRadius: BorderRadius.circular(12),
+                    Navigator.of(context).push(MaterialPageRoute(builder: (_) => CompanyCustomersScreen(company: e.key, leads: members)));
+                  },
+                  child: Row(
+                    children: [
+                      const ProtoTile(Icons.apartment_rounded, size: 42, pal: (AppColors.surface3, AppColors.ink)),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(e.key, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
+                            const SizedBox(height: 1),
+                            Text('${e.value} customer(s)', style: ProtoText.t3()),
+                          ],
+                        ),
                       ),
-                      alignment: Alignment.center,
-                      child: const Icon(Icons.business_rounded, color: AppColors.evaGreenDeep, size: 22),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(e.key, style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-                          const SizedBox(height: 3),
-                          Text('${e.value} customer${e.value == 1 ? '' : 's'}', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                        ],
-                      ),
-                    ),
-                    const Icon(Icons.arrow_forward_ios_rounded, size: 16, color: AppColors.ink4),
-                  ],
+                      const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.ink3),
+                    ],
+                  ),
                 ),
-              ),
-            )),
-        const SizedBox(height: 16),
+              )),
+        const SizedBox(height: 4),
+        // `.pager`: arrows around the current page number.
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             IconButton(
               onPressed: () {},
-              icon: const Icon(Icons.chevron_left_rounded, color: AppColors.ink4),
+              tooltip: 'Previous page',
+              icon: const Icon(Icons.arrow_back_rounded, size: 16, color: AppColors.ink3),
             ),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              width: 32,
+              height: 32,
+              alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: AppColors.evaGreen,
-                borderRadius: BorderRadius.circular(6),
+                color: AppColors.ink,
+                borderRadius: BorderRadius.circular(10),
               ),
               child: Text(
                 '1',
-                style: AppText.poppins(size: 13, weight: FontWeight.w800, color: Colors.white),
+                style: AppText.sans(size: 12, weight: FontWeight.w700, color: Colors.white),
               ),
             ),
             IconButton(
               onPressed: () {},
-              icon: const Icon(Icons.chevron_right_rounded, color: AppColors.ink4),
+              tooltip: 'Next page',
+              icon: const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.ink3),
             ),
           ],
         ),
@@ -1374,46 +1446,33 @@ class _LeadsScreenState extends State<LeadsScreen> {
   Widget _customers(LeadsPage page) {
     final list = page.leads.where(_isLeadConverted).toList();
     final filtered = list.where(_filter.matches).where(_matchesQuery).toList();
-    String since(DateTime? d) => d == null ? '—' : '${d.day.toString().padLeft(2, '0')}-${d.month.toString().padLeft(2, '0')}-${d.year}';
+    String since(DateTime? d) {
+      if (d == null) return '—';
+      final l = d.toLocal(); // UTC from the server
+      return '${l.day.toString().padLeft(2, '0')}-${l.month.toString().padLeft(2, '0')}-${l.year}';
+    }
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 90),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
       children: [
         Row(
           children: [
             Expanded(child: _searchField('Search customers')),
-            const SizedBox(width: 10),
-            GestureDetector(onTap: _reload, child: _iconBtn(Icons.refresh_rounded, isLoading: _isReloading)),
+            const SizedBox(width: 8),
+            GestureDetector(onTap: _reload, child: _iconBtn(Icons.sync_rounded, isLoading: _isReloading)),
           ],
         ),
         const SizedBox(height: 12),
-        SizedBox(
-          height: 40,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            children: [
-              _toolBtn(Icons.download_rounded, 'Import Customers', () => showImportWizard(context, onDone: () { _snack('Customers imported'); _reload(); })),
-              const SizedBox(width: 10),
-              _toolBtn(Icons.description_outlined, 'Sample CSV', () => _downloadSampleCsv()),
-              const SizedBox(width: 10),
-              _toolBtn(Icons.file_upload_outlined, 'Export', () => _exportLeads(filtered)),
-            ],
-          ),
-        ),
+        _toolRow([
+          _toolBtn(Icons.file_upload_outlined, 'Import Customers', () => showImportWizard(context, asCustomers: true, onDone: () { _snack('Customers imported'); _reload(); })),
+          _toolBtn(Icons.file_download_outlined, 'Export', () => _exportLeads(filtered)),
+        ]),
         const SizedBox(height: 12),
-        _dateRangePill(),
-        const SizedBox(height: 14),
-        Text('${filtered.length} customers', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),
+        Align(alignment: Alignment.centerLeft, child: _dateRangePill()),
+        const SizedBox(height: 12),
+        Text('${filtered.length} customers', style: _countStyle),
         const SizedBox(height: 12),
         if (filtered.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 40),
-            child: Center(
-              child: Text(
-                'No customers found',
-                style: AppText.poppins(size: 14, color: AppColors.ink3, weight: FontWeight.w600),
-              ),
-            ),
-          )
+          const ProtoEmptyState(icon: Icons.people_outline_rounded, title: 'No customers found')
         else
           ...filtered.map((l) {
             final display = l.name.isEmpty ? 'Unknown' : l.name;
@@ -1424,8 +1483,9 @@ class _LeadsScreenState extends State<LeadsScreen> {
                 padding: const EdgeInsets.all(14),
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => CustomerDetailScreen(lead: l))),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    InitialsAvatar(initials: _initials(display), color: avatarColorFor(display), size: 44, radius: 22),
+                    InitialsAvatar(initials: _initials(display), color: avatarColorFor(display), size: 46, radius: 23),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -1433,35 +1493,30 @@ class _LeadsScreenState extends State<LeadsScreen> {
                         children: [
                           Row(
                             children: [
-                              Flexible(child: Text(display, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink))),
+                              Expanded(child: Text(display, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink))),
                               const SizedBox(width: 8),
                               _lifecycleBadge(l),
                             ],
                           ),
                           if (l.company.isNotEmpty) ...[
-                            const SizedBox(height: 3),
-                            Text(l.company, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                            const SizedBox(height: 4),
+                            Text(l.company, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3()),
                           ],
-                          const SizedBox(height: 5),
+                          const SizedBox(height: 4),
                           Row(
                             children: [
-                              const Icon(Icons.person_outline_rounded, size: 13, color: AppColors.ink4),
-                              const SizedBox(width: 4),
-                              Flexible(child: Text(l.assignedTo ?? 'Unassigned', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink4))),
-                              const SizedBox(width: 10),
-                              const Icon(Icons.schedule_rounded, size: 13, color: AppColors.ink4),
-                              const SizedBox(width: 4),
-                              Text('Since ${since(displayDate)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink4)),
+                              const Icon(Icons.person_outline_rounded, size: 14, color: AppColors.ink3),
+                              const SizedBox(width: 3),
+                              Flexible(child: Text('${l.assignedTo ?? 'Unassigned'} · ', maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3())),
+                              const Icon(Icons.schedule_rounded, size: 14, color: AppColors.ink3),
+                              const SizedBox(width: 3),
+                              Flexible(child: Text('Since ${since(displayDate)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3())),
                             ],
                           ),
+                          const SizedBox(height: 4),
+                          Text('View ›', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.evaGreenDark)),
                         ],
                       ),
-                    ),
-                    Row(
-                      children: [
-                        Text('View', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                        const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.evaGreenDeep),
-                      ],
                     ),
                   ],
                 ),
@@ -1474,120 +1529,89 @@ class _LeadsScreenState extends State<LeadsScreen> {
 
   // ---------------- small pieces ----------------
   Widget _searchField(String hint) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 2),
-      decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.line)),
-      child: Row(
-        children: [
-          const Icon(Icons.search_rounded, size: 18, color: AppColors.ink4),
-          const SizedBox(width: 11),
-          Expanded(
-            child: TextField(
-              controller: _searchCtrl,
-              onChanged: _onSearch,
-              style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: hint,
-                hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+    return ProtoSearchBox(controller: _searchCtrl, hint: hint, onChanged: _onSearch);
   }
 
   Widget _filtersButton() {
     final count = _filter.activeCount;
-    return GestureDetector(
-      onTap: _openFilters,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-            decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(12)),
-            child: Row(
-              children: [
-                const Icon(Icons.filter_alt_outlined, size: 17, color: Colors.white),
-                const SizedBox(width: 7),
-                Text('Filters', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
-              ],
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        ProtoButton('Filters', icon: Icons.filter_alt_outlined, small: true, onTap: _openFilters),
+        if (count > 0)
+          Positioned(
+            right: -6,
+            top: -6,
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 18),
+              height: 18,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: const Color(0xFFEF4444), borderRadius: BorderRadius.circular(999)),
+              child: Text('$count', style: AppText.sans(size: 9.5, weight: FontWeight.w800, color: Colors.white)),
             ),
           ),
-          if (count > 0)
-            Positioned(
-              right: -4,
-              top: -4,
-              child: Container(
-                width: 18, height: 18, alignment: Alignment.center,
-                decoration: BoxDecoration(color: AppColors.danger, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 1.5)),
-                child: Text('$count', style: AppText.poppins(size: 9.5, weight: FontWeight.w800, color: Colors.white)),
-              ),
-            ),
-        ],
-      ),
+      ],
     );
   }
 
-  Widget _toolBtn(IconData icon, String label, VoidCallback onTap) => GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(11), border: Border.all(color: AppColors.line)),
-          child: Row(
-            children: [
-              Icon(icon, size: 15, color: AppColors.ink2),
-              const SizedBox(width: 6),
-              Text(label, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
-            ],
-          ),
-        ),
+  /// `.chips` row of outline buttons (Sync, Sample CSV, Import, Export…).
+  Widget _toolRow(List<Widget> buttons) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(children: [
+          for (var i = 0; i < buttons.length; i++) ...[if (i > 0) const SizedBox(width: 8), buttons[i]],
+        ]),
       );
 
+  Widget _toolBtn(IconData? icon, String label, VoidCallback onTap) => ProtoButton.outline(label, icon: icon, small: true, onTap: onTap);
+
+  /// `.xbtn`: a 40px white square with a hairline.
   Widget _iconBtn(IconData icon, {bool isLoading = false}) => Container(
-        width: 44, height: 44, alignment: Alignment.center,
+        width: 40, height: 40, alignment: Alignment.center,
         decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.line)),
         child: isLoading
-            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreenDeep))
-            : Icon(icon, size: 19, color: AppColors.evaGreenDeep),
+            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen))
+            : Icon(icon, size: 18, color: AppColors.ink2),
       );
 
-  Widget _selectPill(List<LeadDto> filtered) => GestureDetector(
-        onTap: () => setState(() {
-          _selectMode = !_selectMode;
-          if (!_selectMode) _selected.clear();
-        }),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(color: _selectMode ? AppColors.evaGreen50 : AppColors.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: _selectMode ? AppColors.evaGreen200 : AppColors.line)),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(_selectMode ? Icons.close_rounded : Icons.check_box_outlined, size: 15, color: AppColors.evaGreenDeep),
-            const SizedBox(width: 5),
-            Text(_selectMode ? 'Cancel' : 'Select', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-          ]),
-        ),
-      );
-
+  /// `.segmini`: Table View / Kanban View toggle, as on the web.
   Widget _viewToggle() {
-    Widget btn(IconData icon, bool active, VoidCallback onTap) => GestureDetector(
-          onTap: onTap,
-          child: Container(
-            width: 36, height: 32, alignment: Alignment.center,
-            decoration: BoxDecoration(color: active ? AppColors.evaGreen50 : AppColors.surface, borderRadius: BorderRadius.circular(9), border: Border.all(color: active ? AppColors.evaGreen200 : AppColors.line)),
-            child: Icon(icon, size: 17, color: active ? AppColors.evaGreenDeep : AppColors.ink4),
+    Widget btn(IconData icon, bool active, String tip, VoidCallback onTap) => Tooltip(
+          message: tip,
+          child: GestureDetector(
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              width: 36, height: 30, alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: active ? Colors.white : Colors.transparent,
+                borderRadius: BorderRadius.circular(9),
+                boxShadow: active ? const [BoxShadow(color: Color(0x1F15231A), blurRadius: 4, offset: Offset(0, 1))] : null,
+              ),
+              child: Icon(icon, size: 17, color: active ? AppColors.ink : AppColors.ink3),
+            ),
           ),
         );
-    return Row(children: [
-      btn(Icons.format_list_bulleted_rounded, !_kanban, () => setState(() => _kanban = false)),
-      const SizedBox(width: 6),
-      btn(Icons.view_kanban_outlined, _kanban, () => setState(() => _kanban = true)),
-    ]);
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(12)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        btn(Icons.table_chart_outlined, !_kanban, 'Table View', () => setState(() => _kanban = false)),
+        const SizedBox(width: 2),
+        btn(Icons.view_kanban_outlined, _kanban, 'Kanban View', () => setState(() {
+              _kanban = true;
+              _selected.clear();
+            })),
+      ]),
+    );
   }
 
-  Widget _dateRangePill() => GestureDetector(
+  Widget _dateRangePill() => ProtoChip(
+        icon: Icons.calendar_today_outlined,
+        selected: _filter.dateRange != null,
+        label: _filter.dateRange == null
+            ? 'Start date → End date'
+            : '${_filter.dateRange![0].day}/${_filter.dateRange![0].month}/${_filter.dateRange![0].year} → ${_filter.dateRange![1].day}/${_filter.dateRange![1].month}/${_filter.dateRange![1].year}',
         onTap: () async {
           final picked = await showModalBottomSheet<List<DateTime>>(
             context: context,
@@ -1600,50 +1624,21 @@ class _LeadsScreenState extends State<LeadsScreen> {
             });
           }
         },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: AppColors.evaGreen50,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.evaGreen200),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _filter.dateRange == null
-                      ? 'Start date → End date'
-                      : '${_filter.dateRange![0].day}/${_filter.dateRange![0].month}/${_filter.dateRange![0].year} → ${_filter.dateRange![1].day}/${_filter.dateRange![1].month}/${_filter.dateRange![1].year}',
-                  style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.evaGreenDeep),
-                ),
-              ),
-              const Icon(Icons.calendar_today_rounded, size: 14, color: AppColors.evaGreenDeep),
-            ],
-          ),
-        ),
       );
 
   Widget _lifecycleBadge(LeadDto l) {
     final state = _lifecycle[l.id] ?? 0;
-    final (label, fg, bg) = switch (state) {
-      1 => ('At-risk', AppColors.warmFg, AppColors.warmBg),
-      2 => ('Churned', AppColors.ink3, AppColors.surface3),
-      _ => ('Active', AppColors.evaGreenDeep, AppColors.evaGreen50),
+    final (label, pal) = switch (state) {
+      1 => ('At-risk', ProtoPal.amber),
+      2 => ('Churned', ProtoPal.grey),
+      _ => ('Active', ProtoPal.green),
     };
     return GestureDetector(
       onTap: () {
         setState(() => _lifecycle[l.id] = (state + 1) % 3);
         _snack('${l.name.isEmpty ? 'Customer' : l.name} → $label'.replaceFirst(label, ['Active', 'At-risk', 'Churned'][(state + 1) % 3]));
       },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Container(width: 6, height: 6, decoration: BoxDecoration(color: fg, shape: BoxShape.circle)),
-          const SizedBox(width: 5),
-          Text(label, style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: fg)),
-        ]),
-      ),
+      child: ProtoPill(label, pal: pal),
     );
   }
 
@@ -1691,125 +1686,66 @@ class _LeadsScreenState extends State<LeadsScreen> {
     );
   }
 
-  Widget _overviewLayout(AnalyticsDto data) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 90),
-      children: [
-        // Filters bar
-        Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.line),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.calendar_today_rounded, size: 14, color: AppColors.ink3),
-                  const SizedBox(width: 6),
-                  Text(
-                    _overviewTimeFilter == 'all' ? 'All time' : 'Last $_overviewTimeFilter days',
-                    style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink2),
-                  ),
-                ],
-              ),
-            ),
-            const Spacer(),
-            GestureDetector(
-              onTap: () => _showFilterSheet(true),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(
-                  color: AppColors.evaGreen,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.filter_list_rounded, size: 14, color: Colors.white),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Filters',
-                      style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        // 3x2 Grid of metrics
-        GridView(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            childAspectRatio: 1.7,
-            crossAxisSpacing: 10,
-            mainAxisSpacing: 10,
+  /// The period chip and the Filters button above both dashboard tabs.
+  Widget _dashFilterBar(String timeFilter, VoidCallback onFilters) => Row(
+        children: [
+          ProtoChip(
+            icon: Icons.calendar_today_outlined,
+            selected: true,
+            label: timeFilter == 'all' ? 'All time' : 'Last $timeFilter days',
           ),
-          children: [
-            _metricCard('Hot Leads', '${data.overview.hotLeads}', Icons.local_fire_department_rounded, const Color(0xFFEF4444), const Color(0xFFFEF2F2)),
-            _metricCard('Customers', '${data.overview.customers}', Icons.check_circle_outline_rounded, const Color(0xFF10B981), const Color(0xFFECFDF5)),
-            _metricCard('Conversion Rate', '${data.overview.conversionRate.toStringAsFixed(1)}%', Icons.trending_up_rounded, const Color(0xFF8B5CF6), const Color(0xFFF5F3FF)),
-            _metricCard('Achieved Value', '₹${data.overview.achievedValue.toInt()}', Icons.account_balance_wallet_outlined, const Color(0xFF10B981), const Color(0xFFECFDF5)),
-            _metricCard('Total Value', '₹${data.overview.totalValue.toInt()}', Icons.credit_card_outlined, const Color(0xFFF59E0B), const Color(0xFFFFFBEB)),
-            _metricCard('Total Leads', '${data.overview.totalLeads}', Icons.people_outline_rounded, const Color(0xFF3B82F6), const Color(0xFFEFF6FF)),
-          ],
-        ),
-        const SizedBox(height: 16),
-        // Lead Status Pie Card
+          const Spacer(),
+          ProtoButton('Filters', icon: Icons.filter_alt_outlined, small: true, onTap: onFilters),
+        ],
+      );
+
+  Widget _overviewLayout(AnalyticsDto data) {
+    final stats = [
+      ('Hot Leads', '${data.overview.hotLeads}', Icons.local_fire_department_outlined, (const Color(0xFFFEF2F2), const Color(0xFFEF4444))),
+      ('Customers', '${data.overview.customers}', Icons.check_circle_outline_rounded, (const Color(0xFFECFDF5), const Color(0xFF10B981))),
+      ('Conversion Rate', '${data.overview.conversionRate.toStringAsFixed(1)}%', Icons.trending_up_rounded, (const Color(0xFFF5F3FF), const Color(0xFF8B5CF6))),
+      ('Achieved Value', '₹${data.overview.achievedValue.toInt()}', Icons.account_balance_wallet_outlined, (const Color(0xFFECFDF5), const Color(0xFF10B981))),
+      ('Total Value', '₹${data.overview.totalValue.toInt()}', Icons.credit_card_outlined, (const Color(0xFFFFFBEB), const Color(0xFFF59E0B))),
+      ('Total Leads', '${data.overview.totalLeads}', Icons.people_outline_rounded, (const Color(0xFFEFF6FF), const Color(0xFF3B82F6))),
+    ];
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      children: [
+        _dashFilterBar(_overviewTimeFilter, () => _showFilterSheet(true)),
+        const SizedBox(height: 12),
+        // `.grid2` of stat cards
+        for (var r = 0; r < stats.length; r += 2) ...[
+          if (r > 0) const SizedBox(height: 12),
+          Row(
+            children: [
+              for (var c = r; c < r + 2; c++) ...[
+                if (c > r) const SizedBox(width: 12),
+                Expanded(child: _metricCard(stats[c].$1, stats[c].$2, stats[c].$3, stats[c].$4.$2, stats[c].$4.$1)),
+              ],
+            ],
+          ),
+        ],
+        // The web's Overview, in its order: Lead Status, Top Performers and
+        // Conversion Funnel; 30-Day Trend and Company Analytics; then
+        // Detailed Company Performance.
+        const SizedBox(height: 12),
         _leadStatusCard(data),
-        const SizedBox(height: 16),
-        // Redesigned 30-Day Trend Card
-        _TrendChartCard(trend: data.monthlyTrend),
-        const SizedBox(height: 16),
-        // Top Performers Card
+        const SizedBox(height: 12),
         _topPerformers(data.employeePerformance),
+        const SizedBox(height: 12),
+        LeadConversionFunnelCard(data: data.funnelData),
+        const SizedBox(height: 12),
+        _TrendChartCard(trend: data.monthlyTrend),
+        const SizedBox(height: 12),
+        LeadCompanyAnalyticsCard(data: data.companyPerformance),
+        const SizedBox(height: 12),
+        LeadCompanyPerformanceTable(data: data.companyPerformance),
       ],
     );
   }
 
   Widget _metricCard(String title, String val, IconData icon, Color iconColor, Color iconBg) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(color: iconBg, shape: BoxShape.circle),
-                child: Icon(icon, size: 16, color: iconColor),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink4),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            val,
-            style: AppText.poppins(size: 19, weight: FontWeight.w800, color: AppColors.ink),
-          ),
-        ],
-      ),
-    );
+    return ProtoStat(label: title, value: val, icon: icon, pal: (iconBg, iconColor));
   }
 
   Widget _leadStatusCard(AnalyticsDto data) {
@@ -1845,283 +1781,153 @@ class _LeadsScreenState extends State<LeadsScreen> {
     final totalCountText = 'Total leads: $total';
     debugPrint(totalCountText);
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.pie_chart_rounded, color: AppColors.evaGreenDeep, size: 20),
-              const SizedBox(width: 8),
-              Text(
-                'Lead Status',
-                style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Expanded(
-                flex: 4,
-                child: Center(
-                  child: DonutChart(
-                    segments: segments,
-                    centerValue: selectedStatus,
-                    centerLabel: '$selectedCount',
-                    size: 120,
-                    thickness: 16,
-                    onSegmentTap: (index, segment) {
-                      if (segment.label != null && segment.label!.isNotEmpty) {
-                        setState(() {
-                          _selectedLeadStatus = segment.label;
-                        });
-                      }
-                    },
+    return _ProtoCard(
+      children: [
+        Text('Lead Status', style: ProtoText.h2(16)),
+        Row(
+          children: [
+            // Donut with the selected status' count in the middle.
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                DonutChart(
+                  segments: segments,
+                  centerValue: '',
+                  centerLabel: '',
+                  size: 130,
+                  thickness: 27,
+                  onSegmentTap: (index, segment) {
+                    if (segment.label != null && segment.label!.isNotEmpty) {
+                      setState(() {
+                        _selectedLeadStatus = segment.label;
+                      });
+                    }
+                  },
+                ),
+                IgnorePointer(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('$selectedCount', style: ProtoText.num(23)),
+                      Text(selectedStatus, style: ProtoText.t3()),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                flex: 5,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: legendItems.map((item) {
-                    final isSel = selectedStatus.toLowerCase() == item.$1.toLowerCase();
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      child: GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _selectedLeadStatus = item.$1;
-                          });
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: isSel ? const Color(0xFFEAF9E6) : Colors.transparent,
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: BoxDecoration(color: item.$3, shape: BoxShape.circle),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  item.$1,
-                                  style: AppText.poppins(
-                                    size: 12.5, 
-                                    weight: isSel ? FontWeight.w800 : FontWeight.w600, 
-                                    color: isSel ? AppColors.evaGreenDeep : AppColors.ink3,
-                                  ),
-                                ),
-                              ),
-                              Text(
-                                '${item.$2}',
-                                style: AppText.poppins(
-                                  size: 12.5, 
-                                  weight: isSel ? FontWeight.w800 : FontWeight.w700, 
-                                  color: isSel ? AppColors.evaGreenDeep : AppColors.ink,
-                                ),
-                              ),
-                            ],
-                          ),
+              ],
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: legendItems.map((item) {
+                  final isSel = selectedStatus.toLowerCase() == item.$1.toLowerCase();
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: GestureDetector(
+                      onTap: () {
+                        setState(() {
+                          _selectedLeadStatus = item.$1;
+                        });
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: isSel ? AppColors.surface2 : Colors.transparent,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 10,
+                              height: 10,
+                              decoration: BoxDecoration(color: item.$3, borderRadius: BorderRadius.circular(3)),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(item.$1, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink)),
+                            ),
+                            Text('${item.$2}', style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
+                          ],
                         ),
                       ),
-                    );
-                  }).toList(),
-                ),
+                    ),
+                  );
+                }).toList(),
               ),
-            ],
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
   Widget _performanceLayout(AnalyticsDto data) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 90),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
       children: [
-        Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.line),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.calendar_today_rounded, size: 14, color: AppColors.ink3),
-                  const SizedBox(width: 6),
-                  Text(
-                    _perfTimeFilter == 'all' ? 'All time' : 'Last $_perfTimeFilter days',
-                    style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink2),
-                  ),
-                ],
-              ),
-            ),
-            const Spacer(),
-            GestureDetector(
-              onTap: () => _showFilterSheet(false),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(
-                  color: AppColors.evaGreen,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.filter_list_rounded, size: 14, color: Colors.white),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Filters',
-                      style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            const Icon(Icons.people_outline_rounded, color: AppColors.evaGreenDeep, size: 20),
-            const SizedBox(width: 8),
-            Text(
-              'Agents Performance',
-              style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-            ),
-          ],
-        ),
+        _dashFilterBar(_perfTimeFilter, () => _showFilterSheet(false)),
+        const SizedBox(height: 12),
+        Text('Agents Performance', style: ProtoText.h2(17)),
         const SizedBox(height: 12),
         if (data.employeePerformance.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 20),
-            child: Center(child: Text('No performance data available', style: AppText.poppins(size: 13, color: AppColors.ink4))),
-          )
+          const ProtoEmptyState(icon: Icons.people_outline_rounded, title: 'No performance data available')
         else
           ...data.employeePerformance.map((item) => _AgentPerformanceCard(item: item)),
-        const SizedBox(height: 16),
-        _CompanyPerformanceTable(data: data.companyPerformance),
       ],
     );
   }
 
   Widget _topPerformers(List<EmployeePerformanceDto> perf) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.emoji_events_outlined, color: AppColors.evaGreenDeep, size: 20),
-              const SizedBox(width: 8),
-              Text(
-                'Top Performers',
-                style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          if (perf.isEmpty)
+    return _ProtoCard(
+      children: [
+        Text('Top Performers', style: ProtoText.h2(16)),
+        if (perf.isEmpty)
+          Text('No performers found', style: ProtoText.t3())
+        else
+          for (final p in perf)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 20),
-              child: Center(child: Text('No performers found', style: AppText.poppins(size: 13, color: AppColors.ink4))),
-            )
-          else
-            ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: perf.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 16),
-              itemBuilder: (ctx, i) {
-                final p = perf[i];
-                final isUnassigned = p.employee.toLowerCase().contains('unassigned');
-                final avColor = isUnassigned ? AppColors.ink4 : AppColors.evaGreen;
-                final initial = p.employee.isNotEmpty ? p.employee[0].toUpperCase() : 'U';
-                
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 20,
-                          backgroundColor: avColor,
-                          child: Text(initial, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                p.employee,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${p.leads} leads · ${p.converted} converted',
-                                style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Text(
-                          '₹${(p.value / 1000).toStringAsFixed(1)}k',
-                          style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                              value: (p.conversionRate / 100).clamp(0.0, 1.0),
-                              backgroundColor: AppColors.line,
-                              color: AppColors.evaGreen,
-                              minHeight: 6,
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      _PersonAvatar(name: p.employee, size: 36, muted: p.employee.toLowerCase().contains('unassigned')),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              p.employee,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.sans(size: 13, weight: FontWeight.w700, color: AppColors.ink),
                             ),
-                          ),
+                            Text('${p.leads} leads · ${p.converted} converted', style: ProtoText.t3()),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-                        Text(
-                          '${p.conversionRate.toInt()}%',
-                          style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3),
-                        ),
-                      ],
-                    ),
-                  ],
-                );
-              },
+                      ),
+                      Text(
+                        '₹${(p.value / 1000).toStringAsFixed(1)}k',
+                        style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(child: _ProgressBar(value: p.conversionRate / 100)),
+                      SizedBox(
+                        width: 44,
+                        child: Text('${p.conversionRate.toInt()}%', textAlign: TextAlign.right, style: ProtoText.t3()),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -2163,252 +1969,82 @@ class _LeadsScreenState extends State<LeadsScreen> {
 
 }
 
-class _TrendChartCard extends StatefulWidget {
+/// `card()`: a white card, 16px padding, children 10px apart.
+class _ProtoCard extends StatelessWidget {
+  final List<Widget> children;
+  final EdgeInsetsGeometry padding;
+  const _ProtoCard({required this.children, this.padding = const EdgeInsets.all(16)});
+
+  @override
+  Widget build(BuildContext context) => AppCard(
+        padding: padding,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < children.length; i++) ...[if (i > 0) const SizedBox(height: 10), children[i]],
+          ],
+        ),
+      );
+}
+
+/// `.av` sized for people rows: paper circle with initials.
+class _PersonAvatar extends StatelessWidget {
+  final String name;
+  final double size;
+  final bool muted;
+  const _PersonAvatar({required this.name, this.size = 36, this.muted = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = name.trim().split(RegExp(r'\s+')).where((w) => RegExp(r'[A-Za-z]').hasMatch(w)).toList();
+    final ini = parts.isEmpty ? '?' : (parts.first[0] + (parts.length > 1 ? parts[1][0] : '')).toUpperCase();
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: muted ? const Color(0xFFE5E7EB) : AppColors.surface3, shape: BoxShape.circle),
+      child: Text(ini, style: AppText.display(size: (size * 0.36).roundToDouble() - 1, weight: FontWeight.w700, color: AppColors.ink)),
+    );
+  }
+}
+
+/// `.progress`: a 7px paper track with a green fill.
+class _ProgressBar extends StatelessWidget {
+  final double value;
+  const _ProgressBar({required this.value});
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 7,
+          color: AppColors.surface3,
+          alignment: Alignment.centerLeft,
+          child: FractionallySizedBox(
+            widthFactor: value.clamp(0.0, 1.0),
+            child: Container(decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(999))),
+          ),
+        ),
+      );
+}
+
+/// "30-Day Trend", as on the web: the server's daily lead counts as an
+/// area chart; tap or drag to read a day. No made-up % or Daily/Weekly.
+class _TrendChartCard extends StatelessWidget {
   final List<TrendPointDto> trend;
   const _TrendChartCard({required this.trend});
 
   @override
-  State<_TrendChartCard> createState() => _TrendChartCardState();
-}
-
-class _TrendChartCardState extends State<_TrendChartCard> {
-  int _mode = 0; // 0 Daily, 1 Weekly
-  int? _selectedBarIndex;
-
-  String _formatFullDate(String dateStr) {
-    try {
-      final parts = dateStr.split(' ');
-      if (parts.length >= 2) {
-        final monthStr = parts[0];
-        final day = int.tryParse(parts[1]);
-        if (day != null) {
-          final monthMap = {
-            'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
-            'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12
-          };
-          final month = monthMap[monthStr.toLowerCase().substring(0, 3)];
-          if (month != null) {
-            final now = DateTime.now();
-            final dt = DateTime(now.year, month, day);
-            final weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-            final weekday = weekdays[dt.weekday - 1];
-            return '$weekday, $dateStr';
-          }
-        }
-      }
-    } catch (_) {}
-    return dateStr;
-  }
-
-  Widget _buildTooltip(TrendPointDto point) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(8),
-        boxShadow: const [
-          BoxShadow(color: Colors.black26, blurRadius: 4, offset: Offset(0, 2)),
-        ],
-      ),
-      child: Text(
-        '${_formatFullDate(point.date)} - ${point.leads} leads',
-        style: AppText.poppins(
-          size: 11,
-          weight: FontWeight.w800,
-          color: Colors.white,
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final trendPoints = widget.trend;
-    final totalLeads = trendPoints.fold<int>(0, (sum, p) => sum + p.leads);
-    final avgLeads = trendPoints.isEmpty ? 0.0 : totalLeads / trendPoints.length;
-    final maxVal = trendPoints.fold<int>(1, (max, p) => p.leads > max ? p.leads : max);
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget build(BuildContext context) => _ProtoCard(
         children: [
-          Row(
-            children: [
-              const Icon(Icons.trending_up_rounded, color: AppColors.evaGreenDeep, size: 20),
-              const SizedBox(width: 8),
-              Text(
-                '30-Day Trend',
-                style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '$totalLeads',
-                    style: AppText.poppins(size: 28, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'new leads - avg ${avgLeads.toStringAsFixed(1)}/day',
-                    style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink4),
-                  ),
-                ],
-              ),
-              const Spacer(),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFEF2F2),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0xFFFCA5A5)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.trending_down_rounded, size: 12, color: Color(0xFFDC2626)),
-                        const SizedBox(width: 4),
-                        Text(
-                          '-71%',
-                          style: AppText.poppins(size: 11, weight: FontWeight.w700, color: const Color(0xFFDC2626)),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  // Daily / Weekly Toggle
-                  Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Row(
-                      children: [
-                        _toggleBtn('Daily', _mode == 0, () => setState(() => _mode = 0)),
-                        _toggleBtn('Weekly', _mode == 1, () => setState(() => _mode = 1)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          // Chart bars representation
-          if (trendPoints.isEmpty)
-            Container(
-              height: 100,
-              alignment: Alignment.center,
-              child: Text('No trend data available', style: AppText.poppins(size: 13, color: AppColors.ink4)),
-            )
-          else
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                SizedBox(
-                  height: 100,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: List.generate(trendPoints.length, (idx) {
-                      final p = trendPoints[idx];
-                      final pct = maxVal > 0 ? (p.leads / maxVal) : 0.0;
-                      final barHeight = (pct * 70).clamp(6.0, 70.0);
-                      final isSelected = _selectedBarIndex == idx;
-                      return Expanded(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () {
-                            setState(() {
-                              _selectedBarIndex = isSelected ? null : idx;
-                            });
-                          },
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
-                              Container(
-                                width: 8,
-                                height: barHeight,
-                                decoration: BoxDecoration(
-                                  color: isSelected ? AppColors.evaGreenDeep : AppColors.evaGreen,
-                                  borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                p.date,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppText.poppins(size: 9, weight: FontWeight.w700, color: AppColors.ink4),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }),
-                  ),
-                ),
-                if (_selectedBarIndex != null && _selectedBarIndex! < trendPoints.length) ...[
-                  Positioned(
-                    top: -38,
-                    left: 0,
-                    right: 0,
-                    child: Center(
-                      child: _buildTooltip(trendPoints[_selectedBarIndex!]),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          const SizedBox(height: 16),
-          const Divider(height: 1, color: AppColors.line),
-          const SizedBox(height: 12),
-          Text(
-            'vs 7 in the prior 30 days',
-            style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3),
-          ),
+          Row(children: [
+            const Icon(Icons.show_chart_rounded, size: 18, color: AppColors.ink2),
+            const SizedBox(width: 6),
+            Expanded(child: Text('30-Day Trend', style: ProtoText.h2(16))),
+          ]),
+          LeadTrendChart(trend: trend),
         ],
-      ),
-    );
-  }
-
-  Widget _toggleBtn(String label, bool active, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: active ? Colors.white : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
-          boxShadow: active ? AppColors.shadowXs : null,
-        ),
-        child: Text(
-          label,
-          style: AppText.poppins(
-            size: 11.5,
-            weight: active ? FontWeight.w800 : FontWeight.w600,
-            color: active ? AppColors.ink : AppColors.ink4,
-          ),
-        ),
-      ),
-    );
-  }
+      );
 }
 
 class _AgentPerformanceCard extends StatefulWidget {
@@ -2425,132 +2061,69 @@ class _AgentPerformanceCardState extends State<_AgentPerformanceCard> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final isUnassigned = item.employee.toLowerCase().contains('unassigned');
-    final avColor = isUnassigned ? AppColors.ink4 : AppColors.evaGreen;
-    final initial = item.employee.isNotEmpty ? item.employee[0].toUpperCase() : 'U';
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: _ProtoCard(
+        padding: const EdgeInsets.all(14),
         children: [
           Row(
             children: [
-              CircleAvatar(
-                radius: 20,
-                backgroundColor: avColor,
-                child: Text(initial, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-              ),
-              const SizedBox(width: 12),
+              _PersonAvatar(name: item.employee, size: 38),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   item.employee,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
+                  style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink),
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: const BoxDecoration(
-                  color: AppColors.evaGreen,
-                  borderRadius: BorderRadius.all(Radius.circular(10)),
-                ),
-                child: Text('${item.leads}', style: AppText.poppins(size: 11, weight: FontWeight.w800, color: Colors.white)),
-              ),
+              ProtoPill('${item.leads}', pal: ProtoPal.green),
             ],
           ),
-          const SizedBox(height: 12),
           Row(
             children: [
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: (item.conversionRate / 100).clamp(0.0, 1.0),
-                    backgroundColor: AppColors.line,
-                    color: AppColors.evaGreen,
-                    minHeight: 6,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                '${item.conversionRate.toInt()}%',
-                style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink3),
-              ),
+              Expanded(child: _ProgressBar(value: item.conversionRate / 100)),
+              const SizedBox(width: 8),
+              Text('${item.conversionRate.toInt()}%', style: ProtoText.t3()),
+              const SizedBox(width: 8),
+              const Icon(Icons.account_balance_wallet_outlined, size: 14, color: AppColors.ink3),
+              const SizedBox(width: 3),
+              Text('₹${item.value.toInt()}', style: ProtoText.t3()),
             ],
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              const Icon(Icons.wallet_outlined, size: 14, color: AppColors.ink4),
-              const SizedBox(width: 5),
-              Text(
-                '₹${item.value.toInt()}',
-                style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: GestureDetector(
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: Text(
+                _expanded ? 'Hide Details' : 'View Details',
+                style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark),
               ),
-              const Spacer(),
-              GestureDetector(
-                onTap: () => setState(() => _expanded = !_expanded),
-                child: Row(
-                  children: [
-                    Icon(
-                      _expanded ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                      size: 15,
-                      color: AppColors.evaGreenDeep,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      _expanded ? 'Hide Details' : 'View Details',
-                      style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+            ),
           ),
           if (_expanded) ...[
-            const SizedBox(height: 16),
-            const Divider(height: 1, color: AppColors.line),
-            const SizedBox(height: 14),
-            GridView(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                childAspectRatio: 2.2,
-                crossAxisSpacing: 10,
-                mainAxisSpacing: 10,
-              ),
-              children: [
-                _gridItem('Total Leads', '${item.leads}'),
-                _gridItem('Converted', '${item.converted}'),
-                _gridItem('Conversion Rate', '${item.conversionRate.toInt()}%'),
-                _gridItem('Total Value', '₹${item.value.toInt()}'),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'New · Hot · Warm · Cold · Converted',
-              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink4),
-            ),
-            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: _gridItem('Total Leads', '${item.leads}')),
+              const SizedBox(width: 8),
+              Expanded(child: _gridItem('Converted', '${item.converted}')),
+            ]),
+            Row(children: [
+              Expanded(child: _gridItem('Conversion Rate', '${item.conversionRate.toInt()}%')),
+              const SizedBox(width: 8),
+              Expanded(child: _gridItem('Total Value', '₹${item.value.toInt()}')),
+            ]),
+            Text('New · Hot · Warm · Cold · Converted', style: ProtoText.t3()),
             Wrap(
-              spacing: 6,
-              runSpacing: 6,
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                _statusChip('${item.newLead} New', Colors.blue),
-                _statusChip('${item.warm} Warm', Colors.orange),
-                _statusChip('${item.hot} Hot', Colors.red),
-                _statusChip('${item.converted} Customer', AppColors.evaGreen),
-                _statusChip('${item.cold} Cold', Colors.grey),
+                _statusChip('${item.newLead} New', ProtoPal.blue.$2),
+                _statusChip('${item.warm} Warm', ProtoPal.orange.$2),
+                _statusChip('${item.hot} Hot', ProtoPal.red.$2),
+                _statusChip('${item.converted} Customer', ProtoPal.green.$2),
+                _statusChip('${item.cold} Cold', ProtoPal.grey.$2),
               ],
             ),
           ],
@@ -2559,20 +2132,20 @@ class _AgentPerformanceCardState extends State<_AgentPerformanceCard> {
     );
   }
 
+  /// `.cstat`: a page-coloured tile, label over a bold value.
   Widget _gridItem(String k, String v) {
     return Container(
-      padding: const EdgeInsets.all(8),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: AppColors.surface2,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text(k, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4)),
+          Text(k, style: ProtoText.t3()),
           const SizedBox(height: 2),
-          Text(v, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+          Text(v, style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
         ],
       ),
     );
@@ -2580,137 +2153,15 @@ class _AgentPerformanceCardState extends State<_AgentPerformanceCard> {
 
   Widget _statusChip(String label, Color color) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color, width: 1.5),
       ),
       child: Text(
         label,
-        style: AppText.poppins(size: 11, weight: FontWeight.w700, color: color),
-      ),
-    );
-  }
-}
-
-class _CompanyPerformanceTable extends StatelessWidget {
-  final List<CompanyPerformanceDto> data;
-  const _CompanyPerformanceTable({required this.data});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.bar_chart_rounded, color: AppColors.evaGreenDeep, size: 20),
-              const SizedBox(width: 8),
-              Text(
-                'Detailed Company Performance',
-                style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: Text('Company', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink4)),
-              ),
-              Expanded(
-                flex: 1,
-                child: Align(
-                  alignment: Alignment.center,
-                  child: Text('Leads', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink4)),
-                ),
-              ),
-              Expanded(
-                flex: 1,
-                child: Align(
-                  alignment: Alignment.center,
-                  child: Text('Converted', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink4)),
-                ),
-              ),
-            ],
-          ),
-          const Divider(height: 20, color: AppColors.line),
-          if (data.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 20),
-              child: Center(child: Text('No company data found', style: AppText.poppins(size: 13, color: AppColors.ink4))),
-            )
-          else
-            ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: data.length,
-              separatorBuilder: (_, _) => const Divider(height: 20, color: AppColors.line),
-              itemBuilder: (ctx, i) {
-                final item = data[i];
-                final initial = item.company.isNotEmpty ? item.company[0].toUpperCase() : 'C';
-                final color = avatarColorFor(item.company);
-                return Row(
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 16,
-                            backgroundColor: color,
-                            child: Text(initial, style: AppText.poppins(size: 11, weight: FontWeight.w800, color: Colors.white)),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              item.company,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      flex: 1,
-                      child: Center(
-                        child: Container(
-                          width: 24,
-                          height: 24,
-                          alignment: Alignment.center,
-                          decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
-                          child: Text('${item.leads}', style: AppText.poppins(size: 11, weight: FontWeight.w800, color: Colors.white)),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      flex: 1,
-                      child: Center(
-                        child: Container(
-                          width: 24,
-                          height: 24,
-                          alignment: Alignment.center,
-                          decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
-                          child: Text('${item.converted}', style: AppText.poppins(size: 11, weight: FontWeight.w800, color: Colors.white)),
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-        ],
+        style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: color),
       ),
     );
   }
@@ -3735,42 +3186,25 @@ class _CameraScannerOverlayState extends State<_CameraScannerOverlay> with Singl
       body: SafeArea(
         child: Column(
           children: [
-            // Top bar
+            // Top bar: close, title, "Offline Ready"
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              padding: const EdgeInsets.fromLTRB(4, 8, 14, 8),
               child: Row(
                 children: [
-                  IconButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close_rounded, color: Colors.white, size: 24),
+                  GlassIconButton(
+                    icon: Icons.close_rounded,
+                    tooltip: 'Close',
+                    onTap: () => Navigator.of(context).pop(),
                   ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'Scan Business Card',
-                      style: const TextStyle(fontFamily: 'Poppins', fontSize: 15.5, fontWeight: FontWeight.w800, color: Colors.white),
+                      style: AppText.sans(size: 16, weight: FontWeight.w700, color: Colors.white),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  Container(
-                    margin: const EdgeInsets.only(right: 8),
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF38C82D).withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF38C82D).withValues(alpha: 0.6)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: const [
-                        Icon(Icons.wifi_off_rounded, size: 11, color: Color(0xFF38C82D)),
-                        SizedBox(width: 3),
-                        Text(
-                          'Offline Ready',
-                          style: TextStyle(fontFamily: 'Poppins', fontSize: 9.5, fontWeight: FontWeight.w800, color: Color(0xFF38C82D)),
-                        ),
-                      ],
-                    ),
-                  ),
+                  const ProtoPill('Offline Ready', pal: (AppColors.evaGreen, AppColors.ink)),
                 ],
               ),
             ),
@@ -3781,64 +3215,52 @@ class _CameraScannerOverlayState extends State<_CameraScannerOverlay> with Singl
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(18),
                     child: _buildPreview(),
                   ),
                 ),
               ),
             ),
-            // Status Hint
+            // Status message (`.scanmsg`)
             Container(
-              margin: const EdgeInsets.only(bottom: 16),
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              margin: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.75),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFF38C82D).withValues(alpha: 0.6)),
+                color: Colors.black.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(999),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (_capturing)
+                  if (_capturing) ...[
                     const SizedBox(
                       width: 14,
                       height: 14,
-                      child: CircularProgressIndicator(color: Color(0xFF38C82D), strokeWidth: 2),
-                    )
-                  else
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF38C82D),
-                        shape: BoxShape.circle,
-                      ),
+                      child: CircularProgressIndicator(color: AppColors.evaLimeGlow, strokeWidth: 2),
                     ),
-                  const SizedBox(width: 8),
-                  Text(
-                    _statusMsg,
-                    style: const TextStyle(fontFamily: 'Poppins', fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                    const SizedBox(width: 8),
+                  ],
+                  Flexible(
+                    child: Text(
+                      _statusMsg,
+                      textAlign: TextAlign.center,
+                      style: AppText.sans(size: 12, weight: FontWeight.w600, color: Colors.white),
+                    ),
                   ),
                 ],
               ),
             ),
-            // White circular shutter button matching mockup
+            // Shutter (`.shutter`): white disc with a translucent ring
             GestureDetector(
               onTap: () => _doScan(isManual: true),
               child: Container(
-                margin: const EdgeInsets.only(bottom: 24),
-                width: 68,
-                height: 68,
+                margin: const EdgeInsets.only(bottom: 30),
+                width: 70,
+                height: 70,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: Colors.white,
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.4),
-                      blurRadius: 10,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.4), width: 5),
                 ),
                 child: Center(
                   child: _capturing
@@ -3847,14 +3269,7 @@ class _CameraScannerOverlayState extends State<_CameraScannerOverlay> with Singl
                           height: 24,
                           child: CircularProgressIndicator(color: AppColors.evaGreen, strokeWidth: 3),
                         )
-                      : Container(
-                          width: 58,
-                          height: 58,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(color: const Color(0xFFE0E0E0), width: 2),
-                          ),
-                        ),
+                      : const SizedBox.shrink(),
                 ),
               ),
             ),
@@ -3867,68 +3282,56 @@ class _CameraScannerOverlayState extends State<_CameraScannerOverlay> with Singl
   Widget _buildPreview() {
     if (_initialising) {
       return const ColoredBox(
-        color: Color(0xFF1A2E1C),
-        child: Center(child: CircularProgressIndicator(color: Color(0xFF4CAF50))),
+        color: Color(0x0AFFFFFF),
+        child: Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
       );
     }
     if (_error != null) {
       return ColoredBox(
-        color: const Color(0xFF1A2E1C),
+        color: const Color(0x0AFFFFFF),
         child: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text(_error!, style: const TextStyle(color: Colors.white70, fontFamily: 'Poppins'), textAlign: TextAlign.center),
+            child: Text(_error!, style: AppText.sans(size: 13, weight: FontWeight.w500, color: Colors.white70), textAlign: TextAlign.center),
           ),
         ),
       );
     }
     if (_ctrl == null || !_ctrl!.value.isInitialized) {
-      return const ColoredBox(color: Color(0xFF1A2E1C), child: SizedBox.expand());
+      return const ColoredBox(color: Color(0x0AFFFFFF), child: SizedBox.expand());
     }
     return Stack(
       alignment: Alignment.center,
       children: [
         CameraPreview(_ctrl!),
-        // Card alignment overlay with animated scanning laser
+        // Card frame (`.scanframe`) with the sweeping lime line (`.scanline`)
         Positioned.fill(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 40),
-            child: AspectRatio(
-              aspectRatio: 1.586,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: const Color(0xFF38C82D),
-                    width: 2.5,
+            child: Center(
+              child: AspectRatio(
+                aspectRatio: 1.586,
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: AppColors.evaGreen, width: 3),
+                    color: Colors.white.withValues(alpha: 0.04),
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF38C82D).withValues(alpha: 0.3),
-                      blurRadius: 10,
-                    ),
-                  ],
-                ),
-                child: AnimatedBuilder(
-                  animation: _laserCtrl,
-                  builder: (context, child) {
-                    return Align(
-                      alignment: Alignment(0, (_laserCtrl.value * 2) - 1),
-                      child: Container(
-                        height: 3,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF38C82D),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF38C82D).withValues(alpha: 0.9),
-                              blurRadius: 8,
-                              spreadRadius: 2,
-                            ),
-                          ],
+                  child: AnimatedBuilder(
+                    animation: _laserCtrl,
+                    builder: (context, child) {
+                      return Align(
+                        alignment: Alignment(0, (_laserCtrl.value * 2) - 1),
+                        child: Container(
+                          height: 3,
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(colors: [Color(0x00C8FF4A), AppColors.evaLimeGlow, Color(0x00C8FF4A)]),
+                            boxShadow: [BoxShadow(color: Color(0x99C8FF4A), blurRadius: 12)],
+                          ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -4029,162 +3432,160 @@ class _DashboardFilterSheetState extends State<_DashboardFilterSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final label = AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2);
+    Widget field(String text, Widget child) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SizedBox(height: 14),
+            Text(text, style: label),
+            const SizedBox(height: 6),
+            child,
+          ],
+        );
     return Container(
-      decoration: const BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(context).padding.bottom + 24),
-      child: _loading
-          ? const SizedBox(height: 200, child: SkeletonForm(fields: 3, button: false, padding: EdgeInsets.zero))
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded, color: AppColors.ink4),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      widget.isOverview ? 'Global Filters' : 'Performance Filters',
-                      style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                if (widget.isOverview) ...[
-                  Text('Created Date Range', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                  const SizedBox(height: 8),
-                  GestureDetector(
-                    onTap: () async {
-                      final picked = await showModalBottomSheet<List<DateTime>>(
-                        context: context,
-                        backgroundColor: Colors.transparent,
-                        builder: (ctx) => CustomDateRangePicker(initialRange: _range),
-                      );
-                      if (picked != null && picked.length == 2) {
-                        setState(() => _range = picked);
-                      }
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                      decoration: BoxDecoration(
-                        color: AppColors.evaGreen50,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.evaGreen200),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              _range == null
-                                  ? 'Start date → End date'
-                                  : '${_range![0].day}/${_range![0].month}/${_range![0].year} → ${_range![1].day}/${_range![1].month}/${_range![1].year}',
-                              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.evaGreenDeep),
+      decoration: protoSheetDecoration,
+      constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.88),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const ProtoSheetHandle(),
+          ProtoSheetHeader(widget.isOverview ? 'Global Filters' : 'Performance Filters', onClose: () => Navigator.of(context).pop()),
+          Flexible(
+            child: _loading
+                ? const SizedBox(height: 200, child: SkeletonForm(fields: 3, button: false, padding: EdgeInsets.symmetric(horizontal: 20)))
+                : SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.of(context).padding.bottom + 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (widget.isOverview)
+                          field(
+                            'Created Date Range',
+                            GestureDetector(
+                              onTap: () async {
+                                final picked = await showModalBottomSheet<List<DateTime>>(
+                                  context: context,
+                                  backgroundColor: Colors.transparent,
+                                  builder: (ctx) => CustomDateRangePicker(initialRange: _range),
+                                );
+                                if (picked != null && picked.length == 2) {
+                                  setState(() => _range = picked);
+                                }
+                              },
+                              child: Container(
+                                height: 34,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: _range == null ? Colors.white : null,
+                                  gradient: _range == null ? null : AppColors.buttonGradient,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: _range == null ? AppColors.line : Colors.transparent),
+                                ),
+                                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Icon(Icons.calendar_today_outlined, size: 15, color: _range == null ? AppColors.ink2 : Colors.white),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    _range == null
+                                        ? 'Start date → End date'
+                                        : '${_range![0].day}/${_range![0].month}/${_range![0].year} → ${_range![1].day}/${_range![1].month}/${_range![1].year}',
+                                    style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: _range == null ? AppColors.ink2 : Colors.white),
+                                  ),
+                                ]),
+                              ),
                             ),
                           ),
-                          const Icon(Icons.calendar_today_rounded, size: 14, color: AppColors.evaGreenDeep),
-                        ],
-                      ),
+                        field(
+                          'Time Period',
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final p in const [('7', 'Last 7 days'), ('30', 'Last 30 days'), ('90', 'Last 90 days'), ('all', 'All time')])
+                                ProtoChip(
+                                  label: p.$2,
+                                  selected: _time == p.$1,
+                                  onTap: () => setState(() {
+                                    _time = p.$1;
+                                    if (p.$1 != 'all') _range = null;
+                                  }),
+                                ),
+                            ],
+                          ),
+                        ),
+                        field(
+                          'Assigned To',
+                          _dropdown(
+                            value: _assigned,
+                            items: [
+                              const DropdownMenuItem(value: 'all', child: Text('All Agents', overflow: TextOverflow.ellipsis, maxLines: 1)),
+                              for (final a in _agents)
+                                DropdownMenuItem(
+                                  value: (a['_id'] ?? '').toString(),
+                                  child: Text((a['username'] ?? '').toString(), overflow: TextOverflow.ellipsis, maxLines: 1),
+                                ),
+                            ],
+                            onChanged: (v) => setState(() => _assigned = v!),
+                          ),
+                        ),
+                        field(
+                          'Lead Source',
+                          _dropdown(
+                            value: _source,
+                            items: [
+                              const DropdownMenuItem(value: 'all', child: Text('All Sources', overflow: TextOverflow.ellipsis, maxLines: 1)),
+                              for (final s in _sources) DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis, maxLines: 1)),
+                            ],
+                            onChanged: (v) => setState(() => _source = v!),
+                          ),
+                        ),
+                        field(
+                          'Lead Status',
+                          _dropdown(
+                            value: _status,
+                            items: [
+                              const DropdownMenuItem(value: 'all', child: Text('All Status', overflow: TextOverflow.ellipsis, maxLines: 1)),
+                              for (final st in _statuses) DropdownMenuItem(value: st, child: Text(st, overflow: TextOverflow.ellipsis, maxLines: 1)),
+                            ],
+                            onChanged: (v) => setState(() => _status = v!),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        ProtoButton(
+                          'Apply Filters',
+                          block: true,
+                          onTap: () {
+                            widget.onApply(_time, _assigned, _source, _status, _range);
+                            Navigator.of(context).pop();
+                          },
+                        ),
+                        const SizedBox(height: 14),
+                        Material(
+                          color: AppColors.surface2,
+                          shape: const StadiumBorder(),
+                          child: InkWell(
+                            customBorder: const StadiumBorder(),
+                            onTap: () {
+                              setState(() {
+                                _time = '30';
+                                _assigned = 'all';
+                                _source = 'all';
+                                _status = 'all';
+                                _range = null;
+                              });
+                            },
+                            child: SizedBox(
+                              height: 48,
+                              child: Center(child: Text('Clear All', style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.danger))),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 16),
-                ],
-                Text('Time Period', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                const SizedBox(height: 8),
-                _dropdown(
-                  value: _time,
-                  items: const [
-                    DropdownMenuItem(value: '7', child: Text('Last 7 days', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                    DropdownMenuItem(value: '30', child: Text('Last 30 days', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                    DropdownMenuItem(value: '90', child: Text('Last 90 days', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                    DropdownMenuItem(value: 'all', child: Text('All time', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                  ],
-                  onChanged: (v) => setState(() {
-                    _time = v!;
-                    if (v != 'all') _range = null;
-                  }),
-                ),
-                const SizedBox(height: 16),
-                Text('Assigned To', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                const SizedBox(height: 8),
-                _dropdown(
-                  value: _assigned,
-                  items: [
-                    const DropdownMenuItem(value: 'all', child: Text('All Agents', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                    for (final a in _agents)
-                      DropdownMenuItem(
-                        value: (a['_id'] ?? '').toString(),
-                        child: Text((a['username'] ?? '').toString(), overflow: TextOverflow.ellipsis, maxLines: 1),
-                      ),
-                  ],
-                  onChanged: (v) => setState(() => _assigned = v!),
-                ),
-                const SizedBox(height: 16),
-                Text('Lead Source', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                const SizedBox(height: 8),
-                _dropdown(
-                  value: _source,
-                  items: [
-                    const DropdownMenuItem(value: 'all', child: Text('All Sources', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                    for (final s in _sources) DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis, maxLines: 1)),
-                  ],
-                  onChanged: (v) => setState(() => _source = v!),
-                ),
-                const SizedBox(height: 16),
-                Text('Lead Status', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                const SizedBox(height: 8),
-                _dropdown(
-                  value: _status,
-                  items: [
-                    const DropdownMenuItem(value: 'all', child: Text('All Status', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                    for (final st in _statuses) DropdownMenuItem(value: st, child: Text(st, overflow: TextOverflow.ellipsis, maxLines: 1)),
-                  ],
-                  onChanged: (v) => setState(() => _status = v!),
-                ),
-                const SizedBox(height: 24),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () {
-                          setState(() {
-                            _time = '30';
-                            _assigned = 'all';
-                            _source = 'all';
-                            _status = 'all';
-                            _range = null;
-                          });
-                        },
-                        style: OutlinedButton.styleFrom(
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                        ),
-                        child: Text('Clear All', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.danger)),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: () {
-                          widget.onApply(_time, _assigned, _source, _status, _range);
-                          Navigator.of(context).pop();
-                        },
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                        ),
-                        child: Text('Apply Filters', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white)),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -4194,17 +3595,20 @@ class _DashboardFilterSheetState extends State<_DashboardFilterSheet> {
     required ValueChanged<T?> onChanged,
   }) {
     final safeValue = items.any((item) => item.value == value) ? value : items.first.value as T;
+    // `select.input`
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      height: 48,
+      padding: const EdgeInsets.only(left: 14, right: 8),
       decoration: BoxDecoration(
-        color: AppColors.surface2,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.line),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.line, width: 1.5),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<T>(
           value: safeValue,
           isExpanded: true,
+          borderRadius: BorderRadius.circular(14),
           items: items.map((item) {
             return DropdownMenuItem<T>(
               value: item.value,
@@ -4219,33 +3623,107 @@ class _DashboardFilterSheetState extends State<_DashboardFilterSheet> {
             );
           }).toList(),
           onChanged: onChanged,
-          style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-          icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.ink4),
+          style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
         ),
       ),
     );
   }
 }
 
-class _CompanyCustomersScreen extends StatefulWidget {
+class CompanyCustomersScreen extends StatefulWidget {
   final String company;
   final List<LeadDto> leads;
-  const _CompanyCustomersScreen({required this.company, required this.leads});
+  const CompanyCustomersScreen({required this.company, required this.leads});
 
   @override
-  State<_CompanyCustomersScreen> createState() => _CompanyCustomersScreenState();
+  State<CompanyCustomersScreen> createState() => _CompanyCustomersScreenState();
 }
 
-class _CompanyCustomersScreenState extends State<_CompanyCustomersScreen> {
+class _CompanyCustomersScreenState extends State<CompanyCustomersScreen> {
   int _tab = 0; // 0 Customers, 1 Appointments, 2 Ticketing
   bool _loading = true;
   List<AppointmentDto> _companyAppointments = [];
   List<TicketDto> _companyTickets = [];
 
+  // Per tab: its search box, page and page size (10 a page, as on the web).
+  final _search = [TextEditingController(), TextEditingController(), TextEditingController()];
+  final _page = [1, 1, 1];
+  final _pageSize = [10, 10, 10];
+  final _scroll = ScrollController();
+
   @override
   void initState() {
     super.initState();
     _loadCompanyData();
+  }
+
+  @override
+  void dispose() {
+    for (final c in _search) {
+      c.dispose();
+    }
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  String _q(int tab) => _search[tab].text.trim().toLowerCase();
+
+  bool _has(String field, String q) => field.toLowerCase().contains(q);
+
+  /// Customers: by name or email, as the web's "Search customers" — and by
+  /// mobile number.
+  List<LeadDto> get _customers {
+    final q = _q(0);
+    if (q.isEmpty) return widget.leads;
+    return widget.leads.where((l) => _has(l.name, q) || _has(l.email, q) || _has(l.mobile, q)).toList();
+  }
+
+  /// Appointments: by appointment no., name, mobile or department.
+  List<AppointmentDto> get _appointments {
+    final q = _q(1);
+    if (q.isEmpty) return _companyAppointments;
+    return _companyAppointments.where((a) => _has(a.code, q) || _has(a.name, q) || _has(a.mobile, q) || _has(a.department, q)).toList();
+  }
+
+  /// Tickets: by ticket ID, customer, subject or mobile.
+  List<TicketDto> get _tickets {
+    final q = _q(2);
+    if (q.isEmpty) return _companyTickets;
+    return _companyTickets.where((t) => _has(t.id, q) || _has(t.customer, q) || _has(t.subject, q) || _has(t.mobile, q)).toList();
+  }
+
+  /// Changes the current tab's page (or page size) and goes back to the top
+  /// of the list, so the new page is read from its first card.
+  void _turnPage(VoidCallback change) {
+    setState(change);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  /// The current tab's cards for its page, then the pager; or an empty state.
+  List<Widget> _paged<T>(List<T> items, Widget Function(T) card, {required String noun, required IconData icon, required String none}) {
+    final t = _tab;
+    if (items.isEmpty) {
+      return [
+        _q(t).isNotEmpty
+            ? ProtoEmptyState(icon: Icons.search_off_rounded, title: 'No matching $noun', subtitle: 'Try a different search.')
+            : ProtoEmptyState(icon: icon, title: none),
+      ];
+    }
+    return [
+      ...pageSlice(items, _page[t], _pageSize[t]).map(card),
+      ListPager(
+        total: items.length,
+        page: _page[t],
+        pageSize: _pageSize[t],
+        noun: noun,
+        onPage: (p) => _turnPage(() => _page[t] = p),
+        onPageSize: (n) => _turnPage(() {
+          _pageSize[t] = n;
+          _page[t] = 1;
+        }),
+      ),
+    ];
   }
 
   String _cleanMobile(String m) => m.replaceAll(RegExp(r'\D'), '');
@@ -4304,82 +3782,127 @@ class _CompanyCustomersScreenState extends State<_CompanyCustomersScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    final tabs = [
+      'Customers (${widget.leads.length})',
+      'Appointments (${_companyAppointments.length})',
+      'Ticketing (${_companyTickets.length})',
+    ];
     return Scaffold(
       backgroundColor: AppColors.surface2,
-      appBar: AppBar(
-        backgroundColor: Theme.of(context).primaryColor,
-        foregroundColor: Colors.white,
-        title: Text(widget.company, style: AppText.poppins(size: 17, weight: FontWeight.w800, color: Colors.white)),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      body: Column(
         children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                _tabBtn('Customers (${widget.leads.length})', 0),
-                const SizedBox(width: 20),
-                _tabBtn('Appointments (${_companyAppointments.length})', 1),
-                const SizedBox(width: 20),
-                _tabBtn('Ticketing (${_companyTickets.length})', 2),
-              ],
+          GreenHeaderBar(
+            title: widget.company,
+            headerArt: HeaderArtKind.leads,
+            leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: () => Navigator.of(context).maybePop()),
+          ),
+          Expanded(
+            child: Transform.translate(
+              offset: const Offset(0, -22),
+              child: Container(
+                decoration: const BoxDecoration(
+                  color: AppColors.surface2,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+                ),
+                clipBehavior: Clip.antiAlias,
+                padding: const EdgeInsets.only(top: 18),
+                child: MediaQuery(
+                  data: mq.copyWith(padding: mq.padding.copyWith(top: 0)),
+                  child: Column(
+                    children: [
+                      AppTabBar(tabs: tabs, selected: _tab, onChanged: (i) => setState(() => _tab = i)),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                        child: ProtoSearchBox(
+                          key: ValueKey('company-search-$_tab'),
+                          controller: _search[_tab],
+                          hint: const ['Search customers', 'Search appointments', 'Search tickets'][_tab],
+                          onChanged: (_) => _turnPage(() => _page[_tab] = 1),
+                          trailing: _search[_tab].text.isNotEmpty
+                              ? GestureDetector(
+                                  onTap: () => _turnPage(() {
+                                    _search[_tab].clear();
+                                    _page[_tab] = 1;
+                                  }),
+                                  child: const SizedBox(width: 28, height: 36, child: Icon(Icons.close_rounded, size: 16, color: AppColors.ink3)),
+                                )
+                              : null,
+                        ),
+                      ),
+                      Expanded(
+                        child: ListView(
+                          controller: _scroll,
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                          children: [
+                            if (_loading)
+                              const SkeletonList(itemCount: 4, lines: 3, dividers: false)
+                            else if (_tab == 0)
+                              ..._paged(_customers, _customerCard, noun: 'customers', icon: Icons.people_outline_rounded, none: 'No customers found for this company')
+                            else if (_tab == 1)
+                              ..._paged(_appointments, _appointmentCard, noun: 'appointments', icon: Icons.calendar_today_outlined, none: 'No appointments found for this company.')
+                            else
+                              ..._paged(_tickets, _ticketCard, noun: 'tickets', icon: Icons.confirmation_number_outlined, none: 'No tickets found for this company.'),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
-          const SizedBox(height: 16),
-          if (_loading)
-            const SkeletonList(itemCount: 4, lines: 3, dividers: false)
-          else if (_tab == 0) ...[
-            if (widget.leads.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 40),
-                child: Center(
-                  child: Text('No customers found for this company', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                ),
-              )
-            else
-              ...widget.leads.map((l) {
-                return _renderLeadCard(
-                  context,
-                  l,
-                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => CustomerDetailScreen(lead: l))),
-                );
-              }),
-          ] else if (_tab == 1) ...[
-            if (_companyAppointments.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 40),
-                child: Center(
-                  child: Text('No appointments found for this company.', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                ),
-              )
-            else
-              ..._companyAppointments.map(_appointmentCard),
-          ] else ...[
-            if (_companyTickets.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 40),
-                child: Center(
-                  child: Text('No tickets found for this company.', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                ),
-              )
-            else
-              ..._companyTickets.map(_ticketCard),
-          ],
         ],
       ),
     );
   }
 
-  Widget _tabBtn(String label, int i) {
-    final active = _tab == i;
-    return GestureDetector(
-      onTap: () => setState(() => _tab = i),
-      child: Column(children: [
-        Text(label, style: AppText.poppins(size: 13, weight: active ? FontWeight.w800 : FontWeight.w600, color: active ? Theme.of(context).colorScheme.secondary : AppColors.ink3)),
-        const SizedBox(height: 6),
-        Container(height: 2.5, width: 40, color: active ? Theme.of(context).colorScheme.primary : Colors.transparent),
-      ]),
+  Widget _customerCard(LeadDto l) {
+    String since(DateTime? d) {
+      if (d == null) return '—';
+      final l = d.toLocal(); // UTC from the server
+      return '${l.day.toString().padLeft(2, '0')}-${l.month.toString().padLeft(2, '0')}-${l.year}';
+    }
+    final display = l.name.isEmpty ? 'Unknown' : l.name;
+    final st = l.status;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: AppCard(
+        padding: const EdgeInsets.all(14),
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => CustomerDetailScreen(lead: l))),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            InitialsAvatar(initials: _initials(display), color: avatarColorFor(display), size: 46, radius: 23),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Expanded(child: Text(display, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink))),
+                    const SizedBox(width: 8),
+                    ProtoPill(st.label.toUpperCase(), pal: (st.bg, st.fg), dot: true),
+                  ]),
+                  const SizedBox(height: 4),
+                  Text(l.company.isEmpty ? '—' : l.company, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3()),
+                  const SizedBox(height: 4),
+                  Row(children: [
+                    const Icon(Icons.person_outline_rounded, size: 14, color: AppColors.ink3),
+                    const SizedBox(width: 3),
+                    Flexible(child: Text('${l.assignedTo ?? 'Unassigned'} · ', maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3())),
+                    const Icon(Icons.schedule_rounded, size: 14, color: AppColors.ink3),
+                    const SizedBox(width: 3),
+                    Flexible(child: Text('Since ${since(l.conversionDate ?? l.createdAt)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3())),
+                  ]),
+                  const SizedBox(height: 4),
+                  Text('View ›', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.evaGreenDark)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -4389,13 +3912,12 @@ class _CompanyCustomersScreenState extends State<_CompanyCustomersScreen> {
     final isCancelled = apt.status.toLowerCase() == 'cancelled';
     final isRescheduled = apt.status.toLowerCase() == 'rescheduled';
     final statusText = isCompleted ? 'Completed' : (isCancelled ? 'Cancelled' : (isRescheduled ? 'Rescheduled' : (apt.status.isEmpty ? 'Current' : apt.status)));
-    final statusColor = isCompleted ? AppColors.evaGreenDeep : (isCancelled ? Colors.red : (isRescheduled ? const Color(0xFFF59E0B) : AppColors.evaGreenDeep));
-    final statusBg = isCompleted ? AppColors.evaGreen50 : (isCancelled ? Colors.red.shade50 : (isRescheduled ? const Color(0xFFFFFBEB) : AppColors.evaGreen50));
+    final statusPal = isCompleted ? ProtoPal.green : (isCancelled ? ProtoPal.red : (isRescheduled ? ProtoPal.amber : ProtoPal.blue));
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 10),
       child: AppCard(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(12),
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute(
             builder: (_) => AppointmentDetailScreen(
@@ -4411,25 +3933,17 @@ class _CompanyCustomersScreenState extends State<_CompanyCustomersScreen> {
           children: [
             Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(6)),
-                  child: Text(code, style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink)),
-                ),
+                ProtoPill(code, pal: ProtoPal.grey),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(apt.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                  child: Text(apt.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(12)),
-                  child: Text(statusText, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: statusColor)),
-                ),
+                ProtoPill(statusText, pal: statusPal),
               ],
             ),
-            const SizedBox(height: 8),
-            Text('${apt.department.isEmpty ? 'Consultation' : apt.department} · ${_formatDate(apt.scheduledAt)}', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
+            const SizedBox(height: 4),
+            Text('${apt.department.isEmpty ? 'Consultation' : apt.department} · ${_formatDate(apt.scheduledAt)}', style: ProtoText.t3()),
           ],
         ),
       ),
@@ -4437,23 +3951,17 @@ class _CompanyCustomersScreenState extends State<_CompanyCustomersScreen> {
   }
 
   Widget _ticketCard(TicketDto t) {
-    final statusColor = switch (t.status.toLowerCase()) {
-      'pending' => const Color(0xFFD97706),
-      'resolved' || 'closed' => AppColors.evaGreenDeep,
-      'open' || 'in progress' => const Color(0xFF3B82F6),
-      _ => AppColors.ink3,
-    };
-    final statusBg = switch (t.status.toLowerCase()) {
-      'pending' => const Color(0xFFFFFBEB),
-      'resolved' || 'closed' => AppColors.evaGreen50,
-      'open' || 'in progress' => const Color(0xFFEFF6FF),
-      _ => AppColors.surface2,
+    final statusPal = switch (t.status.toLowerCase()) {
+      'pending' => ProtoPal.amber,
+      'resolved' || 'closed' || 'completed' => ProtoPal.green,
+      'open' || 'in progress' => ProtoPal.blue,
+      _ => ProtoPal.grey,
     };
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 10),
       child: AppCard(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(12),
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute(
             builder: (_) => TicketDetailScreen(
@@ -4470,29 +3978,21 @@ class _CompanyCustomersScreenState extends State<_CompanyCustomersScreen> {
           children: [
             Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(6)),
-                  child: Text(t.id, style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink)),
-                ),
+                ConstrainedBox(constraints: const BoxConstraints(maxWidth: 110), child: ProtoPill(t.id, pal: ProtoPal.grey)),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(t.customer, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                  child: Text(t.customer, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(12)),
-                  child: Text(t.status, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: statusColor)),
-                ),
+                ProtoPill(t.status, pal: statusPal),
               ],
             ),
             if (t.subject.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(t.subject, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
+              const SizedBox(height: 4),
+              Text(t.subject, style: ProtoText.t2()),
             ],
-            const SizedBox(height: 6),
-            Text('Dept: ${t.department.isEmpty ? 'OH' : t.department} · Priority: ${t.priority}', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
+            const SizedBox(height: 4),
+            Text('Dept: ${t.department.isEmpty ? 'OH' : t.department} · Priority: ${t.priority}', style: ProtoText.t3()),
           ],
         ),
       ),
@@ -4505,29 +4005,7 @@ class _Fab extends StatelessWidget {
   const _Fab({required this.onTap});
 
   @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: AppColors.evaGreen,
-      borderRadius: BorderRadius.circular(30),
-      elevation: 4,
-      shadowColor: AppColors.evaGreen.withValues(alpha: 0.5),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(30),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.add_rounded, size: 20, color: Colors.white),
-              const SizedBox(width: 8),
-              Text('New Lead', style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: Colors.white)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => ProtoFab(icon: Icons.add_rounded, label: 'New Lead', onTap: onTap);
 }
 
 class _SyncProgressSheet extends StatefulWidget {
@@ -4715,94 +4193,67 @@ String _initials(String name) {
   return (parts.first.characters.first + parts.last.characters.first).toUpperCase();
 }
 
-String _mon(int m) => const ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m];
+/// Dashed rounded outline for an empty kanban column (`.kempty`).
+class _DashedRRectPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFC9D2C6)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    final path = Path()..addRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(12)));
+    for (final metric in path.computeMetrics()) {
+      var dist = 0.0;
+      while (dist < metric.length) {
+        canvas.drawPath(metric.extractPath(dist, dist + 5), paint);
+        dist += 9;
+      }
+    }
+  }
 
-Widget _renderLeadCard(
-  BuildContext context,
-  LeadDto l, {
-  bool selectMode = false,
-  bool selected = false,
-  LeadStatus? status,
-  required VoidCallback onTap,
-}) {
-  final display = l.name.isEmpty ? (l.mobile.isEmpty ? 'Unknown' : l.mobile) : l.name;
-  String fmtDate(DateTime? d) => d == null ? '' : '${d.day} ${_mon(d.month)} ${d.year}';
-  final statusToShow = status ?? l.status;
-
-  return Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: AppCard(
-      padding: const EdgeInsets.all(14),
-      onTap: onTap,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (selectMode) ...[
-            Icon(selected ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded, size: 22, color: selected ? AppColors.evaGreen : AppColors.ink4),
-            const SizedBox(width: 10),
-          ],
-          InitialsAvatar(initials: _initials(display), color: avatarColorFor(display), size: 44, radius: 13),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(child: Text(display, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink))),
-                    StatusPill(status: statusToShow),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    const Icon(Icons.call_outlined, size: 13, color: AppColors.ink4),
-                    const SizedBox(width: 5),
-                    Flexible(child: Text(l.mobile.isEmpty ? '—' : l.mobile, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2))),
-                    if (l.source.isNotEmpty) ...[
-                      const SizedBox(width: 12),
-                      const Icon(Icons.public_rounded, size: 13, color: AppColors.ink4),
-                      const SizedBox(width: 5),
-                      Flexible(child: Text(l.source, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2))),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 5),
-                Row(
-                  children: [
-                    const Icon(Icons.person_outline_rounded, size: 13, color: AppColors.ink4),
-                    const SizedBox(width: 5),
-                    Flexible(child: Text(l.assignedTo ?? 'Unassigned', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3))),
-                    const SizedBox(width: 12),
-                    const Icon(Icons.schedule_rounded, size: 13, color: AppColors.ink4),
-                    const SizedBox(width: 5),
-                    Text(fmtDate(l.createdAt), style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 
+/// The statuses Bulk Update offers, as on the web: Lead Settings' status
+/// options (or the web's defaults), without "New Lead".
+List<String> bulkStatusChoices(List<Map<String, dynamic>> leadFields) {
+  final field = leadFields.firstWhere((f) => '${f['fieldKey']}' == 'status', orElse: () => const {});
+  final raw = field['options'];
+  final opts = raw is List
+      ? raw.map((o) => o is Map ? '${o['value'] ?? o['label'] ?? ''}' : '$o').map((s) => s.trim()).where((s) => s.isNotEmpty).toList()
+      : const ['New Lead', 'Hot', 'Warm', 'Cold', 'Invalid'];
+  return opts.where((s) => s != 'New Lead').toList();
+}
+
+/// The web's success line after a bulk update.
+String bulkUpdateMessage({required int statusUpdated, String? status, required int assigned, String? agent, int skipped = 0}) {
+  var msg = '';
+  if (statusUpdated > 0) msg += 'Updated status for $statusUpdated lead${statusUpdated > 1 ? 's' : ''} to "$status"';
+  if (assigned > 0) {
+    if (msg.isNotEmpty) msg += ' and ';
+    msg += 'assigned $assigned lead${assigned > 1 ? 's' : ''} to "$agent"';
+  }
+  if (skipped > 0 && status != null) msg += ' ($skipped converted lead${skipped > 1 ? 's' : ''} skipped from status update)';
+  return msg;
+}
+
+/// Bulk Update, as on the web: "Change Assigned To" (emails), then "Update
+/// Status:" (locked until an assignee is picked), a converted-leads warning
+/// and an "Update Summary:". [onApply] returns true once done (the sheet
+/// closes), false to stay open (e.g. the converted-leads prompt was cancelled).
 class _BulkUpdateSheet extends StatefulWidget {
   final int selectedCount;
+  final int convertedCount;
   final List<String> agents;
-  final bool hasConvertedLeads;
-  final bool allConvertedLeads;
-  final bool hasNonNewLeads;
-  final Function(String? status, String? agent) onApply;
-
+  final List<String> statuses;
+  final Future<bool> Function(String? status, String? agent) onApply;
   const _BulkUpdateSheet({
     required this.selectedCount,
+    required this.convertedCount,
     required this.agents,
-    this.hasConvertedLeads = false,
-    this.allConvertedLeads = false,
-    this.hasNonNewLeads = false,
+    required this.statuses,
     required this.onApply,
   });
 
@@ -4811,24 +4262,13 @@ class _BulkUpdateSheet extends StatefulWidget {
 }
 
 class _BulkUpdateSheetState extends State<_BulkUpdateSheet> {
-  String? _selectedStatus = 'None';
-  String? _selectedAgent = 'None';
-  
-  bool _statusExpanded = false;
-  bool _agentExpanded = false;
-  
+  String? _status;
+  String? _agent;
+  bool _statusOpen = false;
+  bool _agentOpen = false;
+  bool _busy = false;
   final _searchCtrl = TextEditingController();
-  String _searchQuery = '';
-
-  List<String> get _availableStatuses {
-    if (widget.allConvertedLeads) return const ['None'];
-    final list = <String>['None'];
-    if (!widget.hasNonNewLeads) {
-      list.add('New');
-    }
-    list.addAll(['Hot', 'Warm', 'Cold', 'Customer']);
-    return list;
-  }
+  String _search = '';
 
   @override
   void dispose() {
@@ -4836,301 +4276,220 @@ class _BulkUpdateSheetState extends State<_BulkUpdateSheet> {
     super.dispose();
   }
 
+  static Color _statusColor(String s) => switch (s) {
+        'Warm' => const Color(0xFFD46B08),
+        'Hot' => const Color(0xFFCF1322),
+        'Cold' => const Color(0xFF389E0D),
+        'Invalid' => AppColors.ink3,
+        _ => AppColors.ink,
+      };
+
+  Future<void> _apply() async {
+    setState(() => _busy = true);
+    final done = await widget.onApply(_status, _agent);
+    if (!mounted) return;
+    if (done) {
+      Navigator.pop(context);
+    } else {
+      setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      padding: EdgeInsets.fromLTRB(18, 18, 18, 18 + MediaQuery.of(context).padding.bottom),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEAF9E6),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Icon(Icons.edit_note_rounded, color: AppColors.evaGreenDeep, size: 22),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                'Bulk Update · ${widget.selectedCount} selected',
-                style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-              const Spacer(),
-              GestureDetector(
-                onTap: () => Navigator.pop(context),
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: const BoxDecoration(color: AppColors.surface2, shape: BoxShape.circle),
-                  child: const Icon(Icons.close_rounded, size: 18, color: AppColors.ink4),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          
-          Text('Update Status', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-          const SizedBox(height: 6),
-          
-          if (widget.allConvertedLeads)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: AppColors.surface2,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.line),
-              ),
-              child: Row(
-                children: [
-                  Text(
-                    'Converted Customer (Locked)',
-                    style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink4),
-                  ),
-                  const Spacer(),
-                  const Icon(Icons.lock_outline_rounded, size: 16, color: AppColors.ink4),
-                ],
-              ),
-            )
-          else ...[
-            GestureDetector(
-              onTap: () {
-                setState(() {
-                  _statusExpanded = !_statusExpanded;
-                  _agentExpanded = false;
-                });
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: _statusExpanded ? AppColors.evaGreen : AppColors.line),
-                ),
-                child: Row(
-                  children: [
-                    Text(
-                      _selectedStatus ?? 'None',
-                      style: AppText.poppins(
-                        size: 14,
-                        weight: FontWeight.w700,
-                        color: (_selectedStatus == null || _selectedStatus == 'None') ? AppColors.ink4 : AppColors.ink,
-                      ),
-                    ),
-                    const Spacer(),
-                    Icon(
-                      _statusExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                      color: AppColors.ink3,
-                    ),
-                  ],
-                ),
-              ),
+    final label = AppText.sans(size: 13.5, weight: FontWeight.w700, color: AppColors.ink);
+    final n = widget.selectedCount;
+    Widget selectBox(String text, {required bool placeholder, required bool open, VoidCallback? onTap, Key? key}) => GestureDetector(
+          key: key,
+          onTap: onTap,
+          child: Container(
+            height: 48,
+            padding: const EdgeInsets.only(left: 14, right: 12),
+            decoration: BoxDecoration(
+              color: onTap == null ? AppColors.surface2 : Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: open ? AppColors.evaGreen : AppColors.line, width: 1.5),
             ),
-            if (_statusExpanded) ...[
+            child: Row(children: [
+              Expanded(
+                child: Text(text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: placeholder ? AppColors.ink3 : AppColors.ink)),
+              ),
+              Icon(open ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+            ]),
+          ),
+        );
+    final listDeco = BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: AppColors.line),
+      boxShadow: const [BoxShadow(color: Color(0x1A15231A), blurRadius: 16, offset: Offset(0, 6))],
+    );
+    Widget option(String text, bool selected, VoidCallback onTap, {Color? color}) => GestureDetector(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(color: selected ? AppColors.evaGreen50 : Colors.transparent, borderRadius: BorderRadius.circular(10)),
+            child: Text(text,
+                style: AppText.sans(
+                    size: 14, weight: selected ? FontWeight.w700 : FontWeight.w500, color: selected ? AppColors.evaGreenDark : (color ?? AppColors.ink))),
+          ),
+        );
+    Widget bullet(List<InlineSpan> spans) => Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text.rich(TextSpan(style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink2, height: 1.4), children: [
+            const TextSpan(text: '• '),
+            ...spans,
+          ])),
+        );
+    TextSpan b(String s) => TextSpan(text: s, style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.ink));
+    final agents = widget.agents.where((a) => a.toLowerCase().contains(_search)).toList();
+    final statusCount = n - widget.convertedCount;
+
+    return Container(
+      decoration: protoSheetDecoration,
+      padding: EdgeInsets.only(bottom: 20 + MediaQuery.of(context).padding.bottom),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const ProtoSheetHandle(),
+        ProtoSheetHeader('Bulk Update - $n Lead${n > 1 ? 's' : ''} Selected', onClose: () => Navigator.pop(context)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('Change Assigned To', style: label),
+            const SizedBox(height: 8),
+            selectBox(_agent ?? 'Select assigned person (required)', placeholder: _agent == null, open: _agentOpen, onTap: () {
+              setState(() {
+                _agentOpen = !_agentOpen;
+                _statusOpen = false;
+              });
+            }),
+            if (_agentOpen) ...[
               const SizedBox(height: 4),
               Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.line),
-                  boxShadow: const [
-                    BoxShadow(color: Colors.black12, blurRadius: 4, offset: Offset(0, 2)),
-                  ],
-                ),
-                constraints: const BoxConstraints(maxHeight: 200),
-                child: ListView(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  children: _availableStatuses.map((status) {
-                    final isSel = _selectedStatus == status;
-                    return GestureDetector(
-                      onTap: () {
-                        setState(() {
-                          _selectedStatus = status;
-                          _statusExpanded = false;
-                        });
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        color: isSel ? const Color(0xFFEAF9E6) : Colors.transparent,
-                        child: Text(
-                          status,
-                          style: AppText.poppins(
-                            size: 14,
-                            weight: isSel ? FontWeight.w800 : FontWeight.w600,
-                            color: isSel ? AppColors.evaGreenDeep : AppColors.ink,
-                          ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
-            ],
-          ],
-          
-          const SizedBox(height: 16),
-          
-          Text('Change Assigned To', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-          const SizedBox(height: 6),
-          
-          GestureDetector(
-            onTap: () {
-              setState(() {
-                _agentExpanded = !_agentExpanded;
-                _statusExpanded = false;
-              });
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: _agentExpanded ? AppColors.evaGreen : AppColors.line),
-              ),
-              child: Row(
-                children: [
-                  Text(
-                    _selectedAgent ?? 'None',
-                    style: AppText.poppins(
-                      size: 14,
-                      weight: FontWeight.w700,
-                      color: (_selectedAgent == null || _selectedAgent == 'None') ? AppColors.ink4 : AppColors.ink,
-                    ),
-                  ),
-                  const Spacer(),
-                  Icon(
-                    _agentExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                    color: AppColors.ink3,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (_agentExpanded) ...[
-            const SizedBox(height: 4),
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.line),
-                boxShadow: const [
-                  BoxShadow(color: Colors.black12, blurRadius: 4, offset: Offset(0, 2)),
-                ],
-              ),
-              padding: const EdgeInsets.all(8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: TextField(
-                      controller: _searchCtrl,
-                      onChanged: (val) {
-                        setState(() {
-                          _searchQuery = val.toLowerCase();
-                        });
-                      },
-                      decoration: InputDecoration(
-                        hintText: 'Search',
-                        hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                        prefixIcon: const Icon(Icons.search, size: 16, color: AppColors.ink4),
-                        border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                      ),
-                    ),
-                  ),
+                decoration: listDeco,
+                padding: const EdgeInsets.all(8),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  ProtoSearchBox(controller: _searchCtrl, hint: 'Search', onChanged: (v) => setState(() => _search = v.trim().toLowerCase())),
                   const SizedBox(height: 6),
                   ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 160),
-                    child: ListView(
-                      shrinkWrap: true,
-                      padding: EdgeInsets.zero,
-                      children: ['None', ...widget.agents].where((agent) => agent == 'None' || agent.toLowerCase().contains(_searchQuery)).map((agent) {
-                        final isSel = _selectedAgent == agent;
-                        return GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              _selectedAgent = agent;
-                              _agentExpanded = false;
-                              _searchCtrl.clear();
-                              _searchQuery = '';
-                            });
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            decoration: BoxDecoration(
-                              color: isSel ? const Color(0xFFEAF9E6) : Colors.transparent,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              agent,
-                              style: AppText.poppins(
-                                size: 13.5,
-                                weight: isSel ? FontWeight.w800 : FontWeight.w600,
-                                color: isSel ? AppColors.evaGreenDeep : AppColors.ink,
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
+                    constraints: const BoxConstraints(maxHeight: 180),
+                    child: ListView(shrinkWrap: true, padding: EdgeInsets.zero, children: [
+                      if (_agent != null)
+                        option('None', false, () {
+                          setState(() {
+                            // Clearing the assignee clears the status too, as on the web.
+                            _agent = null;
+                            _status = null;
+                            _agentOpen = false;
+                          });
+                        }, color: AppColors.ink3),
+                      for (final a in agents)
+                        option(a, _agent == a, () {
+                          setState(() {
+                            _agent = a;
+                            _agentOpen = false;
+                            _searchCtrl.clear();
+                            _search = '';
+                          });
+                        }),
+                      if (agents.isEmpty)
+                        Padding(padding: const EdgeInsets.all(12), child: Text('No agents found', style: ProtoText.t3())),
+                    ]),
                   ),
-                ],
-              ),
-            ),
-          ],
-          
-          const SizedBox(height: 24),
-          
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => Navigator.pop(context),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    side: const BorderSide(color: AppColors.line),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: FilledButton(
-                  onPressed: ((_selectedStatus == null || _selectedStatus == 'None') && (_selectedAgent == null || _selectedAgent == 'None')) 
-                      ? null 
-                      : () {
-                          Navigator.pop(context);
-                          widget.onApply(
-                            _selectedStatus == 'None' ? null : _selectedStatus,
-                            _selectedAgent == 'None' ? null : _selectedAgent,
-                          );
-                        },
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.evaGreen,
-                    disabledBackgroundColor: AppColors.line,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: Text('Apply Changes', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white)),
-                ),
+                ]),
               ),
             ],
-          ),
-        ],
-      ),
+            const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: Divider(height: 1, color: AppColors.line2)),
+            Text('Update Status:', style: label),
+            const SizedBox(height: 8),
+            selectBox(
+              _status ?? (_agent == null ? 'First select an assignee' : 'Select new status (optional)'),
+              key: const ValueKey('bulk-status'),
+              placeholder: _status == null,
+              open: _statusOpen,
+              onTap: _agent == null
+                  ? null
+                  : () => setState(() {
+                        _statusOpen = !_statusOpen;
+                        _agentOpen = false;
+                      }),
+            ),
+            if (_agent == null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('Please select an assignee first to enable status update',
+                    style: AppText.sans(size: 11.5, weight: FontWeight.w500, color: const Color(0xFFFF4D4F))),
+              ),
+            if (_statusOpen) ...[
+              const SizedBox(height: 4),
+              Container(
+                decoration: listDeco,
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(4), children: [
+                  if (_status != null)
+                    option('None', false, () => setState(() {
+                          _status = null;
+                          _statusOpen = false;
+                        }), color: AppColors.ink3),
+                  for (final s in widget.statuses)
+                    option(s, _status == s, () => setState(() {
+                          _status = s;
+                          _statusOpen = false;
+                        }), color: _statusColor(s)),
+                ]),
+              ),
+            ],
+            if (_status != null && widget.convertedCount > 0)
+              Container(
+                margin: const EdgeInsets.only(top: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7E6),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFFD591)),
+                ),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Icon(Icons.warning_amber_rounded, size: 16, color: Color(0xFFFA8C16)),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text.rich(TextSpan(style: AppText.sans(size: 12, weight: FontWeight.w500, color: const Color(0xFFAD6800)), children: [
+                      const TextSpan(text: 'Warning: ', style: TextStyle(fontWeight: FontWeight.w800)),
+                      TextSpan(text: '${widget.convertedCount} converted lead(s) will be skipped from status update'),
+                    ])),
+                  ),
+                ]),
+              ),
+            const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: Divider(height: 1, color: AppColors.line2)),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0F5FF),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFD6E4FF)),
+              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Update Summary:', style: AppText.sans(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
+                const SizedBox(height: 8),
+                if (_status == null && _agent == null)
+                  bullet([const TextSpan(text: 'No updates selected. Please select at least one option above.')]),
+                if (_status != null) bullet([b('Status'), const TextSpan(text: ' will be updated to "'), b(_status!), TextSpan(text: '" for $statusCount lead(s)')]),
+                if (_agent != null) bullet([b('Assigned status'), const TextSpan(text: ' will be changed to "'), b(_agent!), TextSpan(text: '" for $n lead(s)')]),
+              ]),
+            ),
+            const SizedBox(height: 18),
+            Row(children: [
+              Expanded(child: ProtoButton.soft('Cancel', onTap: _busy ? null : () => Navigator.pop(context))),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: ProtoButton('Apply Changes', busy: _busy, onTap: _busy || (_agent == null && _status == null) ? null : _apply),
+              ),
+            ]),
+          ]),
+        ),
+      ]),
     );
   }
 }

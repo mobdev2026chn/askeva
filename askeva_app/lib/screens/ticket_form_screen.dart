@@ -3,8 +3,8 @@ import '../api/app_scope.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
-import '../shell/app_nav.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 
 // ─── Field category / type model ─────────────────────────────────────────────
@@ -182,20 +182,26 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
     }
   }
 
+  /// As on the web: move the field, then save the whole list in its new
+  /// order (PATCH …/fields/order {fields}); on failure, reload the saved order.
   Future<void> _onReorder(int oldIndex, int newIndex) async {
     if (oldIndex < newIndex) newIndex -= 1;
+    if (oldIndex == newIndex) return;
+    final repo = AppScope.of(context).ticketing;
     setState(() {
       final item = _fields.removeAt(oldIndex);
       _fields.insert(newIndex, item);
     });
+    final ordered = [for (final f in _fields) Map<String, dynamic>.from(f)];
     try {
-      final repo = AppScope.of(context).ticketing;
       if (_activeTab == 0) {
-        await repo.updateFieldOrder(_fields);
+        await repo.updateFieldOrder(ordered);
       } else {
-        await repo.updateCustomerResponseFieldOrder(_fields);
+        await repo.updateCustomerResponseFieldOrder(ordered);
       }
+      if (mounted) _snack('Field order updated successfully');
     } catch (_) {
+      if (!mounted) return;
       _snack('Failed to update field order');
       _loadConfig();
     }
@@ -221,25 +227,12 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
   Future<void> _deleteField(String key) async {
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Delete Field',
-            style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text('Are you sure you want to delete this custom field? This action cannot be undone.',
-            style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('Cancel',
-                style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text('Delete',
-                style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.danger)),
-          ),
-        ],
+      builder: (ctx) => _ProtoDialog(
+        title: 'Delete Field',
+        text: 'Are you sure you want to delete this custom field? This action cannot be undone.',
+        okLabel: 'Delete',
+        onCancel: () => Navigator.of(ctx).pop(false),
+        onOk: () => Navigator.of(ctx).pop(true),
       ),
     );
     if (confirm != true) return;
@@ -307,10 +300,10 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                 _stepBar(currentStep: 0),
                 const SizedBox(height: 16),
                 Text('Select Type',
-                    style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
+                    style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4)),
                 const SizedBox(height: 4),
                 Text('Select a field category and type to add to your ticket form',
-                    style: AppText.poppins(size: 12, weight: FontWeight.w500, color: AppColors.ink3)),
+                    style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
                 const SizedBox(height: 20),
 
                 // Categories
@@ -328,7 +321,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                           decoration: BoxDecoration(
                             color: selected ? AppColors.evaGreen50 : AppColors.surface2,
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(16),
                             border: Border.all(
                                 color: selected ? AppColors.evaGreen : AppColors.line),
                           ),
@@ -374,7 +367,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                                     : (docBlocked
                                         ? AppColors.surface2
                                         : AppColors.surface),
-                                borderRadius: BorderRadius.circular(10),
+                                borderRadius: BorderRadius.circular(14),
                                 border: Border.all(
                                     color: selType == t
                                         ? AppColors.evaGreen
@@ -445,14 +438,14 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                       child: OutlinedButton(
                         onPressed: () => Navigator.of(ctx).pop(),
                         style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          side: const BorderSide(color: AppColors.line),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10)),
+                          minimumSize: const Size.fromHeight(48),
+                          backgroundColor: AppColors.surface2,
+                          side: BorderSide.none,
+                          shape: const StadiumBorder(),
                         ),
                         child: Text('Cancel',
                             style: AppText.poppins(
-                                size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
+                                size: 14, weight: FontWeight.w700, color: AppColors.ink)),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -475,9 +468,9 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                           backgroundColor: AppColors.evaGreen,
                           foregroundColor: Colors.white,
                           disabledBackgroundColor: AppColors.line,
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10)),
+                          minimumSize: const Size.fromHeight(48),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          shape: const StadiumBorder(),
                           elevation: 0,
                         ),
                         child: Text('Next: Configure Field',
@@ -518,8 +511,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text('Configure Field',
-                            style: AppText.poppins(
-                                size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+                            style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4)),
                         Text(selType!.label,
                             style: AppText.poppins(
                                 size: 11.5, weight: FontWeight.w600, color: AppColors.evaGreenDeep)),
@@ -536,7 +528,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
               _inputBox(
                 child: TextField(
                   controller: nameCtrl,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                  style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                   decoration: _inputDeco('e.g. Order ID'),
                 ),
               ),
@@ -548,7 +540,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
               _inputBox(
                 child: TextField(
                   controller: placeholderCtrl,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                  style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                   decoration: _inputDeco('Enter placeholder text'),
                 ),
               ),
@@ -574,13 +566,13 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                 ),
                 const SizedBox(height: 6),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 120),
+                  constraints: const BoxConstraints(maxHeight: 168),
                   child: ListView.builder(
                     shrinkWrap: true,
                     itemCount: options.length,
                     itemBuilder: (c, i) => Container(
                       margin: const EdgeInsets.only(bottom: 8),
-                      height: 38,
+                      height: 48,
                       child: Row(children: [
                         Expanded(
                           child: _inputBox(
@@ -589,8 +581,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                                 ..selection =
                                     TextSelection.collapsed(offset: options[i].length),
                               onChanged: (v) => options[i] = v,
-                              style: AppText.poppins(
-                                  size: 12.5, weight: FontWeight.w600, color: AppColors.ink),
+                              style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                               decoration: _inputDeco('Option ${i + 1}'),
                             ),
                           ),
@@ -624,8 +615,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                             child: TextField(
                               controller: minCtrl,
                               keyboardType: TextInputType.number,
-                              style: AppText.poppins(
-                                  size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                              style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                               decoration: _inputDeco('0'),
                             ),
                           ),
@@ -643,8 +633,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                             child: TextField(
                               controller: maxCtrl,
                               keyboardType: TextInputType.number,
-                              style: AppText.poppins(
-                                  size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                              style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                               decoration: _inputDeco('100'),
                             ),
                           ),
@@ -664,8 +653,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                   child: TextField(
                     keyboardType: TextInputType.number,
                     controller: maxLengthCtrl,
-                    style: AppText.poppins(
-                        size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                     decoration: _inputDeco('Maximum character length'),
                   ),
                 ),
@@ -680,8 +668,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                   child: TextField(
                     keyboardType: TextInputType.number,
                     controller: rowsCtrl,
-                    style: AppText.poppins(
-                        size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                     decoration: _inputDeco('Number of rows (default 3)'),
                   ),
                 ),
@@ -736,8 +723,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                             child: TextField(
                               keyboardType: TextInputType.number,
                               controller: maxFileSizeCtrl,
-                              style: AppText.poppins(
-                                  size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                              style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                               decoration: _inputDeco('10'),
                             ),
                           ),
@@ -778,7 +764,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
               // Save button
               SizedBox(
                 width: double.infinity,
-                height: 46,
+                height: 48,
                 child: ElevatedButton(
                   onPressed: saving
                       ? null
@@ -834,7 +820,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.evaGreen,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    shape: const StadiumBorder(),
                     elevation: 0,
                   ),
                   child: saving
@@ -929,8 +915,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text('Edit Field Configuration',
-                            style: AppText.poppins(
-                                size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+                            style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4)),
                         if (isStatic)
                           Text('Static field — label and visibility editable',
                               style: AppText.poppins(
@@ -948,7 +933,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
               _inputBox(
                 child: TextField(
                   controller: nameCtrl,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                  style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                   decoration: _inputDeco('Field label'),
                 ),
               ),
@@ -980,8 +965,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                               setSt(() => selType = v);
                             }
                           },
-                    style: AppText.poppins(
-                        size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                     items: typeOptions.map((t) {
                       final isDoc = t.$2 == 'document';
                       final documentFieldExists = _hasDocumentField;
@@ -1016,7 +1000,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
               _inputBox(
                 child: TextField(
                   controller: placeholderCtrl,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                  style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                   decoration: _inputDeco('Enter placeholder'),
                 ),
               ),
@@ -1041,13 +1025,13 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                 ),
                 const SizedBox(height: 6),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 120),
+                  constraints: const BoxConstraints(maxHeight: 168),
                   child: ListView.builder(
                     shrinkWrap: true,
                     itemCount: options.length,
                     itemBuilder: (c, i) => Container(
                       margin: const EdgeInsets.only(bottom: 8),
-                      height: 38,
+                      height: 48,
                       child: Row(children: [
                         Expanded(
                           child: _inputBox(
@@ -1056,8 +1040,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                                 ..selection =
                                     TextSelection.collapsed(offset: options[i].length),
                               onChanged: (v) => options[i] = v,
-                              style: AppText.poppins(
-                                  size: 12.5, weight: FontWeight.w600, color: AppColors.ink),
+                              style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                               decoration: _inputDeco('Option ${i + 1}'),
                             ),
                           ),
@@ -1090,8 +1073,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                           child: TextField(
                             keyboardType: TextInputType.number,
                             controller: minCtrl,
-                            style: AppText.poppins(
-                                size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                            style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                             decoration: _inputDeco('0'),
                           ),
                         ),
@@ -1106,8 +1088,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                           child: TextField(
                             keyboardType: TextInputType.number,
                             controller: maxCtrl,
-                            style: AppText.poppins(
-                                size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                            style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                             decoration: _inputDeco('100'),
                           ),
                         ),
@@ -1126,8 +1107,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                   child: TextField(
                     keyboardType: TextInputType.number,
                     controller: maxLengthCtrl,
-                    style: AppText.poppins(
-                        size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                     decoration: _inputDeco('Maximum character length'),
                   ),
                 ),
@@ -1142,8 +1122,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                   child: TextField(
                     keyboardType: TextInputType.number,
                     controller: rowsCtrl,
-                    style: AppText.poppins(
-                        size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                     decoration: _inputDeco('Number of rows (default 3)'),
                   ),
                 ),
@@ -1198,8 +1177,7 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                             child: TextField(
                               keyboardType: TextInputType.number,
                               controller: maxFileSizeCtrl,
-                              style: AppText.poppins(
-                                  size: 13, weight: FontWeight.w600, color: AppColors.ink),
+                              style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                               decoration: _inputDeco('10'),
                             ),
                           ),
@@ -1244,10 +1222,10 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                     child: OutlinedButton(
                       onPressed: () => Navigator.of(ctx).pop(),
                       style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        side: const BorderSide(color: AppColors.line),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10)),
+                        minimumSize: const Size.fromHeight(48),
+                        backgroundColor: AppColors.surface2,
+                        side: BorderSide.none,
+                        shape: const StadiumBorder(),
                       ),
                       child: Text('Cancel',
                           style: AppText.poppins(
@@ -1306,9 +1284,8 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.evaGreen,
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10)),
+                        minimumSize: const Size.fromHeight(48),
+                        shape: const StadiumBorder(),
                         elevation: 0,
                       ),
                       child: saving
@@ -1337,24 +1314,19 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
 
   Widget _sheet(BuildContext ctx, {required Widget child}) {
     return Container(
+      constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.88),
       decoration: const BoxDecoration(
         color: AppColors.surface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        boxShadow: [BoxShadow(color: Color(0x3309180E), blurRadius: 40, offset: Offset(0, -12))],
       ),
       padding: EdgeInsets.fromLTRB(
-          20, 10, 20, 20 + MediaQuery.of(ctx).viewInsets.bottom),
+          20, 0, 20, 28 + MediaQuery.of(ctx).viewInsets.bottom),
       child: SingleChildScrollView(child: child),
     );
   }
 
-  Widget _sheetHandle() => Center(
-        child: Container(
-          width: 36,
-          height: 4,
-          decoration: BoxDecoration(
-              color: AppColors.line, borderRadius: BorderRadius.circular(2)),
-        ),
-      );
+  Widget _sheetHandle() => const ProtoSheetHandle();
 
   Widget _stepBar({required int currentStep}) => Row(
         children: List.generate(2, (i) {
@@ -1365,8 +1337,8 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
               margin: EdgeInsets.only(right: i == 0 ? 4 : 0, left: i == 1 ? 4 : 0),
               height: 4,
               decoration: BoxDecoration(
-                color: done || active ? AppColors.evaGreen : AppColors.line,
-                borderRadius: BorderRadius.circular(2),
+                color: done || active ? AppColors.evaGreen : AppColors.surface3,
+                borderRadius: BorderRadius.circular(999),
               ),
             ),
           );
@@ -1377,19 +1349,20 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
         text: TextSpan(children: [
           TextSpan(
               text: text,
-              style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
+              style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
           if (required)
             TextSpan(
                 text: ' *',
-                style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.danger)),
+                style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.danger)),
         ]),
       );
 
+  /// The input box: white, 14 radius, 1.5px hairline.
   Widget _inputBox({required Widget child}) => Container(
         decoration: BoxDecoration(
-          color: AppColors.surface2,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.line),
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.line, width: 1.5),
         ),
         child: child,
       );
@@ -1397,11 +1370,12 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
   InputDecoration _inputDeco(String hint) => InputDecoration(
         isDense: true,
         hintText: hint,
-        hintStyle: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         border: InputBorder.none,
       );
 
+  /// A toggle field (the prototype's `toggle` type): label + hint, switch on the right.
   Widget _checkRow({
     required String label,
     required String subtitle,
@@ -1410,40 +1384,27 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
   }) =>
       GestureDetector(
         onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: value ? AppColors.evaGreen50 : const Color(0xFFF9F9F9),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: value ? AppColors.evaGreen : AppColors.line),
-          ),
+        behavior: HitTestBehavior.opaque,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 1),
-                child: Icon(
-                  value ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
-                  color: value ? AppColors.evaGreenDeep : AppColors.ink3,
-                  size: 18,
-                ),
-              ),
-              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(label,
-                        style: AppText.poppins(
-                            size: 13,
+                        style: AppText.sans(
+                            size: 13.5,
                             weight: FontWeight.w700,
-                            color: value ? AppColors.evaGreenDeep : AppColors.ink2)),
-                    Text(subtitle,
-                        style: AppText.poppins(
-                            size: 11, weight: FontWeight.w500, color: AppColors.ink3)),
+                            color: AppColors.ink)),
+                    const SizedBox(height: 2),
+                    Text(subtitle, style: ProtoText.t3()),
                   ],
                 ),
               ),
+              const SizedBox(width: 12),
+              ProtoSwitch(value: value, onChanged: (_) => onTap()),
             ],
           ),
         ),
@@ -1458,14 +1419,12 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
         children: [
           Expanded(
             child: Text(label,
-                style: AppText.poppins(
-                    size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
+                style: AppText.sans(
+                    size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
           ),
-          Switch(
+          ProtoSwitch(
             value: value,
             onChanged: onChanged,
-            activeThumbColor: AppColors.evaGreenDeep,
-            activeTrackColor: AppColors.evaGreen,
           ),
         ],
       );
@@ -1476,91 +1435,49 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final nav = AppNav.maybeOf(context);
-
     final totalFields = _fields.length;
     final staticCount = _fields.where(_isStatic).length;
     final customCount = totalFields - staticCount;
     final requiredCount = _fields.where((f) => f['mandatory'] == true).length;
 
-    return Scaffold(
-      backgroundColor: AppColors.surface2,
-      body: GreenHeaderScaffold(
-        title: 'Ticketing',
-        onMenu: nav?.openDrawer,
-        headerChild: GreenSegmented(
-          items: const ['Dashboard', 'Tickets', 'Settings'],
-          selected: 2,
-          onChanged: (i) {
-            if (i != 2) Navigator.of(context).pop(i);
-          },
-        ),
-        sheet: Column(
-          children: [
-            Expanded(
-              child: RefreshIndicator(
-                onRefresh: _loadConfig,
-                color: AppColors.evaGreen,
-                backgroundColor: Colors.white,
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
-                  child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+    return _SubPage(
+      title: 'Ticket Form',
+      onBack: () => Navigator.of(context).pop(),
+      onTab: (i) {
+        if (i != 2) Navigator.of(context).pop(i);
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Tab switcher (second-row line tabs)
+          _LineTabs(
+            tabs: const ['Ticketing Flow', 'Customer Response Flow'],
+            selected: _activeTab,
+            onChanged: (index) {
+              if (_activeTab != index) {
+                setState(() => _activeTab = index);
+                _loadConfig();
+              }
+            },
+          ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _loadConfig,
+              color: AppColors.evaGreen,
+              backgroundColor: Colors.white,
+              // One scroll view for the page and the field list: a dragged
+              // field scrolls the page, and no outer scroll view takes the drag.
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Back button
-                    GestureDetector(
-                      onTap: () => Navigator.of(context).pop(),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                        decoration: BoxDecoration(
-                            color: AppColors.evaGreen,
-                            borderRadius: BorderRadius.circular(10)),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.arrow_back_ios_new_rounded,
-                                size: 14, color: Colors.white),
-                            const SizedBox(width: 6),
-                            Text('Back',
-                                style: AppText.poppins(
-                                    size: 13, weight: FontWeight.w700, color: Colors.white)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-
-                    // Page Title
-                    Text('Ticket Form',
-                        style: AppText.poppins(
-                            size: 20, weight: FontWeight.w800, color: AppColors.ink)),
-                    const SizedBox(height: 14),
-
-                    // Tab switcher
-                    Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                          color: const Color(0xFFEEF1EC),
-                          borderRadius: BorderRadius.circular(12)),
-                      child: Row(
-                        children: [
-                          _tabButton('Ticketing Flow', 0),
-                          _tabButton('Customer Response Flow', 1),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-
                     // Main card
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: AppColors.line),
-                        boxShadow: AppColors.shadowSm,
-                      ),
+                    AppCard(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -1569,187 +1486,91 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
                             _activeTab == 0
                                 ? 'Ticketing Form Configuration'
                                 : 'Customer Response Flow Configuration',
-                            style: AppText.poppins(
-                                size: 15, weight: FontWeight.w800, color: AppColors.ink),
+                            style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.2),
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 10),
                           Text(
                             _activeTab == 0
                                 ? 'Configure the fields for your ticket creation form'
                                 : 'Configure the fields for your customer response form',
-                            style: AppText.poppins(
-                                size: 12, weight: FontWeight.w600, color: AppColors.ink4),
+                            style: ProtoText.t3(),
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 10),
 
                           // Action buttons
                           Row(
                             children: [
-                              Expanded(
-                                child: SizedBox(
-                                  height: 42,
-                                  child: ElevatedButton.icon(
-                                    onPressed: _publishing ? null : _publishFlow,
-                                    icon: _publishing
-                                        ? const SizedBox(
-                                            width: 14,
-                                            height: 14,
-                                            child: CircularProgressIndicator(
-                                                strokeWidth: 2, color: Colors.white))
-                                        : const Icon(Icons.publish_rounded,
-                                            size: 16, color: Colors.white),
-                                    label: Text(
-                                        _publishing ? 'Publishing…' : 'Publish Flow',
-                                        style: AppText.poppins(
-                                            size: 13,
-                                            weight: FontWeight.w700,
-                                            color: Colors.white)),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: AppColors.evaGreen,
-                                      foregroundColor: Colors.white,
-                                      elevation: 0,
-                                      shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(10)),
-                                      padding: EdgeInsets.zero,
-                                    ),
-                                  ),
-                                ),
+                              ProtoButton(
+                                _publishing ? 'Publishing…' : 'Publish Flow',
+                                small: true,
+                                busy: _publishing,
+                                onTap: _publishing ? null : _publishFlow,
                               ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: SizedBox(
-                                  height: 42,
-                                  child: ElevatedButton.icon(
-                                    onPressed: _showAddFieldSheet,
-                                    icon: const Icon(Icons.add_rounded,
-                                        size: 16, color: Colors.white),
-                                    label: Text('Add Field',
-                                        style: AppText.poppins(
-                                            size: 13,
-                                            weight: FontWeight.w700,
-                                            color: Colors.white)),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: AppColors.evaGreen,
-                                      foregroundColor: Colors.white,
-                                      elevation: 0,
-                                      shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(10)),
-                                      padding: EdgeInsets.zero,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                              const SizedBox(width: 8),
+                              ProtoButton.outline('Add Field', icon: Icons.add_rounded, small: true, onTap: _showAddFieldSheet),
                             ],
                           ),
-                          const SizedBox(height: 14),
+                          const SizedBox(height: 10),
 
                           // Drag hint
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 10),
-                            decoration: BoxDecoration(
-                                color: AppColors.surface2,
-                                borderRadius: BorderRadius.circular(10)),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.drag_indicator_rounded,
-                                    size: 14, color: AppColors.ink3),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    'Drag and drop to reorder fields. Changes are saved automatically.',
-                                    style: AppText.poppins(
-                                        size: 11.5,
-                                        weight: FontWeight.w600,
-                                        color: AppColors.ink3),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-
-                          // Field list
-                          if (_loading)
-                            const SkeletonCards(count: 5, lines: 1, chips: false, padding: EdgeInsets.zero)
-                          else if (totalFields == 0)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 40),
-                              child: Center(
-                                child: Text('No fields configured.',
-                                    style: AppText.poppins(
-                                        size: 13,
-                                        weight: FontWeight.w600,
-                                        color: AppColors.ink4)),
-                              ),
-                            )
-                          else
-                            ReorderableListView.builder(
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              buildDefaultDragHandles: false,
-                              itemCount: totalFields,
-                              onReorder: _onReorder,
-                              itemBuilder: (c, idx) => _fieldCard(idx),
-                            ),
-
-                          const SizedBox(height: 14),
-                          const Divider(height: 1, color: AppColors.line),
-                          const SizedBox(height: 14),
-
-                          // Stats footer
-                          Wrap(
-                            spacing: 16,
-                            runSpacing: 8,
-                            children: [
-                              _stat('Total Fields', '$totalFields'),
-                              _stat('Static Fields', '$staticCount'),
-                              _stat('Custom Fields', '$customCount'),
-                              _stat('Required Fields', '$requiredCount'),
-                            ],
+                          Text(
+                            'Drag and drop to reorder fields. Changes are saved automatically.',
+                            style: ProtoText.t3(),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(height: 12),
+
+                    // Stats (`.cstat` grid)
+                    Row(children: [
+                      Expanded(child: _stat('Total Fields', '$totalFields')),
+                      const SizedBox(width: 12),
+                      Expanded(child: _stat('Static Fields', '$staticCount')),
+                    ]),
+                    const SizedBox(height: 12),
+                    Row(children: [
+                      Expanded(child: _stat('Custom Fields', '$customCount')),
+                      const SizedBox(width: 12),
+                      Expanded(child: _stat('Required Fields', '$requiredCount')),
+                    ]),
+                    const SizedBox(height: 12),
+
+                    // Field list
+                    if (_loading)
+                      const SkeletonCards(count: 5, lines: 1, chips: false, padding: EdgeInsets.zero)
+                    else if (totalFields == 0)
+                      const ProtoEmptyState(icon: Icons.description_outlined, title: 'No fields configured.'),
                   ],
-                ),
+                      ),
+                    ),
+                  ),
+                  if (!_loading && totalFields > 0)
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                      sliver: SliverReorderableList(
+                        itemCount: totalFields,
+                        onReorder: _onReorder,
+                        proxyDecorator: (child, _, _) => Material(
+                          color: Colors.transparent,
+                          elevation: 8,
+                          shadowColor: const Color(0x3309180E),
+                          borderRadius: BorderRadius.circular(20),
+                          child: child,
+                        ),
+                        itemBuilder: (c, idx) => _fieldCard(idx),
+                      ),
+                    )
+                  else
+                    const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                ],
               ),
             ),
           ),
         ],
-        ),
       ),
     );
   }
-
-  Widget _tabButton(String label, int index) => Expanded(
-        child: GestureDetector(
-          onTap: () {
-            if (_activeTab != index) {
-              setState(() => _activeTab = index);
-              _loadConfig();
-            }
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 9),
-            decoration: BoxDecoration(
-              color: _activeTab == index ? Colors.white : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Center(
-              child: Text(
-                label,
-                style: AppText.poppins(
-                  size: 12.5,
-                  weight: FontWeight.w800,
-                  color: _activeTab == index ? AppColors.evaGreenDeep : AppColors.ink3,
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
 
   Widget _fieldCard(int idx) {
     final field = _fields[idx];
@@ -1763,184 +1584,267 @@ class _TicketFormScreenState extends State<TicketFormScreen> {
     final allowedTypes = field['allowedFileTypes'];
     final maxSize = field['maxFileSize'];
 
-    return Container(
+    final info = <String>[
+      if (placeholder.isNotEmpty) 'Placeholder: $placeholder',
+      if (type == 'document' && allowedTypes is List && (allowedTypes).isNotEmpty) 'File Types: ${(allowedTypes).join(', ')}',
+      if (type == 'document' && maxSize != null) 'Max File Size: ${maxSize}MB',
+    ];
+
+    // The handle drags at once; a long press anywhere on the card drags too.
+    return ReorderableDelayedDragStartListener(
       key: ValueKey(key.isEmpty ? idx : key),
+      index: idx,
+      child: Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: hidden ? const Color(0xFFFFFBF0) : AppColors.surface,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(
-            color: hidden ? const Color(0xFFF59E0B).withAlpha(80) : AppColors.line),
+            color: hidden ? const Color(0xFFF59E0B).withAlpha(80) : AppColors.line2),
       ),
       child: Row(
         children: [
-          // Drag handle
+          // Drag handle (`.draghandle`)
           ReorderableDragStartListener(
             index: idx,
-            child: Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                border: Border.all(color: AppColors.line),
-                borderRadius: BorderRadius.circular(10),
-                color: const Color(0xFFF9FBF9),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.add_rounded, size: 14, color: AppColors.ink3),
-                  Text('Drag',
-                      style: AppText.poppins(
-                          size: 9, weight: FontWeight.w700, color: AppColors.ink3)),
-                ],
+            child: CustomPaint(
+              painter: _DashedBoxPainter(),
+              child: const SizedBox(
+                width: 30,
+                height: 30,
+                child: Icon(Icons.grid_view_rounded, size: 14, color: AppColors.ink3),
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
 
           // Info column
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Name row
-                Row(
+                // Name + badges
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Flexible(
-                      child: Text(name,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.poppins(
-                              size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                    ),
-                    if (req)
-                      Text(' *',
-                          style: AppText.poppins(
-                              size: 13, weight: FontWeight.w800, color: AppColors.danger)),
-                    const SizedBox(width: 6),
-                    // Type badge
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                          color: const Color(0xFFE5EEFD),
-                          borderRadius: BorderRadius.circular(8)),
-                      child: Text(type,
-                          style: AppText.poppins(
-                              size: 9.5,
-                              weight: FontWeight.w700,
-                              color: const Color(0xFF2563EB))),
-                    ),
-                    if (hidden) ...[
-                      const SizedBox(width: 4),
-                      // Hidden badge
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                            color: const Color(0xFFFEF3C7),
-                            borderRadius: BorderRadius.circular(8)),
-                        child: Text('Hidden',
-                            style: AppText.poppins(
-                                size: 9.5,
-                                weight: FontWeight.w700,
-                                color: const Color(0xFFD97706))),
-                      ),
-                    ],
+                    Text.rich(TextSpan(children: [
+                      TextSpan(text: name, style: AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
+                      if (req) TextSpan(text: ' *', style: AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
+                    ])),
+                    ProtoPill(type, pal: ProtoPal.grey),
+                    ProtoPill(isStatic ? 'Static Field' : 'Custom', pal: isStatic ? ProtoPal.blue : ProtoPal.purple),
+                    if (hidden) const ProtoPill('Hidden', pal: ProtoPal.amber),
                   ],
                 ),
-                const SizedBox(height: 4),
-
-                // Static/Custom badge
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: isStatic ? AppColors.evaGreen50 : const Color(0xFFFEF3C7),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    isStatic ? 'Static Field' : 'Custom',
-                    style: AppText.poppins(
-                        size: 9.5,
-                        weight: FontWeight.w700,
-                        color: isStatic
-                            ? AppColors.evaGreenDeep
-                            : const Color(0xFFD97706)),
-                  ),
-                ),
-
-                // Placeholder info
-                if (placeholder.isNotEmpty) ...[
+                if (info.isNotEmpty) ...[
                   const SizedBox(height: 4),
-                  Text('Placeholder: $placeholder',
-                      style: AppText.poppins(
-                          size: 11, weight: FontWeight.w500, color: AppColors.ink3)),
-                ],
-
-                // Document specifics
-                if (type == 'document') ...[
-                  if (allowedTypes is List && (allowedTypes).isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      'File Types: ${(allowedTypes).join(', ')}',
-                      style: AppText.poppins(
-                          size: 10.5, weight: FontWeight.w500, color: AppColors.ink3),
-                    ),
-                  ],
-                  if (maxSize != null) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      'Max File Size: ${maxSize}MB',
-                      style: AppText.poppins(
-                          size: 10.5, weight: FontWeight.w500, color: AppColors.ink3),
-                    ),
-                  ],
+                  Text(info.join(' · '), style: ProtoText.t3()),
                 ],
               ],
             ),
           ),
 
           // Edit button
-          const SizedBox(width: 8),
-          Container(
-            decoration: BoxDecoration(
-                border: Border.all(color: AppColors.line),
-                borderRadius: BorderRadius.circular(8)),
-            child: IconButton(
-              onPressed: () => _showEditSheet(field),
-              icon: const Icon(Icons.edit_note_outlined, size: 20, color: Colors.blue),
-              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-              padding: EdgeInsets.zero,
-            ),
+          const SizedBox(width: 4),
+          IconButton(
+            onPressed: () => _showEditSheet(field),
+            tooltip: 'Edit',
+            icon: const Icon(Icons.edit_outlined, size: 18, color: AppColors.ink3),
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+            padding: EdgeInsets.zero,
           ),
 
           // Delete button (custom only)
-          if (!isStatic) ...[
-            const SizedBox(width: 6),
-            Container(
-              decoration: BoxDecoration(
-                  border: Border.all(color: AppColors.danger.withAlpha(60)),
-                  borderRadius: BorderRadius.circular(8)),
-              child: IconButton(
-                onPressed: () => _deleteField(key),
-                icon: const Icon(Icons.delete_outline_rounded,
-                    size: 18, color: AppColors.danger),
-                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                padding: EdgeInsets.zero,
-              ),
+          if (!isStatic)
+            IconButton(
+              onPressed: () => _deleteField(key),
+              tooltip: 'Delete',
+              icon: const Icon(Icons.delete_outline_rounded,
+                  size: 18, color: AppColors.danger),
+              constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+              padding: EdgeInsets.zero,
             ),
-          ],
         ],
+      ),
       ),
     );
   }
 
-  Widget _stat(String label, String value) => RichText(
-        text: TextSpan(children: [
-          TextSpan(
-              text: '$label: ',
-              style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink)),
-          TextSpan(
-              text: value,
-              style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-        ]),
+  /// `.cstat`: the number over its label on a page-coloured tile.
+  Widget _stat(String label, String value) => Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(value, style: AppText.sans(size: 19, weight: FontWeight.w700, color: AppColors.ink)),
+            const SizedBox(height: 2),
+            Text(label, style: ProtoText.t3()),
+          ],
+        ),
       );
+}
+
+/// The second row of text tabs (`.ltabs` under the page tabs): 14px heading
+/// font, muted when inactive, a short green bar under the active one.
+class _LineTabs extends StatelessWidget {
+  final List<String> tabs;
+  final int selected;
+  final ValueChanged<int> onChanged;
+  const _LineTabs({required this.tabs, required this.selected, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: List.generate(tabs.length, (i) {
+            final active = i == selected;
+            return GestureDetector(
+              onTap: () => onChanged(i),
+              behavior: HitTestBehavior.opaque,
+              child: Padding(
+                padding: EdgeInsets.only(right: i == tabs.length - 1 ? 0 : 18, top: 6),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(tabs[i],
+                        maxLines: 1,
+                        style: AppText.display(size: 14, weight: FontWeight.w600, letterSpacing: -0.2, color: active ? AppColors.ink : AppColors.ink4)),
+                    const SizedBox(height: 6),
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 250),
+                      curve: Curves.easeOut,
+                      height: 3,
+                      width: active ? 28 : 0,
+                      decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(3)),
+                    ),
+                    const SizedBox(height: 3),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ),
+      ),
+    );
+  }
+}
+
+/// The dashed square behind the drag handle (`.draghandle`).
+class _DashedBoxPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFC9D2C6)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    final path = Path()..addRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8)));
+    for (final metric in path.computeMetrics()) {
+      var d = 0.0;
+      while (d < metric.length) {
+        canvas.drawPath(metric.extractPath(d, d + 4), paint);
+        d += 7;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// ── Prototype sub-page kit (private copy per file; presentation only) ──────
+
+/// The new UI's settings sub-page: a back-arrow header with the page title,
+/// then the page-coloured sheet with the Ticketing tabs (Settings selected).
+class _SubPage extends StatelessWidget {
+  final String title;
+  final VoidCallback onBack;
+  final ValueChanged<int> onTab;
+  final Widget child;
+  const _SubPage({required this.title, required this.onBack, required this.onTab, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return Scaffold(
+      backgroundColor: AppColors.surface2,
+      body: Column(children: [
+        GreenHeaderBar(
+          // Where this page sits, above its name.
+          eyebrow: 'Ticketing › Settings',
+          title: title,
+          headerArt: HeaderArtKind.ticketing,
+          leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: onBack),
+        ),
+        Expanded(
+          child: Transform.translate(
+            offset: const Offset(0, -22),
+            child: Container(
+              decoration: const BoxDecoration(
+                color: AppColors.surface2,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: MediaQuery(
+                data: mq.copyWith(padding: mq.padding.copyWith(top: 0)),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 18),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    AppTabBar(tabs: const ['Dashboard', 'Tickets', 'Settings'], selected: 2, onChanged: onTab),
+                    Expanded(child: child),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// `confirmBox()`: a centred card — title, text, soft Cancel + OK on the right.
+class _ProtoDialog extends StatelessWidget {
+  final String title;
+  final String text;
+  final String okLabel;
+  final VoidCallback onCancel;
+  final VoidCallback onOk;
+  const _ProtoDialog({required this.title, required this.text, required this.okLabel, required this.onCancel, required this.onOk});
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+            const SizedBox(height: 12),
+            Text(text, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5)),
+            const SizedBox(height: 18),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              ProtoButton.soft('Cancel', small: true, onTap: onCancel),
+              const SizedBox(width: 8),
+              ProtoButton.danger(okLabel, small: true, onTap: onOk),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
 }

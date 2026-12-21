@@ -21,8 +21,8 @@ import '../theme/app_colors.dart';
 // [SkeletonView] so they share one animation and one clip:
 //   SkeletonView(children: [SkeletonStats(), SkeletonCards(count: 2)])
 
-const _base = Color(0xFFECF0E8);
-const _highlight = Color(0xFFDCE3D7);
+const _base = Color(0xFFE6EDE3); // the new UI's .sk shimmer
+const _highlight = Color(0xFFF6FAF4);
 const _widths = [0.62, 0.45, 0.7, 0.52, 0.58, 0.4, 0.66, 0.5];
 
 /// One animation and one clip for any number of skeleton sections.

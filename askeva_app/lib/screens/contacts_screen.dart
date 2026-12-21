@@ -3,9 +3,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../api/app_scope.dart';
+import '../api/chat_repository.dart';
+import '../api/contacts_export.dart';
+import 'catalog_orders_screen.dart' show saveExportFile;
 import '../api/dto.dart';
 import '../shell/app_nav.dart';
 import '../shell/nav_access.dart';
@@ -15,9 +17,11 @@ import '../widgets/async_view.dart';
 import '../widgets/common.dart';
 import '../widgets/conversation_launch.dart';
 import '../widgets/dashboard_sheets.dart' show showAppSheet, appToast;
-import '../widgets/leads_extra.dart' show sheetScaffold, formLabel, formInput, formSelect, primaryButton;
+import '../widgets/proto_ui.dart';
 import '../widgets/date_range_sheet.dart';
+import '../widgets/media_viewer.dart' show downloadMedia, kSampleContactsCsvUrl, saveAndOpenCsv;
 import '../widgets/skeleton.dart';
+import 'group_contacts_screen.dart';
 
 
 
@@ -52,6 +56,12 @@ class _ContactsScreenState extends State<ContactsScreen> {
   DateTime? _uiStartDate;
   DateTime? _uiEndDate;
 
+  // Opt-out date filters, one per sub-tab (as the web's two tabs)
+  DateTime? _unsubStartDate;
+  DateTime? _unsubEndDate;
+  DateTime? _blockedStartDate;
+  DateTime? _blockedEndDate;
+
   // Phone-number → contact name cache (populated when Contacts tab loads)
   final Map<String, String> _numberToName = {};
 
@@ -70,28 +80,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
 
     if (!_groupsLoaded) {
       _groupsLoaded = true;
-      AppScope.of(context).contacts.fetchGroups().then((g) {
-        final names = <String>[];
-        final ids = <String, String>{};
-        final counts = <String, int>{};
-        for (final m in g) {
-          final name = (m['name'] ?? m['groupName'] ?? '').toString().trim();
-          final id = (m['_id'] ?? m['id'] ?? '').toString();
-          final count = (m['totalContacts'] ?? m['count'] ?? 0) as num;
-          if (name.isNotEmpty) {
-            names.add(name);
-            if (id.isNotEmpty) ids[name] = id;
-            counts[name] = count.toInt();
-          }
-        }
-        if (mounted) {
-          setState(() {
-            _groups..clear()..addAll(names);
-            _groupIds..clear()..addAll(ids);
-            _groupCounts..clear()..addAll(counts);
-          });
-        }
-      }).catchError((_) {});
+      _loadGroups();
 
       AppScope.of(context).agents.fetchUserAttributes().then((attrs) {
         final keys = attrs.map((e) => e['key'].toString()).toList();
@@ -102,6 +91,38 @@ class _ContactsScreenState extends State<ContactsScreen> {
         }
       }).catchError((_) {});
     }
+  }
+
+  /// Loads the groups with their ids and contact counts. Also used to refresh
+  /// after a Manage Groups action.
+  Future<void> _loadGroups() async {
+    try {
+      final g = await AppScope.of(context).contacts.fetchGroups();
+      final names = <String>[];
+      final ids = <String, String>{};
+      final counts = <String, int>{};
+      for (final m in g) {
+        final name = (m['name'] ?? m['groupName'] ?? '').toString().trim();
+        final id = (m['_id'] ?? m['id'] ?? '').toString();
+        final count = (m['totalContacts'] ?? m['count'] ?? 0) as num;
+        if (name.isNotEmpty) {
+          names.add(name);
+          if (id.isNotEmpty) ids[name] = id;
+          counts[name] = count.toInt();
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _groups..clear()..addAll(names);
+          _groupIds..clear()..addAll(ids);
+          _groupCounts..clear()..addAll(counts);
+          // A renamed or deleted group can't stay the selected filter chip.
+          if (_filter == 'Groups' && _selectedSubFilter != null && !_groups.contains(_selectedSubFilter)) {
+            _selectedSubFilter = null;
+          }
+        });
+      }
+    } catch (_) {}
   }
 
   void _reloadContacts() {
@@ -141,7 +162,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
 
   void _reloadUnsub() {
     setState(() {
-      _unsubFuture = AppScope.of(context).contacts.fetchUnsubscribedContacts();
+      _unsubFuture = AppScope.of(context).contacts.fetchOptOutContacts();
     });
   }
 
@@ -178,7 +199,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
               selected: tabs.indexOf(_tab),
               onChanged: (i) => _setTab(tabs[i]),
             ),
-            const Divider(height: 1, color: AppColors.line),
+            const Divider(height: 1, thickness: 1, color: AppColors.line2),
           ],
           Expanded(
             child: RefreshIndicator(
@@ -242,14 +263,15 @@ class _ContactsScreenState extends State<ContactsScreen> {
       if (_filter == 'Groups') {
         if (c.groups.isEmpty) return false;
         if (_selectedSubFilter != null && !c.groups.contains(_selectedSubFilter)) return false;
-        if (q.isNotEmpty && !c.groups.any((g) => g.toLowerCase().contains(q)) && !name.contains(q) && !number.contains(q)) return false;
+        // The Groups filter searches group names only, like Number searches numbers.
+        if (q.isNotEmpty && !c.groups.any((g) => g.toLowerCase().contains(q))) return false;
         return true;
       }
 
       if (_filter == 'Tags') {
         if (c.tags.isEmpty) return false;
         if (_selectedSubFilter != null && !c.tags.contains(_selectedSubFilter)) return false;
-        if (q.isNotEmpty && !c.tags.any((t) => t.toLowerCase().contains(q)) && !name.contains(q) && !number.contains(q)) return false;
+        if (q.isNotEmpty && !c.tags.any((t) => t.toLowerCase().contains(q))) return false;
         return true;
       }
 
@@ -271,117 +293,68 @@ class _ContactsScreenState extends State<ContactsScreen> {
     return Stack(
       children: [
         ListView(
-          padding: EdgeInsets.fromLTRB(16, 14, 16, _selectMode ? 92 : 24),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, _selectMode ? 110 : 30),
           children: [
             Row(children: [
               _filterDropdown(),
-              const SizedBox(width: 10),
-              Expanded(child: _searchField('Search...')),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _searchField(switch (_filter) {
+                  'Groups' => 'Search group name...',
+                  'Tags' => 'Search tag...',
+                  'Number' => 'Search number...',
+                  _ => 'Search...',
+                }),
+              ),
             ]),
             if (_filter == 'Groups' && _groups.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              SizedBox(
-                height: 34,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    GestureDetector(
-                      onTap: () => setState(() => _selectedSubFilter = null),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: _selectedSubFilter == null ? AppColors.evaGreen50 : AppColors.surface,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: _selectedSubFilter == null ? AppColors.evaGreen : AppColors.line),
-                        ),
-                        child: Text('All Groups', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: _selectedSubFilter == null ? AppColors.evaGreenDeep : AppColors.ink3)),
-                      ),
-                    ),
-                    for (final g in _groups) ...[
-                      const SizedBox(width: 8),
-                      GestureDetector(
-                        onTap: () => setState(() => _selectedSubFilter = g),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: _selectedSubFilter == g ? AppColors.evaGreen50 : AppColors.surface,
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: _selectedSubFilter == g ? AppColors.evaGreen : AppColors.line),
-                          ),
-                          child: Text(g, style: AppText.poppins(size: 12, weight: FontWeight.w700, color: _selectedSubFilter == g ? AppColors.evaGreenDeep : AppColors.ink3)),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+              const SizedBox(height: 12),
+              ProtoChipRow(
+                padding: EdgeInsets.zero,
+                chips: [
+                  ProtoChip(label: 'All Groups', selected: _selectedSubFilter == null, onTap: () => setState(() => _selectedSubFilter = null)),
+                  for (final g in _groups)
+                    ProtoChip(label: g, selected: _selectedSubFilter == g, onTap: () => setState(() => _selectedSubFilter = g)),
+                ],
               ),
             ],
             if (_filter == 'Tags') ...[
               Builder(
                 builder: (context) {
                   final allTags = all.expand((c) => c.tags).toSet().toList();
-                  return Column(
-                    children: [
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        height: 34,
-                        child: ListView(
-                          scrollDirection: Axis.horizontal,
-                          children: [
-                            GestureDetector(
-                              onTap: () => setState(() => _selectedSubFilter = null),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: _selectedSubFilter == null ? AppColors.evaGreen50 : AppColors.surface,
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(color: _selectedSubFilter == null ? AppColors.evaGreen : AppColors.line),
-                                ),
-                                child: Text('All Tagged', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: _selectedSubFilter == null ? AppColors.evaGreenDeep : AppColors.ink3)),
-                              ),
-                            ),
-                            for (final t in allTags) ...[
-                              const SizedBox(width: 8),
-                              GestureDetector(
-                                onTap: () => setState(() => _selectedSubFilter = t),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: _selectedSubFilter == t ? AppColors.evaGreen50 : AppColors.surface,
-                                    borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(color: _selectedSubFilter == t ? AppColors.evaGreen : AppColors.line),
-                                  ),
-                                  child: Text('#$t', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: _selectedSubFilter == t ? AppColors.evaGreenDeep : AppColors.ink3)),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: ProtoChipRow(
+                      padding: EdgeInsets.zero,
+                      chips: [
+                        ProtoChip(label: 'All Tagged', selected: _selectedSubFilter == null, onTap: () => setState(() => _selectedSubFilter = null)),
+                        for (final t in allTags)
+                          ProtoChip(label: '#$t', selected: _selectedSubFilter == t, onTap: () => setState(() => _selectedSubFilter = t)),
+                      ],
+                    ),
                   );
                 },
               ),
             ],
             const SizedBox(height: 12),
-            SizedBox(
-              height: 42,
-              child: ListView(scrollDirection: Axis.horizontal, children: [
-                _filledBtn(Icons.add_rounded, 'Add Contact', _addContact),
-                const SizedBox(width: 10),
-                _outlineBtn(Icons.group_outlined, 'Manage Groups', _manageGroups),
-                const SizedBox(width: 10),
-                _outlineBtn(Icons.download_rounded, 'Import', () => showContactImportWizard(context, groups: _groups, customAttributeKeys: _customAttributeKeys, onDone: () { _reloadContacts(); _snack('Contacts imported successfully'); })),
-                const SizedBox(width: 10),
-                _outlineBtn(Icons.file_upload_outlined, 'Export', () => _exportBulk(filtered)),
-                const SizedBox(width: 10),
-                _outlineBtn(Icons.description_outlined, 'Sample CSV', _downloadSampleCsv),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              clipBehavior: Clip.none,
+              child: Row(children: [
+                ProtoButton('Add Contact', icon: Icons.add_rounded, small: true, onTap: _addContact),
+                const SizedBox(width: 8),
+                ProtoButton.outline('Manage Groups', small: true, onTap: _manageGroups),
+                const SizedBox(width: 8),
+                ProtoButton.outline('Import', icon: Icons.file_upload_outlined, small: true, onTap: () => showContactImportWizard(context, groups: _groups, customAttributeKeys: _customAttributeKeys, onDone: () { _reloadContacts(); _snack('Contacts imported successfully'); })),
+                const SizedBox(width: 8),
+                ProtoButton.outline('Export', icon: Icons.file_download_outlined, small: true, onTap: () => _exportBulk(filtered)),
+                const SizedBox(width: 8),
+                ProtoButton.outline('Sample CSV', small: true, onTap: _downloadSampleCsv),
               ]),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             Row(children: [
-              Text('${filtered.length} contacts', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-              const Spacer(),
+              Expanded(child: Text('${filtered.length} contacts', style: _countStyle)),
               _selectPill(filtered),
             ]),
             const SizedBox(height: 12),
@@ -392,6 +365,8 @@ class _ContactsScreenState extends State<ContactsScreen> {
       ],
     );
   }
+
+  static TextStyle get _countStyle => AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink);
 
   Widget _apiCard(ContactDto c) {
     final display = safeText(c.contactName.isEmpty ? c.contactNumber : c.contactName);
@@ -410,36 +385,35 @@ class _ContactsScreenState extends State<ContactsScreen> {
     });
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: AppCard(
-        padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.only(bottom: 10),
+      child: _Card(
+        padding: const EdgeInsets.all(12),
         onTap: _selectMode 
             ? () => setState(() => selected ? _selected.remove(id) : _selected.add(id)) 
             : () => _editContact(c),
         onLongPress: _selectMode ? null : () => _showContactActions(c),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (_selectMode) ...[Icon(selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, size: 22, color: selected ? AppColors.evaGreen : AppColors.ink4), const SizedBox(width: 10)],
-          InitialsAvatar(initials: _initials(display), color: AppColors.evaGreen, size: 46, radius: 14),
+          if (_selectMode) ...[Padding(padding: const EdgeInsets.only(top: 12), child: _CheckBox(selected)), const SizedBox(width: 12)],
+          InitialsAvatar(initials: _initials(display), color: AppColors.evaGreen, size: 46, radius: 23),
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(display, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
-              if (c.contactNumber.isNotEmpty) ...[const SizedBox(height: 3), Text(c.contactNumber, style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3))],
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final g in c.groups) _Tag(g),
-                  for (final t in c.tags) _Tag(t, hash: true),
-                ],
-              ),
-              if (company != null) ...[
-                const SizedBox(height: 6),
-                Text(
-                  'Company: $company',
-                  style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3),
+              Text(display, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t1()),
+              if (c.contactNumber.isNotEmpty) ...[const SizedBox(height: 4), Text(c.contactNumber, style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink3))],
+              if (c.groups.isNotEmpty || c.tags.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 5,
+                  children: [
+                    for (final g in c.groups) _Tag(g),
+                    for (final t in c.tags) _Tag(t, hash: true),
+                  ],
                 ),
+              ],
+              if (company != null) ...[
+                const SizedBox(height: 4),
+                Text('Company: $company', style: ProtoText.t3()),
               ],
             ]),
           ),
@@ -447,14 +421,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
             const SizedBox(width: 8),
             GestureDetector(
               onTap: () => _showContactActions(c),
-              child: Container(
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: AppColors.evaGreen,
-                  borderRadius: BorderRadius.circular(11),
-                ),
-                child: const Icon(Icons.edit_outlined, size: 18, color: Colors.white),
-              ),
+              child: const ProtoTile(Icons.edit_outlined, size: 38, pal: (AppColors.evaGreen50, AppColors.evaGreen)),
             ),
           ],
         ]),
@@ -464,57 +431,48 @@ class _ContactsScreenState extends State<ContactsScreen> {
 
   void _showContactActions(ContactDto c) {
     final name = c.contactName.isEmpty ? c.contactNumber : c.contactName;
+    Widget action(IconData icon, String label, VoidCallback onTap, {bool danger = false}) => InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(children: [
+              ProtoTile(icon, size: 38, pal: danger ? (AppColors.dangerBg, AppColors.danger) : (AppColors.surface3, AppColors.ink)),
+              const SizedBox(width: 12),
+              Text(label, style: AppText.sans(size: 14, weight: FontWeight.w600, color: danger ? AppColors.danger : AppColors.ink)),
+            ]),
+          ),
+        );
     showAppSheet(
       context,
-      sheetScaffold(
+      _sheetBody(
         context,
         title: name,
-        icon: Icons.person_rounded,
         body: Padding(
-          padding: const EdgeInsets.only(bottom: 16),
+          padding: const EdgeInsets.only(bottom: 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ListTile(
-                leading: const Icon(Icons.edit_outlined, color: AppColors.ink2),
-                title: Text('Edit', style: AppText.poppins(size: 14.5, weight: FontWeight.w700)),
-                onTap: () {
-                  Navigator.of(context).pop();
-                  _editContact(c);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.open_with_rounded, color: AppColors.ink2),
-                title: Text('Move', style: AppText.poppins(size: 14.5, weight: FontWeight.w700)),
-                onTap: () {
-                  Navigator.of(context).pop();
-                  _moveToGroup(c);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.copy_rounded, color: AppColors.ink2),
-                title: Text('Copy', style: AppText.poppins(size: 14.5, weight: FontWeight.w700)),
-                onTap: () {
-                  Navigator.of(context).pop();
-                  _copyToGroup(c);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.upload_outlined, color: AppColors.ink2),
-                title: Text('Export', style: AppText.poppins(size: 14.5, weight: FontWeight.w700)),
-                onTap: () {
-                  Navigator.of(context).pop();
-                  _exportContactSingle(c);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.delete_outline_rounded, color: AppColors.danger),
-                title: Text('Delete', style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.danger)),
-                onTap: () {
-                  Navigator.of(context).pop();
-                  _deleteContactConfirm(c);
-                },
-              ),
+              action(Icons.edit_outlined, 'Edit', () {
+                Navigator.of(context).pop();
+                _editContact(c);
+              }),
+              action(Icons.chevron_right_rounded, 'Move', () {
+                Navigator.of(context).pop();
+                _moveToGroup(c);
+              }),
+              action(Icons.copy_rounded, 'Copy', () {
+                Navigator.of(context).pop();
+                _copyToGroup(c);
+              }),
+              action(Icons.file_download_outlined, 'Export', () {
+                Navigator.of(context).pop();
+                _exportContactSingle(c);
+              }),
+              action(Icons.delete_outline_rounded, 'Delete', () {
+                Navigator.of(context).pop();
+                _deleteContactConfirm(c);
+              }, danger: true),
             ],
           ),
         ),
@@ -527,29 +485,10 @@ class _ContactsScreenState extends State<ContactsScreen> {
     _snack('Exporting contact $name...');
     try {
       final response = await AppScope.of(context).contacts.exportOneContact(c.id);
-      final cleaned = Map<String, dynamic>.from(response);
-      cleaned.remove('_id');
-      cleaned.remove('countryCode');
-      cleaned.remove('CA');
-      cleaned.remove('phoneNumber');
+      final csvString = contactExportCsv(response);
 
-      final keys = cleaned.keys.toList();
-      final headers = keys.join(',');
-      final values = keys.map((k) {
-        final v = cleaned[k];
-        if (v is List) return '"${v.join(' | ')}"';
-        return '"${v.toString().replaceAll('"', '""')}"';
-      }).join(',');
-      final csvString = '$headers\n$values';
-
-      final bytes = Uint8List.fromList(utf8.encode(csvString));
-      final path = await FilePicker.platform.saveFile(
-        fileName: '${cleaned['contactName'] ?? 'contact'}_export.csv',
-        bytes: bytes,
-      );
-      if (path != null && mounted) {
-        _snack('Exported successfully to $path');
-      }
+      if (!mounted) return;
+      await saveAndOpenCsv(context, csvString, '${response['contactName'] ?? 'contact'}_export.csv');
     } catch (e) {
       if (mounted) _snack('Failed to export: $e');
     }
@@ -562,69 +501,39 @@ class _ContactsScreenState extends State<ContactsScreen> {
     }
     _snack('Preparing export for ${contacts.length} contacts...');
     try {
-      final allKeys = <String>{};
-      for (final c in contacts) {
-        allKeys.addAll(c.customAttributes.keys);
-      }
-      final keysList = ['contactName', 'contactNumber', 'groups', 'tags', ...allKeys];
-      final csvRows = <String>[];
-      csvRows.add(keysList.join(','));
-      for (final c in contacts) {
-        final row = keysList.map((k) {
-          dynamic val;
-          if (k == 'contactName') val = c.contactName;
-          else if (k == 'contactNumber') val = c.contactNumber;
-          else if (k == 'groups') val = c.groups.join(' | ');
-          else if (k == 'tags') val = c.tags.join(' | ');
-          else val = c.customAttributes[k];
-          return '"${(val ?? '').toString().replaceAll('"', '""')}"';
-        }).join(',');
-        csvRows.add(row);
-      }
-      final csvString = csvRows.join('\n');
-      final bytes = Uint8List.fromList(utf8.encode(csvString));
-      final path = await FilePicker.platform.saveFile(
-        fileName: 'contacts_export.csv',
-        bytes: bytes,
-      );
-      if (path != null && mounted) {
-        _snack('Exported successfully to $path');
-      }
+      final csvString = contactsExportCsv(contacts);
+      if (!mounted) return;
+      await saveAndOpenCsv(context, csvString, 'contacts_export.csv');
     } catch (e) {
       if (mounted) _snack('Export failed: $e');
     }
   }
 
-  void _downloadSampleCsv() async {
-    const url = 'https://askeva.blr1.cdn.digitaloceanspaces.com/Samplecontact.csv';
-    final uri = Uri.parse(url);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } else {
-      _snack('Could not launch download URL');
-    }
-  }
+  /// Saves the sample file straight to Downloads from inside the app,
+  /// instead of handing the link to the browser (which opened its Downloads
+  /// page).
+  void _downloadSampleCsv() => downloadMedia(context, kSampleContactsCsvUrl, fileName: 'Samplecontact.csv');
 
+  /// As on the web: copy the contact into a group it isn't in yet.
   Future<void> _copyToGroup(ContactDto c) async {
+    final repo = AppScope.of(context).contacts;
+    final name = c.contactName.isEmpty ? c.contactNumber : c.contactName;
     final g = await _showGroupSelectSheet(
-      title: 'Add to group',
-      actionLabel: 'Add',
-      selectedCount: 1,
+      title: 'Copy Contact',
+      subtitle: name,
+      actionLabel: 'Copy',
+      exclude: c.groups,
+      allowNew: false,
     );
-    if (g != null && mounted) {
-      final name = c.contactName.isEmpty ? c.contactNumber : c.contactName;
-      _snack('Adding contact to $g...');
-      final repo = AppScope.of(context).contacts;
-      repo.copyContact(
-        contactId: c.id,
-        currentGroups: c.groups,
-        targetGroup: g,
-      ).then((_) {
-        if (mounted) _snack('$name added to $g successfully');
-        if (mounted) _reloadContacts();
-      }).catchError((e) {
-        if (mounted) _snack(e.toString());
-      });
+    if (g == null || !mounted) return;
+    try {
+      await repo.copyContact(contactId: c.id, currentGroups: c.groups, targetGroup: g);
+      if (!mounted) return;
+      _snack('Contact copied successfully!');
+      _reloadContacts();
+      _loadGroups();
+    } catch (e) {
+      if (mounted) _snack(e.toString().isNotEmpty ? e.toString() : 'Failed to copy contact. Please try again.');
     }
   }
 
@@ -632,53 +541,26 @@ class _ContactsScreenState extends State<ContactsScreen> {
     final name = c.contactName.isEmpty ? c.contactNumber : c.contactName;
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Delete contact?', style: AppText.poppins(size: 16.5, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text('“$name” will be permanently removed.', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
+      builder: (ctx) => _ProtoDialog(
+        title: 'Delete contact?',
+        message: '“$name” will be permanently removed.',
         actions: [
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    backgroundColor: AppColors.surface2,
-                    foregroundColor: AppColors.ink,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w700)),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () {
-                    Navigator.of(ctx).pop();
-                    _snack('Deleting contact...');
-                    AppScope.of(context).contacts.deleteContact(c.id).then((_) {
-                      if (mounted) {
-                        _snack('$name deleted successfully');
-                        _reloadContacts();
-                      }
-                    }).catchError((e) {
-                      if (mounted) _snack('Failed to delete: $e');
-                    });
-                  },
-                  style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    backgroundColor: AppColors.danger,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: Text('Delete', style: AppText.poppins(size: 13.5, weight: FontWeight.w700)),
-                ),
-              ),
-            ],
+          ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop()),
+          ProtoButton.danger(
+            'Delete',
+            small: true,
+            onTap: () {
+              Navigator.of(ctx).pop();
+              _snack('Deleting contact...');
+              AppScope.of(context).contacts.deleteContact(c.id).then((_) {
+                if (mounted) {
+                  _snack('$name deleted successfully');
+                  _reloadContacts();
+                }
+              }).catchError((e) {
+                if (mounted) _snack('Failed to delete: $e');
+              });
+            },
           ),
         ],
       ),
@@ -694,64 +576,37 @@ class _ContactsScreenState extends State<ContactsScreen> {
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Delete $count contacts?', style: AppText.poppins(size: 16.5, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text('$count selected contact${count > 1 ? 's' : ''} will be permanently removed.', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
+      builder: (ctx) => _ProtoDialog(
+        title: 'Delete $count contacts?',
+        message: '$count selected contact${count > 1 ? 's' : ''} will be permanently removed.',
         actions: [
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    backgroundColor: AppColors.surface2,
-                    foregroundColor: AppColors.ink,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w700)),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    _snack('Deleting $count contacts...');
-                    final repo = AppScope.of(context).contacts;
-                    final idsToDelete = _selected.toList();
-                    int deletedCount = 0;
-                    for (final id in idsToDelete) {
-                      try {
-                        await repo.deleteContact(id);
-                        deletedCount++;
-                      } catch (e) {
-                        debugPrint('[Contacts] Error deleting contact $id: $e');
-                      }
-                    }
-                    if (mounted) {
-                      setState(() {
-                        _selectMode = false;
-                        _selected.clear();
-                      });
-                      _snack('$deletedCount contacts deleted successfully');
-                      _reloadContacts();
-                    }
-                  },
-                  style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    backgroundColor: AppColors.danger,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: Text('Delete', style: AppText.poppins(size: 13.5, weight: FontWeight.w700)),
-                ),
-              ),
-            ],
+          ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop()),
+          ProtoButton.danger(
+            'Delete',
+            small: true,
+            onTap: () async {
+              Navigator.of(ctx).pop();
+              _snack('Deleting $count contacts...');
+              final repo = AppScope.of(context).contacts;
+              final idsToDelete = _selected.toList();
+              int deletedCount = 0;
+              for (final id in idsToDelete) {
+                try {
+                  await repo.deleteContact(id);
+                  deletedCount++;
+                } catch (e) {
+                  debugPrint('[Contacts] Error deleting contact $id: $e');
+                }
+              }
+              if (mounted) {
+                setState(() {
+                  _selectMode = false;
+                  _selected.clear();
+                });
+                _snack('$deletedCount contacts deleted successfully');
+                _reloadContacts();
+              }
+            },
           ),
         ],
       ),
@@ -767,113 +622,108 @@ class _ContactsScreenState extends State<ContactsScreen> {
     }
   }
 
+  /// `.bulkbar`: the dark floating bar in select mode — count, Add to
+  /// Group, export, delete and close.
   Widget _bulkBar([List<ContactDto> contactsList = const []]) {
     final enabled = _selected.isNotEmpty;
+    Widget ibtn(IconData icon, Color color, VoidCallback? onTap) => Opacity(
+          opacity: onTap == null ? 0.4 : 1,
+          child: Material(
+            color: Colors.transparent,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onTap,
+              child: SizedBox(width: 36, height: 36, child: Icon(icon, size: 18, color: color)),
+            ),
+          ),
+        );
     return SafeArea(
       top: false,
       child: Container(
-        margin: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: const Color(0xFF1E1E24),
+          color: AppColors.ink,
           borderRadius: BorderRadius.circular(20),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.3),
-              blurRadius: 12,
-              offset: const Offset(0, 4),
-            ),
-          ],
+          boxShadow: const [BoxShadow(color: Color(0x5909180E), blurRadius: 30, offset: Offset(0, 14))],
         ),
         child: Row(
           children: [
-            Text(
-              '${_selected.length} selected',
-              style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white),
-            ),
-            const SizedBox(width: 8),
             Expanded(
-              child: Material(
-                color: enabled ? AppColors.evaGreen : AppColors.evaGreen.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(10),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: enabled ? _showAddToGroupSheet : null,
-                  child: Container(
-                    height: 34,
-                    alignment: Alignment.center,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.group_add_outlined, size: 14, color: Colors.white),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Add to Group',
-                          style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: Colors.white),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              child: Text(
+                '${_selected.length} selected',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.sans(size: 15, weight: FontWeight.w700, color: Colors.white),
               ),
             ),
+            ProtoButton('Add to Group', small: true, onTap: enabled ? () => _showAddToGroupSheet(contactsList) : null),
             const SizedBox(width: 6),
-            _iconRoundBtn(
-              icon: Icons.publish_rounded,
-              color: Colors.white,
-              bg: const Color(0xFF3A3A40),
-              size: 34,
-              onTap: enabled ? () => _exportBulkSelected(contactsList) : null,
-            ),
-            const SizedBox(width: 6),
-            _iconRoundBtn(
-              icon: Icons.delete_outline_rounded,
-              color: Colors.white,
-              bg: enabled ? const Color(0xFFEF5350) : const Color(0xFFEF5350).withValues(alpha: 0.3),
-              size: 34,
-              onTap: enabled ? () => _bulkDeleteConfirm(contactsList) : null,
-            ),
-            const SizedBox(width: 6),
-            _iconRoundBtn(
-              icon: Icons.close_rounded,
-              color: Colors.white,
-              bg: const Color(0xFF3A3A40),
-              size: 34,
-              onTap: () {
-                setState(() {
-                  _selectMode = false;
-                  _selected.clear();
-                });
-              },
-            ),
+            ibtn(Icons.file_download_outlined, Colors.white, enabled ? () => _exportBulkSelected(contactsList) : null),
+            ibtn(Icons.delete_outline_rounded, const Color(0xFFFF9C7A), enabled ? () => _bulkDeleteConfirm(contactsList) : null),
+            ibtn(Icons.close_rounded, Colors.white, () {
+              setState(() {
+                _selectMode = false;
+                _selected.clear();
+              });
+            }),
           ],
         ),
       ),
     );
   }
 
-  Widget _iconRoundBtn({
-    required IconData icon,
-    required Color color,
-    required Color bg,
-    required VoidCallback? onTap,
-    double size = 34,
-  }) {
-    return Material(
-      color: bg,
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: Container(
-          width: size,
-          height: size,
-          alignment: Alignment.center,
-          child: Icon(icon, size: 16, color: color),
-        ),
-      ),
-    );
+  /// As on the web: every UI contact matching the search and dates, saved as
+  /// a CSV with the web's columns and file name.
+  Future<void> _exportUiContacts() async {
+    final repo = AppScope.of(context).contacts;
+    final start = _uiStartDate, end = _uiEndDate;
+    final ranged = start != null && end != null;
+    final List<Map<String, dynamic>> rows;
+    try {
+      rows = await repo.fetchAllUiContacts(search: _query.trim(), startDate: ranged ? start : null, endDate: ranged ? end : null);
+    } catch (e) {
+      if (mounted) _snack(e.toString().isNotEmpty ? e.toString() : 'Failed to fetch contacts for export');
+      return;
+    }
+    if (!mounted) return;
+    if (rows.isEmpty) {
+      _snack('No contacts available for export');
+      return;
+    }
+    String two(int n) => n.toString().padLeft(2, '0');
+    String day(DateTime d) => '${d.year}-${two(d.month)}-${two(d.day)}';
+    String? time(Object v) {
+      final ms = v is num ? v.toInt() : int.tryParse('$v');
+      final d = ms != null ? DateTime.fromMillisecondsSinceEpoch(ms) : DateTime.tryParse('$v')?.toLocal();
+      if (d == null) return null;
+      return '${two(d.day)}/${two(d.month)}/${d.year} ${two(d.hour)}:${two(d.minute)}:${two(d.second)}';
+    }
+
+    const keys = ['contactNumber', 'profileName', 'lastMessageTime', 'lastMessage', 'tags'];
+    final lines = ['S.No,${keys.join(',')}'];
+    for (var i = 0; i < rows.length; i++) {
+      final cells = keys.map((k) {
+        Object? v = rows[i][k];
+        if (v is List && v.length == 1) v = v.first;
+        if (k == 'lastMessageTime' && v != null && !RegExp(r'^\d{2}/\d{2}/\d{4}').hasMatch('$v')) v = time(v) ?? v;
+        if (k == 'tags' && v is List) v = v.join('; ');
+        return '"${(v ?? '').toString().replaceAll('"', '""')}"';
+      });
+      lines.add('${i + 1},${cells.join(',')}');
+    }
+    try {
+      if (!mounted) return;
+      await saveAndOpenCsv(
+        context,
+        lines.join('\n'),
+        ranged ? 'UI-contacts-${day(start)}-to-${day(end)}.csv' : 'UI-contacts.csv',
+        doneMessage: '${rows.length} ${ranged ? 'filtered' : 'all'} contacts exported successfully',
+      );
+    } catch (e) {
+      if (mounted) _snack('Export failed: $e');
+    }
   }
 
   // ---------------- UI-Contacts tab ----------------
@@ -890,23 +740,20 @@ class _ContactsScreenState extends State<ContactsScreen> {
     }).toList();
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
       children: [
         _searchField('Search tag / name / number'),
         const SizedBox(height: 12),
-        Row(children: [
-          Expanded(child: GestureDetector(
-            onTap: () => _pickUiDateRange(),
-            child: _dateRangePill(),
-          )),
-          const SizedBox(width: 10),
-          _filledBtn(Icons.file_upload_outlined, 'Export', () => _snack('Exported ${contacts.length} contacts')),
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Flexible(child: _dateRangePill()),
+          const SizedBox(width: 8),
+          ProtoButton('Export', icon: Icons.file_download_outlined, small: true, onTap: _exportUiContacts),
         ]),
-        const SizedBox(height: 14),
-        Text.rich(TextSpan(style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3), children: [
-          TextSpan(text: '${page.total}      ', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-          const TextSpan(text: 'contacts · user-initiated      '),
-          TextSpan(text: '· auto-synced to Leads', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+        const SizedBox(height: 12),
+        Text.rich(TextSpan(style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2), children: [
+          TextSpan(text: '${page.total}', style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.ink)),
+          const TextSpan(text: ' contacts · user-initiated · '),
+          TextSpan(text: 'auto-synced to Leads', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark)),
         ])),
         const SizedBox(height: 12),
         for (var i = 0; i < contacts.length; i++) ...[
@@ -918,161 +765,85 @@ class _ContactsScreenState extends State<ContactsScreen> {
               final formattedTime = c.lastMessageTime != null ? _stamp(c.lastMessageTime) : (c.rawTimeStr.isNotEmpty ? c.rawTimeStr : 'N/A');
 
               return Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: AppCard(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _Card(
                   padding: const EdgeInsets.all(14),
                   onTap: () => openConversationByNumber(context, name: display, number: c.contactNumber),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Header Row: S.No badge + Avatar + Name + Mobile Number
+                      // Header Row: S.No + Avatar + Name + Mobile Number
                       Row(
                         children: [
-                          // Simple minimal S.No.
-                          Text(
-                            '#$sno',
-                            style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink4),
-                          ),
-                          const SizedBox(width: 8),
-                          InitialsAvatar(initials: _initials(display), color: AppColors.evaGreen, size: 38, radius: 19),
-                          const SizedBox(width: 10),
+                          Text('#$sno', style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3)),
+                          const SizedBox(width: 12),
+                          InitialsAvatar(initials: _initials(display), color: AppColors.evaGreen, size: 46, radius: 23),
+                          const SizedBox(width: 12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  display,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
-                                ),
-                                if (c.contactNumber.isNotEmpty) ...[
-                                  const SizedBox(height: 2),
+                                Text(display, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t1()),
+                                if (c.contactNumber.isNotEmpty)
                                   Row(
                                     children: [
-                                      const Icon(Icons.phone_outlined, size: 12, color: AppColors.evaGreenDeep),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        c.contactNumber,
-                                        style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
+                                      const Icon(Icons.phone_outlined, size: 14, color: AppColors.evaGreenDark),
+                                      const SizedBox(width: 3),
+                                      Flexible(
+                                        child: Text(
+                                          c.contactNumber,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppText.sans(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDark),
+                                        ),
                                       ),
                                     ],
                                   ),
-                                ],
                               ],
                             ),
                           ),
-                          const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.ink4),
+                          const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.ink3),
                         ],
                       ),
-                      const SizedBox(height: 12),
-                      const Divider(height: 1, color: AppColors.line),
                       const SizedBox(height: 10),
+                      const Divider(height: 1, thickness: 1, color: AppColors.line2),
 
-                      // Last Message Time Column
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            flex: 4,
-                            child: Row(
-                              children: [
-                                const Icon(Icons.access_time_rounded, size: 13, color: AppColors.ink3),
-                                const SizedBox(width: 4),
-                                Expanded(
-                                  child: Text(
-                                    'Last Message Time:',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 5,
-                            child: Text(
-                              formattedTime.isNotEmpty ? formattedTime : 'N/A',
-                              style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
+                      // Last Message Time (kv)
+                      ProtoKV('Last Message Time:', value: formattedTime.isNotEmpty ? formattedTime : 'N/A'),
 
-                      // Last Message Column
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            flex: 4,
-                            child: Row(
-                              children: [
-                                const Icon(Icons.chat_bubble_outline_rounded, size: 13, color: AppColors.ink3),
-                                const SizedBox(width: 4),
-                                Expanded(
-                                  child: Text(
-                                    'Last Message:',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 5,
-                            child: Text(
+                      // Last Message (label over text)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line2))),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Last Message:', style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink3)),
+                            const SizedBox(height: 4),
+                            Text(
                               c.lastMessage.isNotEmpty ? safeText(c.lastMessage) : '—',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2),
+                              style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 10),
 
-                      // Tags Column
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      // Tags: tap one to remove it, or add a new one.
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Expanded(
-                            flex: 4,
-                            child: Row(
-                              children: [
-                                const Icon(Icons.local_offer_outlined, size: 13, color: AppColors.ink3),
-                                const SizedBox(width: 4),
-                                Expanded(
-                                  child: Text(
-                                    'Tags:',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 5,
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                ...c.tags.map((t) => GestureDetector(
-                                  onTap: () => _deleteUiTag(c, t),
-                                  child: _Tag(t, hash: true),
-                                )),
-                                GestureDetector(onTap: () => _addUiTag(c), child: _addTagChip()),
-                              ],
-                            ),
-                          ),
+                          Text('Tags:', style: ProtoText.t3()),
+                          ...c.tags.map((t) => GestureDetector(
+                            onTap: () => _deleteUiTag(c, t),
+                            child: ProtoPill('#$t', pal: (AppColors.surface2, AppColors.ink2)),
+                          )),
+                          GestureDetector(onTap: () => _addUiTag(c), child: _addTagChip()),
                         ],
                       ),
                     ],
@@ -1105,87 +876,161 @@ class _ContactsScreenState extends State<ContactsScreen> {
     }
   }
 
+  DateTime? get _optStart => _optSub == 1 ? _blockedStartDate : _unsubStartDate;
+  DateTime? get _optEnd => _optSub == 1 ? _blockedEndDate : _unsubEndDate;
+  bool get _optHasDateFilter => _optStart != null && _optEnd != null;
+
+  /// Sets the current Opt-out sub-tab's date range (null, null clears it).
+  void _setOptDateRange(DateTime? start, DateTime? end) {
+    setState(() {
+      if (_optSub == 1) {
+        _blockedStartDate = start;
+        _blockedEndDate = end;
+        _blockSelected.clear();
+        _blockSelectMode = false;
+      } else {
+        _unsubStartDate = start;
+        _unsubEndDate = end;
+      }
+    });
+  }
+
+  Future<void> _pickOptDateRange() async {
+    final range = await showAppDateRangePicker(
+      context,
+      initialRange: _optHasDateFilter ? DateTimeRange(start: _optStart!, end: _optEnd!) : null,
+      firstDate: DateTime(2000),
+      lastDate: DateTime.now(),
+    );
+    if (range != null && mounted) _setOptDateRange(range.start, range.end);
+  }
+
+  /// The name shown for an opt-out contact: its WhatsApp profile name, else
+  /// the name it's saved under in Contacts ('' when neither).
+  String _optOutName(UnsubscribedContactDto c) {
+    if (c.profileName.isNotEmpty) return c.profileName;
+    final n = c.contactNumber;
+    return _numberToName[n] ?? (n.length > 10 ? _numberToName[n.substring(n.length - 10)] : null) ?? '';
+  }
+
+  /// Export, as on the web: the contacts listed (after search and date
+  /// filter) as S.No, Name, Mobile number, Date & Time.
+  Future<void> _exportOptOut(List<UnsubscribedContactDto> list, {required bool blocked}) async {
+    if (list.isEmpty) {
+      _snack('No contacts to export');
+      return;
+    }
+    await saveExportFile(
+      context: context,
+      filename: optOutExportFileName(blocked: blocked),
+      content: optOutContactsCsv(list, nameOf: _optOutName),
+      savedLabel: blocked ? 'Blocked contacts saved' : 'Unsubscribed contacts saved',
+    );
+  }
+
   // ---------------- Opt-out tab ----------------
   int _optSub = 0;
   // Bulk-unblock state (Blocked sub-tab)
   bool _blockSelectMode = false;
   final Set<String> _blockSelected = {};
+  bool _uploadingBlockedCsv = false;
   Widget _optOutTab(List<UnsubscribedContactDto> allUnsubscribed) {
-    final list = _optSub == 0
-        ? allUnsubscribed.where((c) => c.unsubscribed && !c.isBlocked).toList()
-        : allUnsubscribed.where((c) => c.isBlocked).toList();
     final isBlocked = _optSub == 1;
+    // Like the web: the sub-tab's contacts, narrowed by its date range (on
+    // the last message time) and by name or number.
+    final q = _query.trim().toLowerCase();
+    final list = allUnsubscribed
+        .where((c) => isBlocked ? c.isBlocked : (c.unsubscribed && !c.isBlocked))
+        .where((c) => matchesBlockedDateRange(c.lastMessageTime, _optStart, _optEnd))
+        .where((c) => q.isEmpty || c.contactNumber.toLowerCase().contains(q) || _optOutName(c).toLowerCase().contains(q))
+        .toList();
 
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // ── Sub-tab row ──────────────────────────────────────────────
+        // ── Sub-tab row (text tabs) ──────────────────────────────────
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
           child: Row(children: [
             _subTab('Unsubscribed', 0),
-            const SizedBox(width: 22),
+            const SizedBox(width: 18),
             _subTab('Blocked', 1),
-            const Spacer(),
-            if (isBlocked)
-              _outlineBtn(Icons.upload_file_outlined, 'Upload CSV', _uploadBlockedCsv),
           ]),
         ),
 
-        // ── Bulk Unblock button (only in Blocked sub-tab) ────────────
+        // ── Search, date range and Export (both sub-tabs, as on the web) ──
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+          child: ProtoSearchBox(
+            controller: _searchCtrl,
+            hint: 'Search by name or phone number',
+            onChanged: (v) => setState(() {
+              _query = v;
+              _blockSelected.clear(); // the web clears the selection too
+            }),
+            trailing: _query.isNotEmpty
+                ? GestureDetector(
+                    onTap: () => setState(() {
+                      _query = '';
+                      _searchCtrl.clear();
+                      _blockSelected.clear();
+                    }),
+                    child: const SizedBox(width: 28, height: 36, child: Icon(Icons.close_rounded, size: 16, color: AppColors.ink3)),
+                  )
+                : null,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: Row(children: [
+            Expanded(child: _optDateRangePill()),
+            const SizedBox(width: 8),
+            ProtoButton.outline(
+              'Export',
+              icon: Icons.file_download_outlined,
+              small: true,
+              onTap: () => _exportOptOut(list, blocked: isBlocked),
+            ),
+          ]),
+        ),
+
+        // ── Upload CSV + Bulk Unblock (only in Blocked sub-tab) ───────
         if (isBlocked)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: GestureDetector(
-                onTap: _blockSelected.isEmpty
-                    ? null
-                    : _doBulkUnblock,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: _blockSelected.isEmpty
-                        ? AppColors.surface
-                        : AppColors.evaGreen.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: _blockSelected.isEmpty
-                          ? AppColors.line
-                          : AppColors.evaGreen,
-                      width: 1.5,
-                    ),
-                  ),
-                  child: Text(
-                    'Bulk Unblock (${_blockSelected.length})',
-                    style: AppText.poppins(
-                      size: 13,
-                      weight: FontWeight.w700,
-                      color: _blockSelected.isEmpty
-                          ? AppColors.ink2
-                          : AppColors.evaGreenDeep,
-                    ),
-                  ),
-                ),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Row(children: [
+              ProtoButton.outline(
+                _uploadingBlockedCsv ? 'Uploading...' : 'Upload CSV',
+                icon: Icons.file_upload_outlined,
+                small: true,
+                busy: _uploadingBlockedCsv,
+                onTap: _uploadingBlockedCsv ? null : _uploadBlockedCsv,
               ),
-            ),
+              const SizedBox(width: 8),
+              ProtoButton(
+                'Bulk Unblock (${_blockSelected.length})',
+                small: true,
+                onTap: _blockSelected.isEmpty ? null : _doBulkUnblock,
+              ),
+            ]),
           ),
 
         // ── Count + Select-all / Cancel row ─────────────────────────
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
           child: Row(children: [
-            Text(
-              '${list.length} ${isBlocked ? 'blocked' : 'unsubscribed'}',
-              style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
+            Expanded(
+              child: Text(
+                '${list.length} ${isBlocked ? 'blocked' : 'unsubscribed'}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _countStyle,
+              ),
             ),
             if (isBlocked && _blockSelectMode) ...[
+              Text('${_blockSelected.length} selected', style: ProtoText.t3()),
               const SizedBox(width: 8),
-              Text(
-                '${_blockSelected.length} selected',
-                style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDeep),
-              ),
             ],
-            const Spacer(),
             if (isBlocked && list.isNotEmpty) ...[
               if (_blockSelectMode) ...[
                 // Select all / Deselect all
@@ -1199,60 +1044,35 @@ class _ContactsScreenState extends State<ContactsScreen> {
                         ..addAll(list.map((c) => c.contactNumber));
                     }
                   }),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: AppColors.evaGreen, width: 1.5),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     child: Text(
                       _blockSelected.length == list.length && list.isNotEmpty
                           ? 'Deselect all'
                           : 'Select all',
-                      style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDeep),
+                      style: _linkStyle,
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 4),
                 // Cancel
-                GestureDetector(
+                ProtoChip(
+                  label: 'Cancel',
+                  icon: Icons.close_rounded,
                   onTap: () => setState(() {
                     _blockSelectMode = false;
                     _blockSelected.clear();
                   }),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: AppColors.line, width: 1.5),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.close, size: 14, color: AppColors.ink2),
-                      const SizedBox(width: 4),
-                      Text('Cancel', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2)),
-                    ]),
-                  ),
                 ),
-              ] else ...[
+              ] else
                 // Select
-                GestureDetector(
+                ProtoChip(
+                  label: 'Select',
+                  icon: Icons.check_rounded,
                   onTap: () => setState(() {
                     _blockSelectMode = true;
                   }),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: AppColors.line, width: 1.5),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.check_rounded, size: 14, color: AppColors.ink2),
-                      const SizedBox(width: 4),
-                      Text('Select', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2)),
-                    ]),
-                  ),
                 ),
-              ],
             ],
           ]),
         ),
@@ -1261,26 +1081,27 @@ class _ContactsScreenState extends State<ContactsScreen> {
         Expanded(
           child: list.isEmpty
               ? Center(
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    const Icon(Icons.forum_outlined, size: 44, color: AppColors.ink4),
-                    const SizedBox(height: 14),
-                    Text(isBlocked ? 'No blocked contacts' : 'No unsubscribed contacts',
-                        style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-                    const SizedBox(height: 8),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 48),
-                      child: Text(
-                        isBlocked
-                            ? 'Contacts you block appear here and cannot message you.'
-                            : 'Contacts who opt out of messages appear here and are skipped by Compose.',
-                        textAlign: TextAlign.center,
-                        style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink3, height: 1.5),
-                      ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: ProtoEmptyState(
+                      icon: Icons.chat_bubble_outline_rounded,
+                      title: q.isNotEmpty
+                          ? 'No matching contacts'
+                          : _optHasDateFilter
+                              ? 'No ${isBlocked ? 'blocked' : 'unsubscribed'} contacts in this date range'
+                              : (isBlocked ? 'No blocked contacts' : 'No unsubscribed contacts'),
+                      subtitle: q.isNotEmpty
+                          ? 'Try a different name or number.'
+                          : _optHasDateFilter
+                              ? 'Try adjusting or clearing the date range filter.'
+                              : isBlocked
+                                  ? 'Contacts you block appear here and cannot message you.'
+                                  : 'Contacts who opt out of messages appear here and are skipped by Compose.',
                     ),
-                  ]),
+                  ),
                 )
               : ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 30),
                   children: [
                     for (final c in list) _unsubCard(c, list),
                   ],
@@ -1289,6 +1110,27 @@ class _ContactsScreenState extends State<ContactsScreen> {
       ],
     );
   }
+
+  Widget _optDateRangePill() {
+    final hasFilter = _optHasDateFilter;
+    String fmt(DateTime d) => '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+    final label = hasFilter ? '${fmt(_optStart!)} → ${fmt(_optEnd!)}' : 'Date range';
+    return Row(
+      children: [
+        Flexible(
+          child: ProtoChip(
+            label: label,
+            icon: Icons.calendar_today_outlined,
+            selected: hasFilter,
+            onTap: _pickOptDateRange,
+          ),
+        ),
+        if (hasFilter) _iconActionBtn(Icons.close_rounded, AppColors.ink3, () => _setOptDateRange(null, null)),
+      ],
+    );
+  }
+
+  static TextStyle get _linkStyle => AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark);
 
   Widget _unsubCard(UnsubscribedContactDto c, [List<UnsubscribedContactDto>? list]) {
     final hasName = c.profileName.isNotEmpty;
@@ -1307,6 +1149,11 @@ class _ContactsScreenState extends State<ContactsScreen> {
 
     final isBlocked = _optSub == 1;
     final isSelected = _blockSelected.contains(c.contactNumber);
+    // "number · date" under the name, as one muted line.
+    final sub = [
+      if (hasResolvedName && c.contactNumber.isNotEmpty) c.contactNumber,
+      if (c.lastMessageTime != null) _stamp(c.lastMessageTime),
+    ].join(' · ');
 
     return GestureDetector(
       onTap: isBlocked
@@ -1321,17 +1168,8 @@ class _ContactsScreenState extends State<ContactsScreen> {
           : null,
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(13),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? AppColors.evaGreen.withValues(alpha: 0.06)
-              : AppColors.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: isSelected ? AppColors.evaGreen : AppColors.line,
-            width: isSelected ? 1.5 : 1,
-          ),
-        ),
+        padding: const EdgeInsets.all(12),
+        decoration: _cardDeco,
         child: Row(children: [
           // Checkbox (only in Blocked sub-tab when select mode is active)
           if (isBlocked && _blockSelectMode) ...[
@@ -1344,25 +1182,12 @@ class _ContactsScreenState extends State<ContactsScreen> {
                   _blockSelected.add(c.contactNumber);
                 }
               }),
-              child: Container(
-                width: 22,
-                height: 22,
-                margin: const EdgeInsets.only(right: 10),
-                decoration: BoxDecoration(
-                  color: isSelected ? AppColors.evaGreen : Colors.transparent,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                    color: isSelected ? AppColors.evaGreen : AppColors.ink4,
-                    width: 1.5,
-                  ),
-                ),
-                child: isSelected
-                    ? const Icon(Icons.check, size: 14, color: Colors.white)
-                    : null,
-              ),
+              child: _CheckBox(isSelected),
             ),
+            const SizedBox(width: 12),
           ],
-          InitialsAvatar(initials: avatarLabel, color: avatarColorFor(resolvedName), size: 44, radius: 22),
+          // Digits-only labels (no name) show as text, like the prototype's "91".
+          _avatar(avatarLabel),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -1370,43 +1195,37 @@ class _ContactsScreenState extends State<ContactsScreen> {
               children: [
                 Text(
                   resolvedName,
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
+                  style: ProtoText.t1(),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                if (hasResolvedName && c.contactNumber.isNotEmpty)
+                if (sub.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
-                    child: Text(c.contactNumber, style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
-                  ),
-                if (c.lastMessageTime != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Text(_stamp(c.lastMessageTime), style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink4)),
+                    child: Text(sub, style: ProtoText.t3()),
                   ),
               ],
             ),
           ),
-          if (isBlocked)
-            TextButton(
-              onPressed: () => _unblock(c.contactNumber),
-              style: TextButton.styleFrom(
-                backgroundColor: AppColors.evaGreen.withValues(alpha: 0.08),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                  side: BorderSide(color: AppColors.evaGreen, width: 1),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: Text('Unblock', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-            ),
+          if (isBlocked) ...[
+            const SizedBox(width: 8),
+            _SmallPillButton(label: 'Unblock', onTap: () => _unblock(c.contactNumber)),
+          ],
         ]),
       ),
     );
   }
 
+  /// `.av`: a 46px paper circle with the initials in the heading font.
+  Widget _avatar(String label) => Container(
+        width: 46,
+        height: 46,
+        alignment: Alignment.center,
+        decoration: const BoxDecoration(color: AppColors.surface3, shape: BoxShape.circle),
+        child: Text(label.toUpperCase(), maxLines: 1, style: AppText.display(size: 15.5, weight: FontWeight.w700, color: AppColors.ink)),
+      );
+
+  /// Opt-out's Unsubscribed / Blocked: the prototype's text tabs.
   Widget _subTab(String label, int i) {
     final active = _optSub == i;
     return GestureDetector(
@@ -1414,12 +1233,21 @@ class _ContactsScreenState extends State<ContactsScreen> {
         _optSub = i;
         _blockSelected.clear();
         _blockSelectMode = false;
+        _query = '';
+        _searchCtrl.clear();
       }),
       behavior: HitTestBehavior.opaque,
-      child: Column(children: [
-        Text(label, style: AppText.poppins(size: 14, weight: active ? FontWeight.w800 : FontWeight.w600, color: active ? AppColors.evaGreenDeep : AppColors.ink3)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const SizedBox(height: 6),
-        Container(height: 2.5, width: 28, color: active ? AppColors.evaGreen : Colors.transparent),
+        Text(label, style: AppText.display(size: 14, weight: FontWeight.w600, letterSpacing: -0.2, color: active ? AppColors.ink : AppColors.ink4)),
+        const SizedBox(height: 7),
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 250),
+          height: 3,
+          width: active ? 28 : 0,
+          decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(3)),
+        ),
+        const SizedBox(height: 3),
       ]),
     );
   }
@@ -1494,58 +1322,36 @@ class _ContactsScreenState extends State<ContactsScreen> {
         builder: (context, setStateSheet) {
           final q = searchCtrl.text.toLowerCase().trim();
           final filteredGroups = _groups.where((g) => g.toLowerCase().contains(q)).toList();
-          return Container(
-            decoration: const BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-            ),
-            padding: EdgeInsets.fromLTRB(20, 20, 20, 28 + MediaQuery.of(context).viewInsets.bottom),
+          return _SheetFrame(
+            title: 'Manage Groups',
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.group_outlined, size: 22, color: AppColors.ink),
-                    const SizedBox(width: 8),
-                    Text('Manage Groups', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-                    const Spacer(),
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink4),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
                     Expanded(
-                      child: TextField(
+                      child: ProtoSearchBox(
                         controller: searchCtrl,
+                        hint: 'Search group...',
                         onChanged: (_) => setStateSheet(() {}),
-                        style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                        decoration: InputDecoration(
-                          hintText: 'Search group...',
-                          prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink4),
-                          suffixIcon: searchCtrl.text.isNotEmpty
-                              ? GestureDetector(
-                                  onTap: () {
-                                    searchCtrl.clear();
-                                    setStateSheet(() {});
-                                  },
-                                  child: const Icon(Icons.clear_rounded, size: 16, color: AppColors.ink4),
-                                )
-                              : null,
-                          filled: true,
-                          fillColor: AppColors.surface2,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                        ),
+                        trailing: searchCtrl.text.isNotEmpty
+                            ? GestureDetector(
+                                onTap: () {
+                                  searchCtrl.clear();
+                                  setStateSheet(() {});
+                                },
+                                child: const Icon(Icons.close_rounded, size: 16, color: AppColors.ink3),
+                              )
+                            : null,
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    FilledButton.icon(
-                      onPressed: () async {
+                    const SizedBox(width: 8),
+                    ProtoButton(
+                      'New',
+                      icon: Icons.add_rounded,
+                      small: true,
+                      onTap: () async {
                         final contactsRepo = AppScope.of(context).contacts;
                         final name = await _prompt('Group name');
                         if (name == null || name.trim().isEmpty) return;
@@ -1568,91 +1374,56 @@ class _ContactsScreenState extends State<ContactsScreen> {
                           }).catchError((_) {});
                         }).catchError((_) {});
                       },
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.evaGreen,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      ),
-                      icon: const Icon(Icons.add_rounded, size: 16, color: Colors.white),
-                      label: Text('New', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
                 ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.4),
                   child: filteredGroups.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 24),
-                          child: Center(
-                            child: Text('No groups found', style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4)),
-                          ),
-                        )
+                      ? const ProtoEmptyState(icon: Icons.group_outlined, title: 'No groups found')
                       : ListView(
                           shrinkWrap: true,
+                          padding: EdgeInsets.zero,
                           children: [
-                            for (final g in filteredGroups) ...[
-                              Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 8),
+                            for (final g in filteredGroups)
+                              // Tapping a group shows its contacts, as on the web.
+                              InkWell(
+                                key: Key('group-row-$g'),
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () => _openGroupContacts(g),
+                                child: Padding(
+                                padding: const EdgeInsets.all(12),
                                 child: Row(
                                   children: [
+                                    const ProtoTile(Icons.group_outlined, size: 38, pal: (AppColors.surface3, AppColors.ink)),
+                                    const SizedBox(width: 12),
                                     Expanded(
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
+                                          Text(g, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t1().copyWith(fontSize: 14)),
                                           Text(
-                                            g,
-                                            style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
-                                          ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            '${_groupCounts[g] ?? 0} ${(_groupCounts[g] ?? 0) == 1 ? 'contact' : 'contacts'}',
-                                            style: AppText.poppins(size: 12, weight: FontWeight.w500, color: AppColors.ink3),
+                                            '${_groupCounts[g] ?? 0} ${(_groupCounts[g] ?? 0) == 1 ? 'contact' : 'contacts'} · Tap to view',
+                                            style: ProtoText.t3(),
                                           ),
                                         ],
                                       ),
                                     ),
-                                    _iconActionBtn(Icons.edit_outlined, AppColors.ink2, () async {
-                                      final oldName = g;
-                                      final id = _groupIds[oldName];
-                                      final repoRef = AppScope.of(context).contacts;
-                                      final name = await _prompt('Rename group', initialText: oldName);
-                                      if (name == null || name.trim().isEmpty || name.trim() == oldName) return;
-                                      final newName = name.trim();
-                                      if (!mounted) return;
-                                      final idx = _groups.indexOf(oldName);
-                                      setState(() {
-                                        if (idx != -1) _groups[idx] = newName;
-                                        final count = _groupCounts.remove(oldName) ?? 0;
-                                        _groupCounts[newName] = count;
-                                        if (id != null) {
-                                          _groupIds.remove(oldName);
-                                          _groupIds[newName] = id;
-                                        }
-                                      });
-                                      setStateSheet(() {});
-                                      if (id != null) {
-                                        repoRef.client.patch('/contacts/groups/$id', body: {'name': newName}).catchError((_) {});
-                                      }
-                                    }),
+                                    const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.ink3),
                                     const SizedBox(width: 8),
-                                    _iconActionBtn(Icons.delete_outline_rounded, AppColors.danger, () {
-                                      final id = _groupIds[g];
-                                      setState(() {
-                                        _groups.remove(g);
-                                        _groupCounts.remove(g);
-                                        _groupIds.remove(g);
-                                      });
-                                      setStateSheet(() {});
-                                      if (id != null) {
-                                        AppScope.of(context).contacts.deleteGroup(id).catchError((_) {});
-                                      }
-                                    }),
+                                    // Like the web's green action button: opens
+                                    // Edit / Move / Copy / Export / Delete.
+                                    GestureDetector(
+                                      onTap: () => _showGroupActions(g, refresh: () {
+                                        if (context.mounted) setStateSheet(() {});
+                                      }),
+                                      child: const ProtoTile(Icons.edit_outlined, size: 38, pal: (AppColors.evaGreen50, AppColors.evaGreen)),
+                                    ),
                                   ],
                                 ),
                               ),
-                              const Divider(height: 1, color: AppColors.line),
-                            ],
+                              ),
                           ],
                         ),
                 ),
@@ -1664,25 +1435,252 @@ class _ContactsScreenState extends State<ContactsScreen> {
     );
   }
 
-  Widget _iconActionBtn(IconData icon, Color color, VoidCallback onTap) => GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppColors.line),
+  /// Opens "Contacts in {group}" (the web's /contacts/manage-groups/:group).
+  void _openGroupContacts(String group) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => GroupContactsScreen(group: group, attributeKeys: List.of(_customAttributeKeys)),
+    ));
+  }
+
+  // ---------------- Manage Groups actions (as on my.askeva.io) ----------------
+
+  /// A group's actions, like the web's menu: Edit, Move, Copy, Export, Delete.
+  /// [refresh] redraws the Manage Groups sheet after a change.
+  void _showGroupActions(String group, {required VoidCallback refresh}) {
+    Widget action(IconData icon, String label, Future<void> Function() run, {bool danger = false}) => InkWell(
+          onTap: () {
+            Navigator.of(context).pop();
+            run().whenComplete(refresh);
+          },
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(children: [
+              ProtoTile(icon, size: 38, pal: danger ? (AppColors.dangerBg, AppColors.danger) : (AppColors.surface3, AppColors.ink)),
+              const SizedBox(width: 12),
+              Text(label, style: AppText.sans(size: 14, weight: FontWeight.w600, color: danger ? AppColors.danger : AppColors.ink)),
+            ]),
           ),
-          child: Icon(icon, size: 16, color: color),
+        );
+    showAppSheet(
+      context,
+      _sheetBody(
+        context,
+        title: group,
+        body: Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              action(Icons.edit_outlined, 'Edit', () => _renameGroup(group)),
+              action(Icons.open_with_rounded, 'Move', () => _moveGroup(group)),
+              action(Icons.copy_rounded, 'Copy', () => _copyIntoGroup(group)),
+              action(Icons.file_upload_outlined, 'Export', () => _exportGroup(group)),
+              action(Icons.delete_outline_rounded, 'Delete', () => _deleteGroup(group), danger: true),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Like the web, a group used by an active drip campaign can't be renamed,
+  /// moved or deleted. If the campaigns can't be loaded, the action goes ahead.
+  Future<bool> _dripLocked(String group, String until) async {
+    final Map<String, String> locks;
+    try {
+      locks = await AppScope.of(context).contacts.fetchDripLockedGroups();
+    } catch (_) {
+      return false;
+    }
+    final campaign = locks[group] ?? locks[_groupIds[group] ?? group];
+    if (campaign == null) return false;
+    if (mounted) {
+      _snack('Group "$group" is currently being used by the active drip campaign "$campaign". '
+          'Stop or complete that campaign $until.');
+    }
+    return true;
+  }
+
+  /// After a group change: reload the groups (names, counts) and the contacts.
+  Future<void> _afterGroupChange() async {
+    if (!mounted) return;
+    _reloadContacts();
+    await _loadGroups();
+  }
+
+  Future<void> _renameGroup(String group) async {
+    final repo = AppScope.of(context).contacts;
+    if (await _dripLocked(group, 'before renaming') || !mounted) return;
+    final name = await _prompt('Edit Group', initialText: group);
+    final newName = name?.trim() ?? '';
+    if (newName.isEmpty || newName == group || !mounted) return;
+    if (newName.length > 30) {
+      _snack('Group name can be at most 30 characters');
+      return;
+    }
+    try {
+      await repo.renameGroupByName(group, newName);
+      if (!mounted) return;
+      _snack('Edited the group successfully');
+      await _afterGroupChange();
+    } catch (e) {
+      if (mounted) _snack(e.toString());
+    }
+  }
+
+  /// Moves this group's contacts into another group.
+  Future<void> _moveGroup(String group) async {
+    final repo = AppScope.of(context).contacts;
+    if (await _dripLocked(group, 'before modifying group membership') || !mounted) return;
+    final target = await _showGroupSelectSheet(
+      title: 'Move Group',
+      subtitle: 'Current group: $group. Select a group to move to.',
+      actionLabel: 'Move',
+      exclude: [group],
+      allowNew: false,
+    );
+    if (target == null || !mounted) return;
+    try {
+      await repo.moveGroup(currentGroup: group, newGroup: target);
+      if (!mounted) return;
+      _snack('Moved group $group to $target successfully!');
+      await _afterGroupChange();
+    } catch (e) {
+      if (mounted) _snack(e.toString());
+    }
+  }
+
+  /// Copies another group's contacts into this group.
+  Future<void> _copyIntoGroup(String group) async {
+    final repo = AppScope.of(context).contacts;
+    final source = await _showGroupSelectSheet(
+      title: 'Copy Contacts to $group',
+      subtitle: 'Copy contacts from:',
+      actionLabel: 'Copy',
+      exclude: [group],
+      allowNew: false,
+    );
+    if (source == null || !mounted) return;
+    try {
+      final res = await repo.copyGroup(currentGroup: group, sourceGroup: source);
+      if (!mounted) return;
+      final message = res['message']?.toString();
+      if (res['success'] == false) {
+        _snack(message ?? 'Failed to copy contacts!');
+        return;
+      }
+      _snack(message ?? 'Contacts copied successfully!');
+      await _afterGroupChange();
+    } catch (e) {
+      if (mounted) _snack(e.toString());
+    }
+  }
+
+  /// Saves the group's contacts as a CSV with the web's columns.
+  Future<void> _exportGroup(String group) async {
+    final repo = AppScope.of(context).contacts;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => _ProtoDialog(
+        title: 'Confirm Export',
+        message: 'Are you sure you want to export contacts from the group "$group"?',
+        actions: [
+          ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop(false)),
+          ProtoButton('Yes, Export', small: true, onTap: () => Navigator.of(ctx).pop(true)),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final contacts = await repo.fetchContactsInGroup(group);
+      if (!mounted) return;
+      if (contacts.isEmpty) {
+        _snack('No contacts found in group "$group"');
+        return;
+      }
+      String cell(Object? v) => '"${(v ?? '').toString().replaceAll('"', '""')}"';
+      String date(Object? v) {
+        final d = DateTime.tryParse(v?.toString() ?? '')?.toLocal();
+        if (d == null) return '';
+        return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+      }
+
+      final lines = ['Name,Country Code,Contact Number,Group,UserName,Blocked Status,Created At'];
+      for (final c in contacts) {
+        final groups = c['groups'];
+        lines.add([
+          c['contactName'],
+          c['countryCode'],
+          c['contactNumber'],
+          groups is List ? groups.join(', ') : groups,
+          c['UserName'],
+          c['isBlocked'] == true ? 'Yes' : 'No',
+          date(c['createdAt']),
+        ].map(cell).join(','));
+      }
+      final safeName = group.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      if (!mounted) return;
+      await saveAndOpenCsv(context, lines.join('\n'), '$safeName-contacts.csv', doneMessage: 'Contacts from "$group" exported successfully!');
+    } catch (e) {
+      if (mounted) _snack('Export failed: $e');
+    }
+  }
+
+  Future<void> _deleteGroup(String group) async {
+    final repo = AppScope.of(context).contacts;
+    if (await _dripLocked(group, 'first') || !mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => _ProtoDialog(
+        title: 'Delete Confirmation',
+        message: 'Are you sure you want to delete the group "$group"?',
+        actions: [
+          ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop(false)),
+          ProtoButton.danger('Delete', small: true, onTap: () => Navigator.of(ctx).pop(true)),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await repo.deleteGroupByName(group);
+      if (!mounted) return;
+      _snack('Deleted group successfully');
+      await _afterGroupChange();
+    } catch (e) {
+      if (mounted) _snack(e.toString());
+    }
+  }
+
+  /// `.ibtn`: a 36px round, borderless icon button.
+  Widget _iconActionBtn(IconData icon, Color color, VoidCallback onTap) => Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(width: 36, height: 36, child: Icon(icon, size: 16, color: color)),
         ),
       );
 
+  /// Picks one group. [subtitle] replaces the "N contacts selected" line,
+  /// [exclude] hides groups (the contact's own groups, or the group itself in
+  /// Manage Groups) and [allowNew] shows the New button. With [fromGroups]
+  /// (a contact's Move, as on the web) the sheet first lists the contact's
+  /// current groups to move it out of; the ticks are kept in that set.
   Future<String?> _showGroupSelectSheet({
     required String title,
     required String actionLabel,
-    required int selectedCount,
+    int selectedCount = 0,
+    String? subtitle,
+    Iterable<String> exclude = const [],
+    Set<String>? fromGroups,
+    bool allowNew = true,
   }) async {
     String? localSelectedGroup;
-    final List<String> localGroups = List<String>.from(_groups);
+    final excluded = exclude.toSet();
+    final List<String> localGroups = _groups.where((g) => !excluded.contains(g)).toList();
+    final currentGroups = fromGroups?.toList() ?? const <String>[];
     final searchCtrl = TextEditingController();
 
     return showModalBottomSheet<String>(
@@ -1694,80 +1692,57 @@ class _ContactsScreenState extends State<ContactsScreen> {
           final q = searchCtrl.text.toLowerCase().trim();
           final filteredGroups = localGroups.where((g) => g.toLowerCase().contains(q)).toList();
 
-          return Container(
-            decoration: const BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-            ),
-            padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(ctx).viewInsets.bottom + 24),
+          return _SheetFrame(
+            title: title,
+            subtitle: subtitle ?? '$selectedCount contact${selectedCount > 1 ? 's' : ''} selected',
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: const BoxDecoration(
-                        color: AppColors.evaGreen50,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.people_alt_outlined, color: AppColors.evaGreenDeep, size: 20),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(title, style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-                          Text(
-                            '$selectedCount contact${selectedCount > 1 ? 's' : ''} selected',
-                            style: AppText.poppins(size: 12, weight: FontWeight.w500, color: AppColors.ink3),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.close_rounded, size: 20),
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      style: IconButton.styleFrom(
-                        backgroundColor: AppColors.surface2,
-                        padding: const EdgeInsets.all(6),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-
+                if (fromGroups != null && currentGroups.isNotEmpty) ...[
+                  Text('Current groups', style: ProtoText.t3().copyWith(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final g in currentGroups)
+                        ProtoChip(
+                          label: g,
+                          selected: fromGroups.contains(g),
+                          onTap: () => setSt(() => fromGroups.contains(g) ? fromGroups.remove(g) : fromGroups.add(g)),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Text('Available groups', style: ProtoText.t3().copyWith(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                ],
                 // Search Bar + New Group Button
                 Row(
                   children: [
                     Expanded(
-                      child: TextField(
+                      child: ProtoSearchBox(
                         controller: searchCtrl,
+                        hint: 'Search group name...',
                         onChanged: (_) => setSt(() {}),
-                        style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                        decoration: InputDecoration(
-                          hintText: 'Search group name...',
-                          prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink4),
-                          suffixIcon: searchCtrl.text.isNotEmpty
-                              ? GestureDetector(
-                                  onTap: () {
-                                    searchCtrl.clear();
-                                    setSt(() {});
-                                  },
-                                  child: const Icon(Icons.clear_rounded, size: 16, color: AppColors.ink4),
-                                )
-                              : null,
-                          filled: true,
-                          fillColor: AppColors.surface2,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                        ),
+                        trailing: searchCtrl.text.isNotEmpty
+                            ? GestureDetector(
+                                onTap: () {
+                                  searchCtrl.clear();
+                                  setSt(() {});
+                                },
+                                child: const Icon(Icons.close_rounded, size: 16, color: AppColors.ink3),
+                              )
+                            : null,
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    GestureDetector(
+                    if (allowNew) ...[
+                    const SizedBox(width: 8),
+                    ProtoButton.soft(
+                      'New',
+                      icon: Icons.add_rounded,
+                      small: true,
                       onTap: () async {
                         final repo = AppScope.of(context).contacts;
                         final name = await _prompt('New group name');
@@ -1788,41 +1763,22 @@ class _ContactsScreenState extends State<ContactsScreen> {
                           repo.createGroup(trimmed).catchError((_) {});
                         }
                       },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: AppColors.evaGreen50,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.evaGreen200),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.add_rounded, size: 16, color: AppColors.evaGreenDeep),
-                            const SizedBox(width: 4),
-                            Text('New', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                          ],
-                        ),
-                      ),
                     ),
+                    ],
                   ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
 
-                // Searchable Dropdown List
+                // Searchable list (`.li` rows)
                 ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.4),
                   child: filteredGroups.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 24),
-                          child: Center(
-                            child: Text('No groups found', style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4)),
-                          ),
-                        )
+                      ? const ProtoEmptyState(icon: Icons.search_rounded, title: 'No groups found')
                       : ListView.separated(
                           shrinkWrap: true,
+                          padding: EdgeInsets.zero,
                           itemCount: filteredGroups.length,
-                          separatorBuilder: (_, __) => const SizedBox(height: 8),
+                          separatorBuilder: (_, __) => const SizedBox(height: 2),
                           itemBuilder: (ctx, i) {
                             final g = filteredGroups[i];
                             final isSelected = localSelectedGroup == g;
@@ -1831,21 +1787,17 @@ class _ContactsScreenState extends State<ContactsScreen> {
                               onTap: () => setSt(() => localSelectedGroup = g),
                               child: AnimatedContainer(
                                 duration: const Duration(milliseconds: 150),
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
-                                  color: isSelected ? AppColors.evaGreen50 : AppColors.surface,
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(
-                                    color: isSelected ? AppColors.evaGreen : AppColors.line,
-                                    width: isSelected ? 1.5 : 1,
-                                  ),
+                                  color: isSelected ? AppColors.evaGreen50 : Colors.white,
+                                  borderRadius: BorderRadius.circular(16),
                                 ),
                                 child: Row(
                                   children: [
-                                    Icon(
-                                      isSelected ? Icons.folder_rounded : Icons.folder_outlined,
-                                      size: 20,
-                                      color: isSelected ? AppColors.evaGreenDeep : AppColors.ink3,
+                                    ProtoTile(
+                                      Icons.group_outlined,
+                                      size: 38,
+                                      pal: isSelected ? (Colors.white, AppColors.evaGreen) : (AppColors.surface3, AppColors.ink),
                                     ),
                                     const SizedBox(width: 12),
                                     Expanded(
@@ -1854,24 +1806,15 @@ class _ContactsScreenState extends State<ContactsScreen> {
                                         children: [
                                           Text(
                                             g,
-                                            style: AppText.poppins(
-                                              size: 14,
-                                              weight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                                              color: isSelected ? AppColors.evaGreenDeep : AppColors.ink,
-                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: ProtoText.t1(color: isSelected ? AppColors.evaGreenDark : AppColors.ink).copyWith(fontSize: 14),
                                           ),
-                                          Text(
-                                            '$count contact${count == 1 ? '' : 's'}',
-                                            style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink4),
-                                          ),
+                                          Text('$count contact${count == 1 ? '' : 's'}', style: ProtoText.t3()),
                                         ],
                                       ),
                                     ),
-                                    Icon(
-                                      isSelected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                                      size: 20,
-                                      color: isSelected ? AppColors.evaGreen : AppColors.ink4,
-                                    ),
+                                    if (isSelected) const Icon(Icons.check_rounded, size: 18, color: AppColors.evaGreen),
                                   ],
                                 ),
                               ),
@@ -1879,37 +1822,24 @@ class _ContactsScreenState extends State<ContactsScreen> {
                           },
                         ),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 14),
 
                 // Action Buttons
                 Row(
                   children: [
                     Expanded(
-                      flex: 1,
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          backgroundColor: AppColors.surface2,
-                          side: const BorderSide(color: AppColors.line),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink2)),
-                      ),
+                      child: ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(ctx).pop()),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     Expanded(
                       flex: 2,
-                      child: ElevatedButton(
-                        onPressed: localSelectedGroup == null ? null : () => Navigator.of(ctx).pop(localSelectedGroup),
-                        style: ElevatedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          backgroundColor: AppColors.evaGreen,
-                          disabledBackgroundColor: AppColors.evaGreen.withValues(alpha: 0.4),
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        child: Text(actionLabel, style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white)),
+                      child: ProtoButton(
+                        actionLabel,
+                        block: true,
+                        // As on the web: tapping without a group says so.
+                        onTap: () => localSelectedGroup == null
+                            ? appToast(ctx, 'Please select a group to ${actionLabel.toLowerCase()} to.')
+                            : Navigator.of(ctx).pop(localSelectedGroup),
                       ),
                     ),
                   ],
@@ -1922,11 +1852,18 @@ class _ContactsScreenState extends State<ContactsScreen> {
     );
   }
 
-  void _showAddToGroupSheet() {
+  void _showAddToGroupSheet(List<ContactDto> contactsList) {
+    // Groups every selected contact is already in aren't offered (with one
+    // contact selected: its current groups).
+    final picked = contactsList.where((c) => _selected.contains(c.id)).toList();
+    final inAll = picked.isEmpty
+        ? <String>{}
+        : picked.skip(1).fold<Set<String>>({...picked.first.groups}, (acc, c) => acc..retainAll(c.groups));
     _showGroupSelectSheet(
       title: 'Add to group',
       actionLabel: 'Add',
       selectedCount: _selected.length,
+      exclude: inAll,
     ).then((g) {
       if (g != null && mounted) {
         final selectedIds = _selected.toList();
@@ -1949,25 +1886,29 @@ class _ContactsScreenState extends State<ContactsScreen> {
     });
   }
 
+  /// As on the web: pick which of the contact's current groups to move it
+  /// out of (all ticked), and a group it isn't in yet to move it to.
   Future<void> _moveToGroup(ContactDto c) async {
+    final repo = AppScope.of(context).contacts;
+    final name = c.contactName.isEmpty ? c.contactNumber : c.contactName;
+    final from = {...c.groups};
     final g = await _showGroupSelectSheet(
-      title: 'Move to group',
+      title: 'Move Contact',
+      subtitle: name,
       actionLabel: 'Move',
-      selectedCount: 1,
+      exclude: c.groups,
+      fromGroups: from,
+      allowNew: false,
     );
-    if (g != null && mounted) {
-      final name = c.contactName.isEmpty ? c.contactNumber : c.contactName;
-      _snack('Moving contact to $g...');
-      final repo = AppScope.of(context).contacts;
-      repo.addToGroup(
-        contactIds: [c.id],
-        groupName: g,
-      ).then((_) {
-        if (mounted) _snack('$name moved to $g successfully');
-        if (mounted) _reloadContacts();
-      }).catchError((e) {
-        if (mounted) _snack(e.toString());
-      });
+    if (g == null || !mounted) return;
+    try {
+      await repo.moveContactToGroup(contactId: c.id, currentGroups: from.toList(), targetGroup: g);
+      if (!mounted) return;
+      _snack('Contact moved successfully!');
+      _reloadContacts();
+      _loadGroups();
+    } catch (e) {
+      if (mounted) _snack(e.toString().isNotEmpty ? e.toString() : 'Failed to move contact. Please try again.');
     }
   }
 
@@ -1988,12 +1929,12 @@ class _ContactsScreenState extends State<ContactsScreen> {
   Future<void> _deleteUiTag(UiContactDto c, String tag) async {
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete tag'),
-        content: Text('Are you sure you want to remove tag "#$tag" from ${c.profileName}?'),
+      builder: (ctx) => _ProtoDialog(
+        title: 'Delete tag',
+        message: 'Are you sure you want to remove tag "#$tag" from ${c.profileName}?',
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Delete', style: TextStyle(color: AppColors.danger))),
+          ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop(false)),
+          ProtoButton.danger('Delete', small: true, onTap: () => Navigator.of(ctx).pop(true)),
         ],
       ),
     );
@@ -2042,42 +1983,156 @@ class _ContactsScreenState extends State<ContactsScreen> {
   }
 
   Future<void> _uploadBlockedCsv() async {
+    if (_uploadingBlockedCsv) return;
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['csv'],
       withData: true,
     );
     if (result == null || result.files.isEmpty) return;
-    final bytes = result.files.first.bytes;
-    if (bytes == null) { _snack('Could not read file'); return; }
 
-    // Parse CSV: skip header row, extract columns [countryCode, mobile]
-    final csvText = String.fromCharCodes(bytes);
-    final lines = csvText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).toList();
-    if (lines.length < 2) { _snack('CSV file is empty or has no data rows'); return; }
-
-    final contacts = <Map<String, String>>[];
-    for (final line in lines.skip(1)) {
-      final cols = line.split(',');
-      final countryCode = (cols.isNotEmpty ? cols[0].trim() : '').replaceAll('"', '');
-      final mobile = (cols.length > 1 ? cols[1].trim() : '').replaceAll('"', '');
-      if (mobile.isNotEmpty) {
-        contacts.add({'countryCode': countryCode.isEmpty ? '91' : countryCode, 'mobile': mobile});
-      }
+    final picked = result.files.first;
+    Uint8List? bytes = picked.bytes;
+    if (bytes == null && picked.path != null) {
+      try {
+        bytes = await File(picked.path!).readAsBytes();
+      } catch (_) {}
+    }
+    if (bytes == null) {
+      if (mounted) appToast(context, 'Could not read CSV file', isError: true);
+      return;
     }
 
-    if (contacts.isEmpty) { _snack('No valid contacts found in CSV'); return; }
+    final csvText = utf8.decode(bytes, allowMalformed: true);
+    final contacts = parseBlockedContactsCsv(csvText);
+    if (contacts.isEmpty) {
+      if (mounted) {
+        appToast(
+          context,
+          'No valid mobile numbers found in CSV. Use columns like CountryCode, Mobile or Mobile.',
+          isError: true,
+        );
+      }
+      return;
+    }
 
-    _snack('Blocking ${contacts.length} contacts...');
+    if (!mounted) return;
+    setState(() => _uploadingBlockedCsv = true);
+    _snack('Blocking ${contacts.length} contact${contacts.length == 1 ? '' : 's'}...');
+
+    final chatRepo = AppScope.of(context).chat;
+    final contactsRepo = AppScope.of(context).contacts;
+
+    String normKey(String number) {
+      final d = number.replaceAll(RegExp(r'\D'), '');
+      return d.length > 10 ? d.substring(d.length - 10) : d;
+    }
+
     try {
+      Set<String> beforeBlocked = {};
+      try {
+        final current = await (_unsubFuture ?? contactsRepo.fetchOptOutContacts());
+        beforeBlocked = current.where((c) => c.isBlocked).map((c) => normKey(c.contactNumber)).toSet();
+      } catch (_) {}
+
+      final targetKeys = {
+        for (final c in contacts) normKey('${c['countryCode']}${c['mobile']}'),
+      };
+      final newTargets = contacts
+          .where((c) => !beforeBlocked.contains(normKey('${c['countryCode']}${c['mobile']}')))
+          .toList();
+
+      if (newTargets.isEmpty) {
+        if (mounted) {
+          appToast(context, 'All ${contacts.length} contacts are already blocked');
+        }
+        return;
+      }
+
+      BulkBlockResult? bulkRes;
+      Object? bulkErr;
+      try {
+        bulkRes = await chatRepo.bulkBlock(contacts);
+      } catch (e) {
+        bulkErr = e;
+      }
+
       if (!mounted) return;
-      await AppScope.of(context).chat.bulkBlock(contacts);
+
+      var blockedCount = 0;
+      List<UnsubscribedContactDto>? refreshed;
+
+      if (bulkRes != null && bulkRes.success && (bulkRes.blockedCount == null || bulkRes.blockedCount! > 0)) {
+        try {
+          refreshed = await contactsRepo.fetchOptOutContacts();
+          final afterBlocked = refreshed.where((c) => c.isBlocked).map((c) => normKey(c.contactNumber)).toSet();
+          final newlyAdded = targetKeys.difference(beforeBlocked).intersection(afterBlocked).length;
+          if (newlyAdded > 0) {
+            blockedCount = bulkRes.blockedCount != null && bulkRes.blockedCount! > newlyAdded
+                ? bulkRes.blockedCount!
+                : newlyAdded;
+          } else if (bulkRes.blockedCount != null && bulkRes.blockedCount! > 0) {
+            blockedCount = bulkRes.blockedCount!;
+          }
+        } catch (_) {
+          blockedCount = bulkRes.blockedCount ?? 0;
+        }
+      }
+
+      // Fall back to per-contact PATCH /chat/blockuser if /chat/bulk-block
+      // failed, returned 0 blocked, or did not persist any new blocked numbers.
+      if (blockedCount == 0) {
+        int fallbackSuccess = 0;
+        Object? lastFallbackErr;
+        const batchSize = 5;
+        for (var i = 0; i < newTargets.length; i += batchSize) {
+          final batch = newTargets.skip(i).take(batchSize);
+          await Future.wait(batch.map((c) async {
+            final fullNumber = '${c['countryCode']}${c['mobile']}';
+            try {
+              await chatRepo.blockUser(fullNumber, block: true);
+              fallbackSuccess++;
+            } catch (e) {
+              lastFallbackErr = e;
+            }
+          }));
+        }
+        blockedCount = fallbackSuccess;
+        try {
+          refreshed = await contactsRepo.fetchOptOutContacts();
+        } catch (_) {}
+        if (blockedCount == 0 && bulkErr == null && bulkRes?.message == null && lastFallbackErr != null) {
+          bulkErr = lastFallbackErr;
+        }
+      }
+
       if (!mounted) return;
-      _snack('${contacts.length} contacts blocked successfully');
-      _reloadUnsub();
+      if (refreshed != null) {
+        setState(() {
+          _unsubFuture = Future.value(refreshed);
+          _blockSelected.clear();
+          _blockSelectMode = false;
+        });
+      } else {
+        _reloadUnsub();
+      }
+
+      if (blockedCount > 0) {
+        appToast(
+          context,
+          '$blockedCount contact${blockedCount == 1 ? '' : 's'} blocked successfully',
+          isSuccess: true,
+        );
+      } else {
+        final msg = (bulkRes?.message?.isNotEmpty == true)
+            ? bulkRes!.message!
+            : (bulkErr != null ? '$bulkErr' : 'No contacts were blocked. Please check the CSV numbers and try again.');
+        appToast(context, msg, isError: true);
+      }
     } catch (e) {
-      if (!mounted) return;
-      _snack('Bulk block failed: $e');
+      if (mounted) appToast(context, 'Bulk block failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _uploadingBlockedCsv = false);
     }
   }
 
@@ -2085,79 +2140,64 @@ class _ContactsScreenState extends State<ContactsScreen> {
     final c = TextEditingController(text: initialText);
     return showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title, style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
-        content: TextField(controller: c, autofocus: true, decoration: const InputDecoration(border: OutlineInputBorder())),
-        actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')), TextButton(onPressed: () => Navigator.of(ctx).pop(c.text), child: const Text('Save'))],
+      builder: (ctx) => _ProtoDialog(
+        title: title,
+        body: TextField(controller: c, autofocus: true, style: _formInputText, decoration: _formDecoration(null)),
+        actions: [
+          ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop()),
+          ProtoButton('Save', small: true, onTap: () => Navigator.of(ctx).pop(c.text)),
+        ],
       ),
     );
   }
 
   // ---------------- shared widgets ----------------
+  /// The search-type filter as a `.chip` with a chevron (All / Groups / Tags / Number).
   Widget _filterDropdown() => PopupMenuButton<String>(
         onSelected: (v) => setState(() {
           _filter = v;
           _selectedSubFilter = null;
         }),
         position: PopupMenuPosition.under,
+        offset: const Offset(0, 6),
         color: AppColors.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 10,
+        shadowColor: const Color(0x5509180E),
+        constraints: const BoxConstraints(minWidth: 200),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        itemBuilder: (_) => const [
-          PopupMenuItem(value: 'All', child: Text('All')),
-          PopupMenuItem(value: 'Groups', child: Text('Groups')),
-          PopupMenuItem(value: 'Tags', child: Text('Tags')),
-          PopupMenuItem(value: 'Number', child: Text('Number')),
+        itemBuilder: (_) => [
+          for (final f in const ['All', 'Groups', 'Tags', 'Number'])
+            PopupMenuItem(
+              value: f,
+              height: 44,
+              child: Row(children: [
+                Expanded(child: Text(f, style: AppText.sans(size: 13.5, weight: FontWeight.w600, color: AppColors.ink))),
+                if (_filter == f) const Icon(Icons.check_rounded, size: 16, color: AppColors.evaGreen),
+              ]),
+            ),
         ],
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(24), border: Border.all(color: AppColors.line)),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [Text(_filter, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)), const SizedBox(width: 4), const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3)]),
+        child: IgnorePointer(
+          child: ProtoChip(
+            label: _filter,
+            trailing: const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: AppColors.ink2),
+          ),
         ),
       );
 
-  Widget _searchField(String hint) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(24), border: Border.all(color: AppColors.line)),
-        child: Row(children: [
-          const Icon(Icons.search_rounded, size: 18, color: AppColors.ink4),
-          const SizedBox(width: 10),
-          Expanded(
-            child: TextField(
-              controller: _searchCtrl,
-              onChanged: (v) => setState(() => _query = v),
-              style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: hint,
-                hintStyle: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink4),
-              ),
-            ),
-          ),
-          if (_query.isNotEmpty)
-            GestureDetector(
-              onTap: () => setState(() {
-                _query = '';
-                _searchCtrl.clear();
-              }),
-              child: const Padding(
-                padding: EdgeInsets.only(left: 6),
-                child: Icon(Icons.clear_rounded, size: 17, color: AppColors.ink4),
-              ),
-            ),
-        ]),
-      );
-
-  Widget _filledBtn(IconData icon, String label, VoidCallback onTap) => Material(
-        color: AppColors.evaGreen,
-        borderRadius: BorderRadius.circular(24),
-        child: InkWell(borderRadius: BorderRadius.circular(24), onTap: onTap, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11), child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(icon, size: 17, color: Colors.white), const SizedBox(width: 7), Text(label, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white))]))),
-      );
-
-  Widget _outlineBtn(IconData icon, String label, VoidCallback onTap) => Material(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(24),
-        child: InkWell(borderRadius: BorderRadius.circular(24), onTap: onTap, child: Container(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11), decoration: BoxDecoration(borderRadius: BorderRadius.circular(24), border: Border.all(color: AppColors.line)), child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(icon, size: 17, color: AppColors.ink2), const SizedBox(width: 7), Text(label, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink))]))),
+  Widget _searchField(String hint) => ProtoSearchBox(
+        controller: _searchCtrl,
+        hint: hint,
+        onChanged: (v) => setState(() => _query = v),
+        trailing: _query.isNotEmpty
+            ? GestureDetector(
+                onTap: () => setState(() {
+                  _query = '';
+                  _searchCtrl.clear();
+                }),
+                child: const SizedBox(width: 28, height: 36, child: Icon(Icons.close_rounded, size: 16, color: AppColors.ink3)),
+              )
+            : null,
       );
 
   Widget _selectPill(List<ContactDto> filtered) {
@@ -2177,43 +2217,29 @@ class _ContactsScreenState extends State<ContactsScreen> {
                 }
               });
             },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-              decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(999), border: Border.all(color: AppColors.line)),
-              child: Text(allSelected ? 'Deselect all' : 'Select all', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              child: Text(allSelected ? 'Deselect all' : 'Select all', style: _linkStyle),
             ),
           ),
           const SizedBox(width: 8),
-          GestureDetector(
+          ProtoChip(
+            label: 'Cancel',
+            icon: Icons.close_rounded,
             onTap: () => setState(() { _selectMode = false; _selected.clear(); }),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-              decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(999), border: Border.all(color: AppColors.line)),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.close_rounded, size: 15, color: AppColors.ink3),
-                const SizedBox(width: 5),
-                Text('Cancel', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-              ]),
-            ),
           ),
         ],
       );
     } else {
-      return GestureDetector(
+      return ProtoChip(
+        label: 'Select',
+        icon: Icons.check_rounded,
         onTap: () => setState(() => _selectMode = true),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(999), border: Border.all(color: AppColors.line)),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.check_rounded, size: 15, color: AppColors.ink3),
-            const SizedBox(width: 5),
-            Text('Select', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-          ]),
-        ),
       );
     }
   }
 
+  /// The UI-Contacts date range as a `.chip` (green once set) with a clear button.
   Widget _dateRangePill() {
     final hasFilter = _uiStartDate != null && _uiEndDate != null;
     String label;
@@ -2223,35 +2249,21 @@ class _ContactsScreenState extends State<ContactsScreen> {
     } else {
       label = 'Start date → End date';
     }
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        color: AppColors.evaGreen50,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.evaGreen200),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.evaGreenDeep),
-            ),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: GestureDetector(
+            onTap: () => _pickUiDateRange(),
+            child: ProtoChip(label: label, icon: Icons.calendar_today_outlined, selected: hasFilter),
           ),
-          if (hasFilter) ...[
-            GestureDetector(
-              onTap: () {
-                setState(() { _uiStartDate = null; _uiEndDate = null; });
-                _reloadUi();
-              },
-              child: const Icon(Icons.close_rounded, size: 14, color: AppColors.evaGreenDeep),
-            ),
-            const SizedBox(width: 8),
-          ],
-          const Icon(Icons.calendar_today_rounded, size: 14, color: AppColors.evaGreenDeep),
-        ],
-      ),
+        ),
+        if (hasFilter)
+          _iconActionBtn(Icons.close_rounded, AppColors.ink3, () {
+            setState(() { _uiStartDate = null; _uiEndDate = null; });
+            _reloadUi();
+          }),
+      ],
     );
   }
 }
@@ -2284,12 +2296,14 @@ class _ContactFormState extends State<_ContactForm> {
   bool _initializedCC = false;
   String _countryCode = '91';
 
+  /// The mobile number's digit count for the picked country (India 10), from
+  /// the same table the web uses; null for a code it doesn't list.
+  int? get _requiredDigits => CountryCodesHelper.countryLengths[int.tryParse(_countryCode)];
+
   late final List<String> _formGroups = List<String>.from(widget.groups);
-  late final Set<String> _selectedGroups = Set<String>.from(
-    widget.existing?.groups.isNotEmpty == true
-        ? widget.existing!.groups
-        : (widget.groups.isNotEmpty ? [widget.groups.first] : <String>[]),
-  );
+  // A new contact starts with no group: the field shows "Select group(s)..."
+  // until one is picked. Editing keeps the contact's own groups.
+  late final Set<String> _selectedGroups = Set<String>.from(widget.existing?.groups ?? const <String>[]);
 
   late final List<String> _allTags = {
     'premium', 'Vbc', 'test', 'vip',
@@ -2359,20 +2373,12 @@ class _ContactFormState extends State<_ContactForm> {
     final controller = TextEditingController();
     return showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title, style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: hint,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-          ),
-        ),
+      builder: (ctx) => _ProtoDialog(
+        title: title,
+        body: TextField(controller: controller, autofocus: true, style: _formInputText, decoration: _formDecoration(hint)),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.of(ctx).pop(controller.text), child: const Text('Add')),
+          ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop()),
+          ProtoButton('Add', small: true, onTap: () => Navigator.of(ctx).pop(controller.text)),
         ],
       ),
     );
@@ -2416,33 +2422,22 @@ class _ContactFormState extends State<_ContactForm> {
         GestureDetector(
           onTap: _showGroupDropdownSheet,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: selectedList.isNotEmpty ? AppColors.evaGreen : AppColors.line),
-            ),
+            height: 48,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: _formBox(active: selectedList.isNotEmpty),
             child: Row(
               children: [
-                Icon(
-                  Icons.people_alt_outlined,
-                  size: 18,
-                  color: selectedList.isNotEmpty ? AppColors.evaGreenDeep : AppColors.ink4,
-                ),
+                Icon(Icons.group_outlined, size: 18, color: selectedList.isNotEmpty ? AppColors.evaGreen : AppColors.ink3),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AppText.poppins(
-                      size: 13.5,
-                      weight: selectedList.isNotEmpty ? FontWeight.w700 : FontWeight.w500,
-                      color: selectedList.isNotEmpty ? AppColors.ink : AppColors.ink4,
-                    ),
+                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: selectedList.isNotEmpty ? AppColors.ink : AppColors.ink3),
                   ),
                 ),
-                const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3),
               ],
             ),
           ),
@@ -2450,27 +2445,16 @@ class _ContactFormState extends State<_ContactForm> {
         if (selectedList.isNotEmpty) ...[
           const SizedBox(height: 8),
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               for (final g in selectedList)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppColors.evaGreen50,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.evaGreen200),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(g, style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                      const SizedBox(width: 4),
-                      GestureDetector(
-                        onTap: () => setState(() => _selectedGroups.remove(g)),
-                        child: const Icon(Icons.close_rounded, size: 14, color: AppColors.evaGreenDeep),
-                      ),
-                    ],
+                ProtoChip(
+                  label: g,
+                  selected: true,
+                  trailing: GestureDetector(
+                    onTap: () => setState(() => _selectedGroups.remove(g)),
+                    child: const Icon(Icons.close_rounded, size: 14, color: Colors.white),
                   ),
                 ),
             ],
@@ -2493,40 +2477,17 @@ class _ContactFormState extends State<_ContactForm> {
           final viewInsets = MediaQuery.of(ctx).viewInsets.bottom;
           final maxListHeight = ((MediaQuery.of(ctx).size.height - viewInsets - 180) * 0.4).clamp(100.0, 260.0);
 
-          return Container(
-            decoration: const BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-            ),
-            padding: EdgeInsets.fromLTRB(20, 20, 20, viewInsets + 20),
+          return _SheetFrame(
+            title: 'Select Groups',
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Text('Select Groups', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded, size: 20),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
+                  ProtoSearchBox(
                     controller: searchCtrl,
+                    hint: 'Search groups...',
                     onChanged: (_) => setSt(() {}),
-                    style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                    decoration: InputDecoration(
-                      hintText: 'Search groups...',
-                      prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink4),
-                      filled: true,
-                      fillColor: AppColors.surface2,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                    ),
                   ),
                   const SizedBox(height: 12),
                   ConstrainedBox(
@@ -2535,35 +2496,22 @@ class _ContactFormState extends State<_ContactForm> {
                         ? Padding(
                             padding: const EdgeInsets.symmetric(vertical: 20),
                             child: Center(
-                              child: Text('No matching groups', style: AppText.poppins(size: 13, color: AppColors.ink4)),
+                              child: Text('No matching groups', style: ProtoText.t2(color: AppColors.ink3)),
                             ),
                           )
                         : ListView.separated(
                             shrinkWrap: true,
+                            padding: EdgeInsets.zero,
                             itemCount: filtered.length,
-                            separatorBuilder: (_, __) => const SizedBox(height: 4),
+                            separatorBuilder: (_, __) => const SizedBox(height: 2),
                             itemBuilder: (ctx, i) {
                               final g = filtered[i];
                               final isSel = _selectedGroups.contains(g);
                               return Material(
                                 color: isSel ? AppColors.evaGreen50 : Colors.transparent,
-                                borderRadius: BorderRadius.circular(10),
-                                child: ListTile(
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                  leading: Icon(
-                                    isSel ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
-                                    color: isSel ? AppColors.evaGreen : AppColors.ink4,
-                                    size: 22,
-                                  ),
-                                  title: Text(
-                                    g,
-                                    style: AppText.poppins(
-                                      size: 14,
-                                      weight: isSel ? FontWeight.w800 : FontWeight.w600,
-                                      color: isSel ? AppColors.evaGreenDeep : AppColors.ink,
-                                    ),
-                                  ),
+                                borderRadius: BorderRadius.circular(16),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(16),
                                   onTap: () {
                                     setState(() {
                                       if (_selectedGroups.contains(g)) {
@@ -2574,37 +2522,42 @@ class _ContactFormState extends State<_ContactForm> {
                                     });
                                     setSt(() {});
                                   },
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Row(children: [
+                                      _CheckBox(isSel),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          g,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: ProtoText.t1(color: isSel ? AppColors.evaGreenDark : AppColors.ink).copyWith(fontSize: 14),
+                                        ),
+                                      ),
+                                    ]),
+                                  ),
                                 ),
                               );
                             },
                           ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
                   Row(
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          await _addNewGroup();
-                          setSt(() {});
-                        },
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: AppColors.evaGreen),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      Expanded(
+                        child: ProtoButton.outline(
+                          'New Group',
+                          icon: Icons.add_rounded,
+                          block: true,
+                          onTap: () async {
+                            await _addNewGroup();
+                            setSt(() {});
+                          },
                         ),
-                        icon: const Icon(Icons.add_rounded, size: 16, color: AppColors.evaGreenDeep),
-                        label: Text('New Group', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
                       ),
-                      const Spacer(),
-                      ElevatedButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                        ),
-                        child: Text('Done', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
-                      ),
+                      const SizedBox(width: 10),
+                      Expanded(child: ProtoButton('Done', block: true, onTap: () => Navigator.of(ctx).pop())),
                     ],
                   ),
                 ],
@@ -2620,12 +2573,9 @@ class _ContactFormState extends State<_ContactForm> {
     return GestureDetector(
       onTap: _pickCountry,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-        decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.line),
-        ),
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: _formBox(),
         child: Row(
           children: [
             Expanded(
@@ -2633,7 +2583,7 @@ class _ContactFormState extends State<_ContactForm> {
                 _ccLabel(),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                style: _formInputText,
               ),
             ),
             const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3),
@@ -2655,39 +2605,42 @@ class _ContactFormState extends State<_ContactForm> {
     showAppSheet(context, StatefulBuilder(builder: (ctx, setSt) {
       final q = search.text.toLowerCase();
       final list = _countries.where((c) => c.name.toLowerCase().contains(q) || c.dialCode.contains(q)).toList();
-      return sheetScaffold(
+      return _sheetBody(
         ctx,
         title: 'Country Code',
-        icon: Icons.public_rounded,
         body: SizedBox(
           height: MediaQuery.of(ctx).size.height * 0.5,
           child: Column(children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: TextField(
-                controller: search,
-                autofocus: true,
-                onChanged: (_) => setSt(() {}),
-                decoration: InputDecoration(
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  hintText: 'Search country or code',
-                  filled: true,
-                  fillColor: AppColors.surface2,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                ),
-              ),
-            ),
+            _AutofocusSearch(controller: search, hint: 'Search country or code', onChanged: (_) => setSt(() {})),
+            const SizedBox(height: 8),
             Expanded(
               child: ListView(
+                padding: EdgeInsets.zero,
                 children: [
                   for (final c in list)
-                    ListTile(
-                      title: Text(c.name, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
-                      trailing: Text('+${c.dialCode}', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(16),
                       onTap: () {
-                        setState(() => _countryCode = c.dialCode);
+                        setState(() {
+                          _countryCode = c.dialCode;
+                          // A number longer than the new country allows is cleared, as on the web.
+                          final max = _requiredDigits;
+                          if (max != null && _mobile.text.length > max) _mobile.clear();
+                        });
                         Navigator.of(ctx).pop();
                       },
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(children: [
+                          Expanded(child: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t1().copyWith(fontSize: 14))),
+                          const SizedBox(width: 10),
+                          Text('+${c.dialCode}', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
+                          if (c.dialCode == _countryCode) ...[
+                            const SizedBox(width: 10),
+                            const Icon(Icons.check_rounded, size: 18, color: AppColors.evaGreen),
+                          ],
+                        ]),
+                      ),
                     ),
                 ],
               ),
@@ -2705,6 +2658,14 @@ class _ContactFormState extends State<_ContactForm> {
     }
     if (_mobile.text.trim().isEmpty) {
       appToast(context, 'Enter the mobile number');
+      return;
+    }
+    // Same rule as the web: the number must have the country's digit count.
+    final digits = _mobile.text.trim();
+    final required = _requiredDigits;
+    if (!RegExp(r'^\d+$').hasMatch(digits) ||
+        (required != null ? digits.length != required : digits.length < 4 || digits.length > 15)) {
+      appToast(context, required != null ? 'Phone number must be $required digits.' : 'Enter a valid mobile number');
       return;
     }
     if (_selectedGroups.isEmpty) {
@@ -2730,53 +2691,62 @@ class _ContactFormState extends State<_ContactForm> {
 
   @override
   Widget build(BuildContext context) {
-    return sheetScaffold(
+    return _sheetBody(
       context,
       title: widget.existing != null ? 'Edit Contact' : 'Add Contact',
-      icon: Icons.person_add_alt_1_rounded,
       body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            formLabel('Group * (select one or more)'),
+            _formLabel('Group * (select one or more)', first: true),
             _groupDropdownPicker(),
-            const SizedBox(height: 12),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
                   flex: 3,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      formLabel('Country Code *'),
+                      _formLabel('Country Code *'),
                       _ccPicker(),
                     ],
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   flex: 4,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      formLabel('Mobile Number *'),
-                      formInput(_mobile, hint: '91XXXXXXXXXX', keyboard: TextInputType.phone, formatters: [FilteringTextInputFormatter.digitsOnly]),
+                      _formLabel('Mobile Number *'),
+                      _formInput(
+                        _mobile,
+                        // The country code is picked separately; the field takes
+                        // only the country's digit count, as on the web.
+                        hint: 'X' * (_requiredDigits ?? 10),
+                        keyboard: TextInputType.phone,
+                        formatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          if (_requiredDigits != null) LengthLimitingTextInputFormatter(_requiredDigits),
+                        ],
+                      ),
                     ],
                   ),
                 ),
               ],
             ),
-            formLabel('Contact Name *'),
-            formInput(_name, hint: 'Contact name'),
-            const SizedBox(height: 12),
-            formLabel('Tags'),
+            _formLabel('Contact Name *'),
+            _formInput(_name, hint: 'Contact name'),
+            _formLabel('Tags'),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
                 for (final t in _allTags)
-                  GestureDetector(
+                  ProtoChip(
+                    label: t,
+                    selected: _selectedTags.contains(t),
                     onTap: () => setState(() {
                       if (_selectedTags.contains(t)) {
                         _selectedTags.remove(t);
@@ -2784,45 +2754,22 @@ class _ContactFormState extends State<_ContactForm> {
                         _selectedTags.add(t);
                       }
                     }),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: _selectedTags.contains(t) ? AppColors.evaGreen : AppColors.line),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: _selectedTags.contains(t) ? AppColors.evaGreen : AppColors.ink4,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(t, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: _selectedTags.contains(t) ? AppColors.evaGreenDeep : AppColors.ink3)),
-                        ],
-                      ),
-                    ),
                   ),
                 GestureDetector(
                   onTap: _addNewTag,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    height: 34,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFE8F5E9),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: AppColors.evaGreen200),
+                      color: AppColors.evaGreen50,
+                      borderRadius: BorderRadius.circular(999),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.add_rounded, size: 14, color: AppColors.evaGreenDeep),
-                        const SizedBox(width: 4),
-                        Text('New tag', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                        const Icon(Icons.add_rounded, size: 15, color: AppColors.evaGreenDark),
+                        const SizedBox(width: 6),
+                        Text('New tag', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark)),
                       ],
                     ),
                   ),
@@ -2830,49 +2777,30 @@ class _ContactFormState extends State<_ContactForm> {
               ],
             ),
             if (_attrControllers.isNotEmpty) ...[
-              const SizedBox(height: 18),
+              const SizedBox(height: 16),
               Text(
-                'Custom Attributes',
-                style: AppText.poppins(size: 15, weight: FontWeight.w700, color: AppColors.ink),
+                'CUSTOM ATTRIBUTES',
+                style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3, letterSpacing: 0.4),
               ),
-              const SizedBox(height: 8),
               for (final entry in _attrControllers.entries) ...[
-                formLabel(entry.key),
-                formInput(entry.value, hint: 'Enter ${entry.key}'),
+                _formLabel(entry.key),
+                _formInput(entry.value, hint: 'Enter ${entry.key}'),
               ],
             ],
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
             Row(
               children: [
                 Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      backgroundColor: AppColors.surface2,
-                      side: const BorderSide(color: AppColors.line),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink2)),
-                  ),
+                  child: ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(context).pop()),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   flex: 2,
-                  child: ElevatedButton(
-                    onPressed: _save,
-                    style: ElevatedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      backgroundColor: AppColors.evaGreen,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: Text('Save changes', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white)),
-                  ),
+                  child: ProtoButton('Save changes', block: true, onTap: _save),
                 ),
               ],
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 8),
           ],
         ),
       ),
@@ -2886,6 +2814,7 @@ class _ContactFormState extends State<_ContactForm> {
 // shared bits
 // ---------------------------------------------------------------------------
 
+/// `.pill`: a group (green) or a #tag (grey).
 class _Tag extends StatelessWidget {
   final String text;
   final bool hash;
@@ -2893,22 +2822,19 @@ class _Tag extends StatelessWidget {
   const _Tag(this.text, {this.hash = false, this.onDelete});
   @override
   Widget build(BuildContext context) {
+    final (Color, Color) pal = hash ? ProtoPal.grey : ProtoPal.green;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-      decoration: BoxDecoration(
-        color: hash ? AppColors.surface2 : AppColors.evaGreen50,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: hash ? AppColors.line : AppColors.evaGreen200),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(color: pal.$1, borderRadius: BorderRadius.circular(999)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(hash ? '#$text' : text, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: hash ? AppColors.ink3 : AppColors.evaGreenDeep)),
+          Text(hash ? '#$text' : text, maxLines: 1, style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: pal.$2)),
           if (onDelete != null) ...[
             const SizedBox(width: 4),
             GestureDetector(
               onTap: onDelete,
-              child: Icon(Icons.close_rounded, size: 10, color: hash ? AppColors.ink3 : AppColors.evaGreenDeep),
+              child: Icon(Icons.close_rounded, size: 10, color: pal.$2),
             ),
           ],
         ],
@@ -2917,19 +2843,19 @@ class _Tag extends StatelessWidget {
   }
 }
 
+/// The tint "+ Add Tag" pill.
 Widget _addTagChip() => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: const Color(0xFFE8F5E9),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.evaGreen200, width: 1),
+        color: AppColors.evaGreen50,
+        borderRadius: BorderRadius.circular(999),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.add_rounded, size: 13, color: AppColors.evaGreenDeep),
-          const SizedBox(width: 3),
-          Text('Add Tag', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+          const Icon(Icons.add_rounded, size: 14, color: AppColors.evaGreenDark),
+          const SizedBox(width: 4),
+          Text('Add Tag', style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: AppColors.evaGreenDark)),
         ],
       ),
     );
@@ -2939,6 +2865,161 @@ String _initials(String name) {
   if (parts.isEmpty || parts.first.isEmpty) return '?';
   if (parts.length == 1) return parts.first.characters.first.toUpperCase();
   return (parts.first.characters.first + parts.last.characters.first).toUpperCase();
+}
+
+/// Parses CSV text into normalized `{countryCode, mobile}` entries for blocking.
+/// Supports headered (`CountryCode, Mobile`, `Name, Mobile`, `Mobile`, etc.) and
+/// headerless CSVs, `,` or `;` delimiters, quoted cells, and `+91` / prefixed numbers.
+List<Map<String, String>> parseBlockedContactsCsv(String csvText) {
+  final cleaned = csvText.replaceAll('\uFEFF', '');
+  final lines = cleaned.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).toList();
+  if (lines.isEmpty) return const [];
+
+  final delimiter = !lines.first.contains(',') && lines.first.contains(';') ? ';' : ',';
+
+  List<String> splitRow(String line) {
+    final out = <String>[];
+    final buf = StringBuffer();
+    var inQuotes = false;
+    for (var i = 0; i < line.length; i++) {
+      final ch = line[i];
+      if (ch == '"') {
+        if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+          buf.write('"');
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch == delimiter && !inQuotes) {
+        out.add(buf.toString().trim());
+        buf.clear();
+      } else {
+        buf.write(ch);
+      }
+    }
+    out.add(buf.toString().trim());
+    return out;
+  }
+
+  final rows = lines.map(splitRow).toList();
+  if (rows.isEmpty) return const [];
+
+  final hasHeader = !rows.first.any((c) => c.replaceAll(RegExp(r'\D'), '').length >= 7);
+  int ccCol = -1;
+  int mobileCol = -1;
+
+  if (hasHeader) {
+    for (var i = 0; i < rows.first.length; i++) {
+      final h = rows.first[i].toLowerCase().replaceAll(RegExp(r'[\s_\-]'), '');
+      if (ccCol == -1 &&
+          (h == 'cc' || h == 'code' || h == 'countrycode' || h == 'dialcode' || h.contains('country') || h.contains('dial'))) {
+        ccCol = i;
+        continue;
+      }
+      if (mobileCol == -1 &&
+          !h.contains('name') &&
+          !h.contains('country') &&
+          (h == 'mobile' ||
+              h == 'phone' ||
+              h == 'number' ||
+              h == 'contact' ||
+              h.contains('mobile') ||
+              h.contains('phone') ||
+              h.contains('whatsapp') ||
+              h.contains('number'))) {
+        mobileCol = i;
+      }
+    }
+  }
+
+  final seen = <String>{};
+  final contacts = <Map<String, String>>[];
+
+  for (final row in hasHeader ? rows.skip(1) : rows) {
+    if (row.isEmpty) continue;
+
+    String rawMobile = '';
+    String rawCc = '';
+
+    if (mobileCol != -1) {
+      rawMobile = mobileCol < row.length ? row[mobileCol] : '';
+      rawCc = (ccCol != -1 && ccCol < row.length) ? row[ccCol] : '';
+    } else if (row.length == 1) {
+      rawMobile = row[0];
+    } else {
+      var bestIdx = -1;
+      var bestDigits = 0;
+      for (var i = 0; i < row.length; i++) {
+        final dLen = row[i].replaceAll(RegExp(r'\D'), '').length;
+        if (dLen > bestDigits) {
+          bestDigits = dLen;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx == -1 || bestDigits < 7) continue;
+      rawMobile = row[bestIdx];
+
+      if (ccCol != -1 && ccCol < row.length) {
+        rawCc = row[ccCol];
+      } else {
+        for (var i = 0; i < row.length; i++) {
+          if (i == bestIdx) continue;
+          final cell = row[i].trim();
+          if (RegExp(r'^\+?\d{1,4}$').hasMatch(cell)) {
+            rawCc = cell;
+            break;
+          }
+        }
+      }
+    }
+
+    var mobileDigits = rawMobile.replaceAll(RegExp(r'\D'), '');
+    final ccDigits = rawCc.replaceAll(RegExp(r'\D'), '');
+    if (mobileDigits.length < 7 || mobileDigits.length > 15) continue;
+
+    late String cc;
+    late String mobile;
+    if (ccDigits.isEmpty) {
+      if (mobileDigits.startsWith('91') && mobileDigits.length == 12) {
+        cc = '91';
+        mobile = mobileDigits.substring(2);
+      } else if (mobileDigits.startsWith('1') && mobileDigits.length == 11) {
+        cc = '1';
+        mobile = mobileDigits.substring(1);
+      } else {
+        cc = '91';
+        mobile = mobileDigits;
+      }
+    } else {
+      cc = ccDigits;
+      if (mobileDigits.startsWith(cc + cc) && mobileDigits.length >= cc.length * 2 + 7) {
+        mobile = mobileDigits.substring(cc.length * 2);
+      } else if (mobileDigits.startsWith(cc) && mobileDigits.length >= cc.length + 7) {
+        mobile = mobileDigits.substring(cc.length);
+      } else {
+        mobile = mobileDigits;
+      }
+    }
+
+    if (mobile.length < 7) continue;
+    final full = '$cc$mobile';
+    if (seen.add(full)) {
+      contacts.add({'countryCode': cc, 'mobile': mobile});
+    }
+  }
+
+  return contacts;
+}
+
+/// Inclusive local-date range match used by the Blocked contacts date filter.
+bool matchesBlockedDateRange(DateTime? timestamp, DateTime? startDate, DateTime? endDate) {
+  if (startDate == null || endDate == null) return true;
+  if (timestamp == null) return false;
+  final day = timestamp.toLocal();
+  final date = DateTime(day.year, day.month, day.day);
+  final start = DateTime(startDate.year, startDate.month, startDate.day);
+  final end = DateTime(endDate.year, endDate.month, endDate.day);
+  return !date.isBefore(start) && !date.isAfter(end);
 }
 
 String _stamp(DateTime? d) {
@@ -3158,14 +3239,12 @@ class _ContactImportWizardState extends State<_ContactImportWizard> {
 
   @override
   Widget build(BuildContext context) {
-    return sheetScaffold(
+    return _sheetBody(
       context,
       title: 'Import Contact',
-      icon: Icons.upload_file_rounded,
-      body: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.65,
+      body: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.65),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
           child: _step == 0
               ? _buildStep0Upload()
               : _step == 1
@@ -3174,13 +3253,13 @@ class _ContactImportWizardState extends State<_ContactImportWizard> {
         ),
       ),
       footer: _step == 0
-          ? primaryButton(context, 'Next: Map Columns', _proceedToMapping, icon: Icons.arrow_forward_rounded)
+          ? ProtoButton('Next: Map Columns', icon: Icons.arrow_forward_rounded, block: true, onTap: _proceedToMapping)
           : _step == 1
-              ? primaryButton(context, _importing ? 'Importing...' : 'Import to Contacts', _importing ? () {} : _performImport, icon: Icons.check_circle_rounded)
-              : primaryButton(context, 'Done', () {
+              ? ProtoButton(_importing ? 'Importing...' : 'Import to Contacts', icon: Icons.check_circle_outline_rounded, block: true, busy: _importing, onTap: _importing ? () {} : _performImport)
+              : ProtoButton('Done', icon: Icons.check_rounded, block: true, onTap: () {
                   Navigator.of(context).pop();
                   widget.onDone?.call();
-                }, icon: Icons.check_rounded),
+                }),
     );
   }
 
@@ -3188,13 +3267,15 @@ class _ContactImportWizardState extends State<_ContactImportWizard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        formLabel('Group * (select at least one group)'),
+        _formLabel('Group * (select at least one group)', first: true),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             for (final g in _availableGroups)
-              GestureDetector(
+              ProtoChip(
+                label: g,
+                selected: _selectedGroups.contains(g),
                 onTap: () => setState(() {
                   if (_selectedGroups.contains(g)) {
                     _selectedGroups.remove(g);
@@ -3202,52 +3283,29 @@ class _ContactImportWizardState extends State<_ContactImportWizard> {
                     _selectedGroups.add(g);
                   }
                 }),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: _selectedGroups.contains(g) ? AppColors.evaGreen50 : AppColors.surface,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: _selectedGroups.contains(g) ? AppColors.evaGreen : AppColors.line),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        _selectedGroups.contains(g) ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                        size: 16,
-                        color: _selectedGroups.contains(g) ? AppColors.evaGreen : AppColors.ink4,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(g, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: _selectedGroups.contains(g) ? AppColors.evaGreenDeep : AppColors.ink3)),
-                    ],
-                  ),
-                ),
               ),
           ],
         ),
-        const SizedBox(height: 20),
-        formLabel('Choose CSV File *'),
-        GestureDetector(
+        _formLabel('Choose CSV File *'),
+        _Dropzone(
           onTap: _pickCsvFile,
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 20),
-            decoration: BoxDecoration(
-              color: AppColors.evaGreen50,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppColors.evaGreen200),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(_fileChosen ? Icons.description_rounded : Icons.file_upload_outlined, size: 20, color: AppColors.evaGreenDeep),
-                const SizedBox(width: 8),
-                Text(
-                  _fileChosen ? '$_fileName (${_parsedRows.length - 1} rows)' : 'Upload CSV File',
-                  style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                ),
-              ],
-            ),
+          filled: _fileChosen,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(_fileChosen ? Icons.description_outlined : Icons.file_upload_outlined, size: 22, color: _fileChosen ? AppColors.ink : AppColors.ink3),
+              const SizedBox(height: 6),
+              Text.rich(
+                _fileChosen
+                    ? TextSpan(children: [
+                        TextSpan(text: _fileName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        TextSpan(text: ' (${_parsedRows.length - 1} rows)'),
+                      ])
+                    : const TextSpan(text: 'Upload CSV File'),
+                textAlign: TextAlign.center,
+                style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: _fileChosen ? AppColors.ink : AppColors.ink3),
+              ),
+            ],
           ),
         ),
       ],
@@ -3261,45 +3319,40 @@ class _ContactImportWizardState extends State<_ContactImportWizard> {
       children: [
         Text(
           'Map CSV columns to Contact fields. Required fields (*) must be mapped.',
-          style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3),
+          style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.4),
         ),
-        const SizedBox(height: 16),
-        formLabel('Contact Name *'),
-        formSelect<String>(
+        _formLabel('Contact Name *'),
+        _formSelect<String>(
           value: _nameCol,
           placeholder: 'Select column',
           options: colOptions,
           onChanged: (v) => setState(() => _nameCol = v),
         ),
-        const SizedBox(height: 12),
-        formLabel('Country Code *'),
-        formSelect<String>(
+        _formLabel('Country Code *'),
+        _formSelect<String>(
           value: _ccCol,
           placeholder: 'Select column (default +91)',
           options: colOptions,
           onChanged: (v) => setState(() => _ccCol = v),
         ),
-        const SizedBox(height: 12),
-        formLabel('Mobile Number *'),
-        formSelect<String>(
+        _formLabel('Mobile Number *'),
+        _formSelect<String>(
           value: _mobileCol,
           placeholder: 'Select column',
           options: colOptions,
           onChanged: (v) => setState(() => _mobileCol = v),
         ),
         if (widget.customAttributeKeys.isNotEmpty) ...[
-          const SizedBox(height: 20),
-          Text('Custom Attributes', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-          const SizedBox(height: 10),
+          const SizedBox(height: 16),
+          Text('CUSTOM ATTRIBUTES', style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3, letterSpacing: 0.4)),
           for (final attr in widget.customAttributeKeys) ...[
-            formLabel(attr),
-            formSelect<String>(
+            _formLabel(attr),
+            _formSelect<String>(
               value: _customAttrMapping[attr],
               placeholder: 'Select column',
               options: colOptions,
               onChanged: (v) => setState(() => _customAttrMapping[attr] = v),
             ),
-            const SizedBox(height: 10),
           ],
         ],
       ],
@@ -3308,23 +3361,407 @@ class _ContactImportWizardState extends State<_ContactImportWizard> {
 
   Widget _buildStep2Done() {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 36),
+      padding: const EdgeInsets.symmetric(vertical: 40),
       child: Center(
         child: Column(
           children: [
             Container(
-              width: 64,
-              height: 64,
-              decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
-              child: const Icon(Icons.check_rounded, size: 36, color: Colors.white),
+              width: 72,
+              height: 72,
+              decoration: const BoxDecoration(color: AppColors.evaGreen50, shape: BoxShape.circle),
+              child: const Icon(Icons.check_rounded, size: 34, color: AppColors.evaGreen),
             ),
-            const SizedBox(height: 16),
-            Text('Contacts Imported Successfully!', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 8),
-            Text('Imported into ${_selectedGroups.join(', ')}', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+            const SizedBox(height: 10),
+            Text('Contacts Imported Successfully!', textAlign: TextAlign.center, style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4)),
+            const SizedBox(height: 6),
+            Text('Imported into ${_selectedGroups.join(', ')}', textAlign: TextAlign.center, style: ProtoText.t3()),
           ],
         ),
       ),
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// New-UI building blocks for this screen (presentation only)
+// ---------------------------------------------------------------------------
+
+/// `.card` (contacts list): white, 20 radius, hairline border, whisper shadow.
+final BoxDecoration _cardDeco = BoxDecoration(
+  color: Colors.white,
+  borderRadius: BorderRadius.circular(20),
+  border: Border.all(color: const Color(0xFFE9EFE6)),
+  boxShadow: AppColors.shadowXs,
+);
+
+/// A tappable `.card` (tap / long-press like the old [AppCard]).
+class _Card extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  const _Card({required this.child, this.padding = const EdgeInsets.all(14), this.onTap, this.onLongPress});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: _cardDeco,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          borderRadius: BorderRadius.circular(20),
+          child: Padding(padding: padding, child: child),
+        ),
+      ),
+    );
+  }
+}
+
+/// `.check`: a 22px rounded box; green with a white tick when on.
+class _CheckBox extends StatelessWidget {
+  final bool on;
+  const _CheckBox(this.on);
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 150),
+      width: 22,
+      height: 22,
+      decoration: BoxDecoration(
+        color: on ? AppColors.evaGreen : Colors.white,
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(color: on ? AppColors.evaGreen : const Color(0xFFC9C4B5), width: 2),
+      ),
+      child: on ? const Icon(Icons.check_rounded, size: 14, color: Colors.white) : null,
+    );
+  }
+}
+
+/// A 32px green pill button (Unblock).
+class _SmallPillButton extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+  const _SmallPillButton({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 32,
+      decoration: BoxDecoration(
+        gradient: AppColors.buttonGradient,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: const [BoxShadow(color: Color(0x4D56C221), blurRadius: 18, offset: Offset(0, 8))],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Center(
+              widthFactor: 1,
+              child: Text(
+                label,
+                style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: Colors.white)
+                    .copyWith(shadows: const [Shadow(color: Color(0x40235A0C), blurRadius: 1, offset: Offset(0, 1))]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A `.search` box whose field takes focus as soon as it is shown.
+class _AutofocusSearch extends StatelessWidget {
+  final TextEditingController controller;
+  final String hint;
+  final ValueChanged<String>? onChanged;
+  const _AutofocusSearch({required this.controller, required this.hint, this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 46,
+      padding: const EdgeInsets.only(left: 14, right: 12),
+      decoration: BoxDecoration(
+        color: AppColors.surface2,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE1E8DE)),
+      ),
+      child: Row(children: [
+        const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
+        const SizedBox(width: 9),
+        Expanded(
+          child: TextField(
+            controller: controller,
+            autofocus: true,
+            onChanged: onChanged,
+            style: AppText.sans(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: hint,
+              hintStyle: AppText.sans(size: 13.5, weight: FontWeight.w500, color: AppColors.ink3),
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              filled: false,
+              contentPadding: EdgeInsets.zero,
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// A sheet's content inside [showAppSheet] (which already draws the white
+/// sheet and its handle): the `.bs-head` title with the close square, then
+/// [body] and an optional [footer].
+Widget _sheetBody(BuildContext context, {required String title, required Widget body, Widget? footer}) {
+  return Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Row(children: [
+          Expanded(
+            child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4)),
+          ),
+          ProtoIconButton(Icons.close_rounded, onTap: () => Navigator.of(context).maybePop()),
+        ]),
+      ),
+      Flexible(child: body),
+      if (footer != null) ...[const SizedBox(height: 14), footer],
+    ],
+  );
+}
+
+/// A whole bottom sheet (`.bsheet`) for [showModalBottomSheet]: white, 28px
+/// top corners, the grab handle, the title (and an optional muted line under
+/// it) with the close square, then [child]. Lifts above the keyboard.
+class _SheetFrame extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final Widget child;
+  const _SheetFrame({required this.title, this.subtitle, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return Container(
+      constraints: BoxConstraints(maxHeight: mq.size.height * 0.88),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        boxShadow: [BoxShadow(color: Color(0x3309180E), blurRadius: 40, offset: Offset(0, -12))],
+      ),
+      padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const ProtoSheetHandle(),
+          ProtoSheetHeader(title),
+          if (subtitle != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
+              child: Text(subtitle!, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
+            ),
+          Flexible(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, 12, 20, 24 + mq.padding.bottom),
+              child: child,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// `.dlg`: a centred white card — title in the heading font, a message or
+/// a field, and right-aligned small buttons.
+class _ProtoDialog extends StatelessWidget {
+  final String title;
+  final String? message;
+  final Widget? body;
+  final List<Widget> actions;
+  const _ProtoDialog({required this.title, this.message, this.body, required this.actions});
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 25, vertical: 24),
+      child: Padding(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4)),
+            if (message != null) ...[
+              const SizedBox(height: 12),
+              Text(message!, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5)),
+            ],
+            if (body != null) ...[const SizedBox(height: 12), body!],
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                for (var i = 0; i < actions.length; i++) ...[if (i > 0) const SizedBox(width: 8), actions[i]],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// `.dropzone`: a dashed, page-coloured box; solid green once a file is chosen.
+class _Dropzone extends StatelessWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final bool filled;
+  const _Dropzone({required this.child, this.onTap, this.filled = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final box = Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 84),
+      padding: const EdgeInsets.all(12),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: filled ? const Color(0xFFF5FBEE) : AppColors.surface2,
+        borderRadius: BorderRadius.circular(16),
+        border: filled ? Border.all(color: AppColors.evaGreen, width: 1.5) : null,
+      ),
+      child: child,
+    );
+    return GestureDetector(
+      onTap: onTap,
+      child: filled ? box : CustomPaint(foregroundPainter: _DashedBorder(), child: box),
+    );
+  }
+}
+
+class _DashedBorder extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFC9D2C6)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    final rrect = RRect.fromRectAndRadius((Offset.zero & size).deflate(0.75), const Radius.circular(16));
+    for (final metric in (Path()..addRRect(rrect)).computeMetrics()) {
+      var d = 0.0;
+      while (d < metric.length) {
+        canvas.drawPath(metric.extractPath(d, d + 5), paint);
+        d += 9;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// ── form fields (`.field`, `.input`) ──
+
+/// `.field > span`: 12px bold label; a trailing " *" is drawn red (`.req`).
+Widget _formLabel(String t, {bool first = false}) {
+  final req = t.contains(' *');
+  final style = AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2);
+  return Padding(
+    padding: EdgeInsets.only(bottom: 6, top: first ? 4 : 14),
+    child: req
+        ? Text.rich(
+            TextSpan(children: [
+              TextSpan(text: t.substring(0, t.indexOf(' *'))),
+              const TextSpan(text: ' *', style: TextStyle(color: AppColors.danger)),
+              TextSpan(text: t.substring(t.indexOf(' *') + 2)),
+            ]),
+            style: style,
+          )
+        : Text(t, style: style),
+  );
+}
+
+final TextStyle _formInputText = AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink);
+
+BoxDecoration _formBox({bool active = false}) => BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: active ? AppColors.evaGreen : AppColors.line, width: 1.5),
+    );
+
+InputDecoration _formDecoration(String? hint) => InputDecoration(
+      hintText: hint,
+      hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
+      filled: true,
+      fillColor: Colors.white,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.line, width: 1.5)),
+      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.line, width: 1.5)),
+      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+    );
+
+Widget _formInput(TextEditingController c, {String? hint, TextInputType? keyboard, int maxLines = 1, List<TextInputFormatter>? formatters, ValueChanged<String>? onChanged}) => TextField(
+      controller: c,
+      keyboardType: keyboard,
+      maxLines: maxLines,
+      inputFormatters: formatters,
+      onChanged: onChanged,
+      style: _formInputText,
+      decoration: _formDecoration(hint),
+    );
+
+/// A select field: the `.input` box with a chevron, opening the option menu.
+Widget _formSelect<T>({required T? value, required String placeholder, required List<(T, String)> options, required ValueChanged<T> onChanged}) {
+  return Builder(builder: (context) {
+    final label = value == null ? placeholder : (options.where((o) => o.$1 == value).isEmpty ? placeholder : options.firstWhere((o) => o.$1 == value).$2);
+    return PopupMenuButton<T>(
+      onSelected: onChanged,
+      position: PopupMenuPosition.under,
+      constraints: const BoxConstraints(maxHeight: 360),
+      color: AppColors.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 10,
+      shadowColor: const Color(0x5509180E),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      itemBuilder: (_) => [
+        for (final o in options)
+          PopupMenuItem(
+            value: o.$1,
+            height: 42,
+            child: Row(children: [
+              Expanded(child: Text(o.$2, style: AppText.sans(size: 13.5, weight: FontWeight.w600, color: o.$1 == value ? AppColors.evaGreenDark : AppColors.ink))),
+              if (o.$1 == value) const Icon(Icons.check_rounded, size: 16, color: AppColors.evaGreen),
+            ]),
+          ),
+      ],
+      child: Container(
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: _formBox(),
+        child: Row(children: [
+          Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 14, weight: FontWeight.w500, color: value == null ? AppColors.ink3 : AppColors.ink))),
+          const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3),
+        ]),
+      ),
+    );
+  });
 }

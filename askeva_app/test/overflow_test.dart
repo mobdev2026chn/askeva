@@ -5,6 +5,7 @@ import 'package:askeva_app/api/app_scope.dart';
 import 'package:askeva_app/api/session.dart';
 import 'package:askeva_app/shell/app_nav.dart';
 import 'package:askeva_app/theme/app_theme.dart';
+import 'package:askeva_app/widgets/common.dart' show AppTabBar;
 
 import 'package:askeva_app/screens/dashboard_screen.dart';
 import 'package:askeva_app/screens/compose_screen.dart';
@@ -101,8 +102,13 @@ void main() {
 
   testWidgets('Leads (Dashboard/Leads/Settings + sub-tabs) has no overflow', (t) async {
     await pumpScreen(t, const LeadsScreen());
-    expectNoGenuineOverflow(t, 'initial render');
-    await tapThrough(t, ['Companies', 'Customers', 'Settings', 'Leads']);
+    expectNoGenuineOverflow(t, 'initial render'); // opens on Dashboard
+    await tapThrough(t, ['Performance', 'Overview']);
+    // The Leads tab (not the "Leads" page title), then its chips and Settings.
+    await t.tap(find.descendant(of: find.byType(AppTabBar), matching: find.text('Leads')));
+    await t.pump(const Duration(milliseconds: 50));
+    expectNoGenuineOverflow(t, 'after opening the Leads tab');
+    await tapThrough(t, ['Companies', 'Customers', 'Settings']);
   });
 
   testWidgets('Appointments (all tabs) has no overflow', (t) async {

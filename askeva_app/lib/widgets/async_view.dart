@@ -16,6 +16,12 @@ class AsyncView<T> extends StatelessWidget {
   /// Shown while the future runs: a skeleton shaped like the content.
   final Widget loading;
 
+  /// When [future] is replaced (a search or refresh), keep showing the last
+  /// result until the new one arrives instead of the [loading] skeleton.
+  /// Keeps widgets inside the content, such as a search box, alive, so the
+  /// keyboard stays open while the user types.
+  final bool keepDataWhileLoading;
+
   const AsyncView({
     super.key,
     required this.future,
@@ -25,6 +31,7 @@ class AsyncView<T> extends StatelessWidget {
     this.emptyMessage = 'Nothing here yet',
     this.emptyIcon = Icons.inbox_rounded,
     this.loading = const SkeletonList(),
+    this.keepDataWhileLoading = false,
   });
 
   @override
@@ -33,6 +40,7 @@ class AsyncView<T> extends StatelessWidget {
       future: future,
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
+          if (keepDataWhileLoading && snap.hasData) return builder(snap.data as T);
           return loading;
         }
         if (snap.hasError) {

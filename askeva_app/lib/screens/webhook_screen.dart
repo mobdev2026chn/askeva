@@ -4,8 +4,8 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../widgets/common.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
-import '../shell/app_nav.dart';
 
 class WebhookScreen extends StatefulWidget {
   const WebhookScreen({super.key});
@@ -210,385 +210,313 @@ class _WebhookScreenState extends State<WebhookScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final nav = AppNav.maybeOf(context);
+    // Inputs are page-coloured while read-only, white while editing.
+    InputDecoration deco(String hint) => _inputDeco(hint).copyWith(fillColor: _isEditing ? Colors.white : AppColors.surface2);
+    final fieldText = _inputText.copyWith(color: _isEditing ? AppColors.ink : AppColors.ink2);
+    final heading = AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink);
 
-    return Scaffold(
-      backgroundColor: AppColors.surface2,
-      body: GreenHeaderScaffold(
-        title: 'Ticketing',
-        onMenu: nav?.openDrawer,
-        headerChild: GreenSegmented(
-          items: const ['Dashboard', 'Tickets', 'Settings'],
-          selected: 2, // Settings
-          onChanged: (i) {
-            if (i != 2) {
-              Navigator.of(context).pop(i);
-            }
-          },
-        ),
-        sheet: _loading
-            ? const SkeletonForm(fields: 4, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
-            : SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Back button row
-                    GestureDetector(
-                      onTap: () => Navigator.of(context).pop(),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                        decoration: BoxDecoration(
-                            color: AppColors.evaGreen,
-                            borderRadius: BorderRadius.circular(10)),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.arrow_back_ios_new_rounded,
-                                size: 14, color: Colors.white),
-                            const SizedBox(width: 6),
-                            Text('Back',
-                                style: AppText.poppins(
-                                    size: 13,
-                                    weight: FontWeight.w700,
-                                    color: Colors.white)),
-                          ],
-                        ),
-                      ),
+    Widget checkRow(String label, bool value, ValueChanged<bool?> onChanged) => CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          visualDensity: VisualDensity.compact,
+          controlAffinity: ListTileControlAffinity.leading,
+          value: value,
+          activeColor: AppColors.evaGreen,
+          side: const BorderSide(color: Color(0xFFC9C4B5), width: 2),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          enabled: _isEditing,
+          title: Text(label, style: AppText.sans(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
+          onChanged: onChanged,
+        );
+
+    return _SubPage(
+      title: 'Webhook Configuration',
+      onBack: () => Navigator.of(context).pop(),
+      onTab: (i) {
+        if (i != 2) {
+          Navigator.of(context).pop(i);
+        }
+      },
+      child: _loading
+          ? const SkeletonForm(fields: 4, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
+          : SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 30),
+              child: AppCard(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  // Card title and enabled switch
+                  Row(children: [
+                    Expanded(
+                      child: Text('Webhook Configuration', style: AppText.display(size: 17, weight: FontWeight.w700, letterSpacing: -0.3)),
                     ),
-                    const SizedBox(height: 14),
-
-                    // Screen Title
-                    Text('Webhook Configuration',
-                        style: AppText.poppins(
-                            size: 20,
-                            weight: FontWeight.w800,
-                            color: AppColors.ink)),
-                    const SizedBox(height: 14),
-
-                    // Main config card
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppColors.line),
-                        boxShadow: AppColors.shadowSm,
+                    Text('Enabled', style: ProtoText.t3().copyWith(fontWeight: FontWeight.w700)),
+                    const SizedBox(width: 8),
+                    IgnorePointer(
+                      ignoring: !_isEditing,
+                      child: Opacity(
+                        opacity: _isEditing ? 1 : 0.7,
+                        child: ProtoSwitch(
+                          value: _enabled,
+                          onChanged: (v) => setState(() => _enabled = v),
+                        ),
                       ),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        // Card title and enabled switch
-                        Row(children: [
-                          const Icon(Icons.link_rounded, size: 24, color: AppColors.evaGreen),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text('Webhook Configuration', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-                          ),
-                          Text('Enabled', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                          const SizedBox(width: 6),
-                          IgnorePointer(
-                            ignoring: !_isEditing,
-                            child: Switch(
-                              value: _enabled,
-                              activeColor: AppColors.evaGreen,
-                              onChanged: (v) => setState(() => _enabled = v),
-                            ),
-                          ),
-                        ]),
-                        const SizedBox(height: 20),
-
-                        // Webhook URL field
-                        RichText(text: TextSpan(children: [
-                          TextSpan(text: 'Webhook URL', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                          TextSpan(text: ' *', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.danger)),
-                        ])),
-                        const SizedBox(height: 6),
-                        Container(
-                          decoration: BoxDecoration(
-                            color: _isEditing ? AppColors.surface : const Color(0xFFF3F4F6),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: TextField(
-                            controller: _urlCtrl,
-                            enabled: _isEditing,
-                            style: AppText.poppins(size: 13, weight: FontWeight.w600, color: _isEditing ? AppColors.ink : AppColors.ink2),
-                            decoration: InputDecoration(
-                              isDense: true,
-                              hintText: 'Enter webhook URL (e.g., https://api.example.com/webhook)',
-                              hintStyle: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4),
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-                              border: InputBorder.none,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-
-                        // Event Type dropdown
-                        RichText(text: TextSpan(children: [
-                          TextSpan(text: 'Event Type', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                          TextSpan(text: ' *', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.danger)),
-                        ])),
-                        const SizedBox(height: 6),
-                        Container(
-                          height: 38,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          decoration: BoxDecoration(
-                            color: _isEditing ? AppColors.surface : const Color(0xFFF3F4F6),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              value: _eventType,
-                              isExpanded: true,
-                              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink4),
-                              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: _isEditing ? AppColors.ink : AppColors.ink2),
-                              items: const [
-                                DropdownMenuItem(value: 'All', child: Text('All Events')),
-                                DropdownMenuItem(value: 'Custom', child: Text('Custom Events')),
-                              ],
-                              onChanged: _isEditing ? (v) => setState(() => _eventType = v ?? 'All') : null,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-
-                        // Custom Events checkboxes (visible if eventType == Custom)
-                        if (_eventType == 'Custom') ...[
-                          Text('Select Events to Send', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                          const SizedBox(height: 6),
-                          Row(children: [
-                            Expanded(
-                              child: CheckboxListTile(
-                                contentPadding: EdgeInsets.zero,
-                                controlAffinity: ListTileControlAffinity.leading,
-                                value: _ticketCreated,
-                                activeColor: AppColors.evaGreen,
-                                enabled: _isEditing,
-                                title: Text('Ticket Created', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
-                                onChanged: (v) => setState(() => _ticketCreated = v == true),
-                              ),
-                            ),
-                            Expanded(
-                              child: CheckboxListTile(
-                                contentPadding: EdgeInsets.zero,
-                                controlAffinity: ListTileControlAffinity.leading,
-                                value: _ticketUpdated,
-                                activeColor: AppColors.evaGreen,
-                                enabled: _isEditing,
-                                title: Text('Ticket Updated', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
-                                onChanged: (v) => setState(() => _ticketUpdated = v == true),
-                              ),
-                            ),
-                          ]),
-                          CheckboxListTile(
-                            contentPadding: EdgeInsets.zero,
-                            controlAffinity: ListTileControlAffinity.leading,
-                            value: _ticketCompleted,
-                            activeColor: AppColors.evaGreen,
-                            enabled: _isEditing,
-                            title: Text('Ticket Completed', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
-                            onChanged: (v) => setState(() => _ticketCompleted = v == true),
-                          ),
-                          const SizedBox(height: 14),
-                        ],
-                        const Divider(height: 1, color: AppColors.line),
-                        const SizedBox(height: 14),
-
-                        // Header Parameters section
-                        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                          Expanded(
-                            child: Text('Header Parameters (Optional)', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-                          ),
-                          const SizedBox(width: 8),
-                          if (_isEditing)
-                            TextButton.icon(
-                              onPressed: () => setState(() => _headers.add({'key': '', 'value': ''})),
-                              icon: const Icon(Icons.add_rounded, size: 14, color: Colors.white),
-                              label: Text('Add Header', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: Colors.white)),
-                              style: TextButton.styleFrom(
-                                backgroundColor: AppColors.evaGreen,
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                            ),
-                        ]),
-                        const SizedBox(height: 10),
-
-                        ...List.generate(_headers.length, (idx) {
-                          final header = _headers[idx];
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 10),
-                            child: Row(children: [
-                              Expanded(
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: _isEditing ? AppColors.surface : const Color(0xFFF3F4F6),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: AppColors.line),
-                                  ),
-                                  child: TextField(
-                                    controller: TextEditingController(text: header['key'])..selection = TextSelection.collapsed(offset: header['key']!.length),
-                                    enabled: _isEditing,
-                                    onChanged: (v) => _headers[idx]['key'] = v,
-                                    style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: _isEditing ? AppColors.ink : AppColors.ink2),
-                                    decoration: InputDecoration(
-                                      isDense: true,
-                                      hintText: 'Header Key',
-                                      hintStyle: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink4),
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                      border: InputBorder.none,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: _isEditing ? AppColors.surface : const Color(0xFFF3F4F6),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: AppColors.line),
-                                  ),
-                                  child: TextField(
-                                    controller: TextEditingController(text: header['value'])..selection = TextSelection.collapsed(offset: header['value']!.length),
-                                    enabled: _isEditing,
-                                    onChanged: (v) => _headers[idx]['value'] = v,
-                                    style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: _isEditing ? AppColors.ink : AppColors.ink2),
-                                    decoration: InputDecoration(
-                                      isDense: true,
-                                      hintText: 'Header Value',
-                                      hintStyle: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink4),
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                      border: InputBorder.none,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              if (_isEditing && _headers.length > 1)
-                                IconButton(
-                                  onPressed: () => setState(() => _headers.removeAt(idx)),
-                                  icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.danger),
-                                ),
-                            ]),
-                          );
-                        }),
-                        const SizedBox(height: 12),
-                        const Divider(height: 1, color: AppColors.line),
-                        const SizedBox(height: 16),
-
-                        // Sample JSON payload box
-                        Text('Sample Payload Structure', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-                        const SizedBox(height: 8),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF6F8FA),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: const Color(0xFFE1E4E8)),
-                          ),
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: buildSyntaxHighlightJson(_samplePayload),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Your webhook endpoint should accept POST requests with JSON payloads',
-                          style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4),
-                        ),
-                        const SizedBox(height: 20),
-
-                        // Bottom configuration triggers
-                        if (!_isEditing) ...[
-                          // View mode buttons
-                          SizedBox(
-                            width: double.infinity,
-                            height: 44,
-                            child: ElevatedButton.icon(
-                              onPressed: () => setState(() => _isEditing = true),
-                              icon: const Icon(Icons.edit_note_rounded, size: 18),
-                              label: const Text('Edit Configuration'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.evaGreen,
-                                foregroundColor: Colors.white,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Row(children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _testing ? null : _testWebhook,
-                                icon: _testing
-                                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.ink2))
-                                    : const Icon(Icons.play_arrow_rounded, size: 16),
-                                label: const Text('Test Webhook'),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: AppColors.ink2,
-                                  side: const BorderSide(color: AppColors.line),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                  padding: const EdgeInsets.symmetric(vertical: 10),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: OutlinedButton(
-                                onPressed: _resetConfig,
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: AppColors.danger,
-                                  side: const BorderSide(color: AppColors.danger),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                  padding: const EdgeInsets.symmetric(vertical: 10),
-                                ),
-                                child: const Text('Reset'),
-                              ),
-                            ),
-                          ]),
-                        ] else ...[
-                          // Edit mode buttons
-                          Row(children: [
-                            Expanded(
-                              child: OutlinedButton(
-                                onPressed: () {
-                                  setState(() => _isEditing = false);
-                                  _loadConfig();
-                                },
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: AppColors.ink2,
-                                  side: const BorderSide(color: AppColors.line),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                  padding: const EdgeInsets.symmetric(vertical: 11),
-                                ),
-                                child: const Text('Cancel'),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: ElevatedButton.icon(
-                                onPressed: _saving ? null : _saveConfig,
-                                icon: _saving
-                                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                                    : const Icon(Icons.check_rounded, size: 16),
-                                label: const Text('Save Configuration'),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: AppColors.evaGreen,
-                                  foregroundColor: Colors.white,
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                  padding: const EdgeInsets.symmetric(vertical: 11),
-                                ),
-                              ),
-                            ),
-                          ]),
-                        ],
-                      ]),
                     ),
                   ]),
-                ),
+                  const SizedBox(height: 12),
+
+                  // Webhook URL field
+                  _fieldLabel('Webhook URL', required: true),
+                  TextField(
+                    controller: _urlCtrl,
+                    enabled: _isEditing,
+                    style: fieldText,
+                    decoration: deco('Enter webhook URL (e.g., https://api.example.com/webhook)'),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Event Type dropdown
+                  _fieldLabel('Event Type', required: true),
+                  Container(
+                    height: 48,
+                    padding: const EdgeInsets.only(left: 14, right: 10),
+                    decoration: BoxDecoration(
+                      color: _isEditing ? Colors.white : AppColors.surface2,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppColors.line, width: 1.5),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: _eventType,
+                        isExpanded: true,
+                        icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3),
+                        style: fieldText,
+                        items: const [
+                          DropdownMenuItem(value: 'All', child: Text('All Events')),
+                          DropdownMenuItem(value: 'Custom', child: Text('Custom Events')),
+                        ],
+                        onChanged: _isEditing ? (v) => setState(() => _eventType = v ?? 'All') : null,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Custom Events checkboxes (visible if eventType == Custom)
+                  if (_eventType == 'Custom') ...[
+                    Text('Select Events to Send', style: heading),
+                    const SizedBox(height: 4),
+                    checkRow('Ticket Created', _ticketCreated, (v) => setState(() => _ticketCreated = v == true)),
+                    checkRow('Ticket Updated', _ticketUpdated, (v) => setState(() => _ticketUpdated = v == true)),
+                    checkRow('Ticket Completed', _ticketCompleted, (v) => setState(() => _ticketCompleted = v == true)),
+                    const SizedBox(height: 12),
+                  ],
+
+                  // Header Parameters section
+                  Row(children: [
+                    Expanded(
+                      child: Text('Header Parameters (Optional)', style: heading),
+                    ),
+                    const SizedBox(width: 8),
+                    if (_isEditing)
+                      GestureDetector(
+                        onTap: () => setState(() => _headers.add({'key': '', 'value': ''})),
+                        child: const ProtoPill('Add Header', pal: ProtoPal.green, icon: Icons.add_rounded),
+                      ),
+                  ]),
+                  const SizedBox(height: 12),
+
+                  ...List.generate(_headers.length, (idx) {
+                    final header = _headers[idx];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Row(children: [
+                        Expanded(
+                          child: TextField(
+                            controller: TextEditingController(text: header['key'])..selection = TextSelection.collapsed(offset: header['key']!.length),
+                            enabled: _isEditing,
+                            onChanged: (v) => _headers[idx]['key'] = v,
+                            style: fieldText,
+                            decoration: deco('Header Key'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: TextEditingController(text: header['value'])..selection = TextSelection.collapsed(offset: header['value']!.length),
+                            enabled: _isEditing,
+                            onChanged: (v) => _headers[idx]['value'] = v,
+                            style: fieldText,
+                            decoration: deco('Header Value'),
+                          ),
+                        ),
+                        if (_isEditing && _headers.length > 1)
+                          IconButton(
+                            onPressed: () => setState(() => _headers.removeAt(idx)),
+                            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.danger),
+                          ),
+                      ]),
+                    );
+                  }),
+
+                  // Sample JSON payload box (`.codebox`)
+                  Text('Sample Payload Structure', style: heading),
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.ink,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Text(_samplePayload, style: AppText.mono(size: 10.5, color: AppColors.evaLimeGlow, height: 1.5)),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Your webhook endpoint should accept POST requests with JSON payloads',
+                    style: ProtoText.t3(),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Bottom configuration triggers
+                  if (!_isEditing) ...[
+                    // View mode buttons
+                    Wrap(spacing: 8, runSpacing: 8, children: [
+                      ProtoButton('Edit Configuration', small: true, onTap: () => setState(() => _isEditing = true)),
+                      ProtoButton.outline('Test Webhook', small: true, busy: _testing, onTap: _testing ? null : _testWebhook),
+                      _SoftDangerButton('Reset', onTap: _resetConfig),
+                    ]),
+                  ] else ...[
+                    // Edit mode buttons
+                    Wrap(spacing: 8, runSpacing: 8, children: [
+                      ProtoButton(
+                        'Save Configuration',
+                        icon: Icons.check_rounded,
+                        small: true,
+                        busy: _saving,
+                        onTap: _saving ? null : _saveConfig,
+                      ),
+                      ProtoButton.soft(
+                        'Cancel',
+                        small: true,
+                        onTap: () {
+                          setState(() => _isEditing = false);
+                          _loadConfig();
+                        },
+                      ),
+                    ]),
+                  ],
+                ]),
+              ),
+            ),
+    );
+  }
+}
+
+/// `.btn.soft.sm` with danger text (the prototype's webhook "Reset").
+class _SoftDangerButton extends StatelessWidget {
+  final String label;
+  final VoidCallback? onTap;
+  const _SoftDangerButton(this.label, {this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface2,
+      shape: const StadiumBorder(),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: onTap,
+        child: Container(
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
+          child: Text(label, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.danger)),
+        ),
       ),
     );
   }
 }
+
+// ── Prototype sub-page kit (private copy per file; presentation only) ──────
+
+/// The new UI's settings sub-page: a back-arrow header with the page title,
+/// then the page-coloured sheet with the Ticketing tabs (Settings selected).
+class _SubPage extends StatelessWidget {
+  final String title;
+  final VoidCallback onBack;
+  final ValueChanged<int> onTab;
+  final Widget child;
+  const _SubPage({required this.title, required this.onBack, required this.onTab, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return Scaffold(
+      backgroundColor: AppColors.surface2,
+      body: Column(children: [
+        GreenHeaderBar(
+          // Where this page sits, above its name.
+          eyebrow: 'Ticketing › Settings',
+          title: title,
+          leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: onBack),
+        ),
+        Expanded(
+          child: Transform.translate(
+            offset: const Offset(0, -22),
+            child: Container(
+              decoration: const BoxDecoration(
+                color: AppColors.surface2,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: MediaQuery(
+                data: mq.copyWith(padding: mq.padding.copyWith(top: 0)),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 18),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    AppTabBar(tabs: const ['Dashboard', 'Tickets', 'Settings'], selected: 2, onChanged: onTab),
+                    Expanded(child: child),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// `.field>span`: 12px bold label with a red asterisk when required.
+Widget _fieldLabel(String text, {bool required = false}) => Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text.rich(TextSpan(children: [
+        TextSpan(text: text, style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
+        if (required) TextSpan(text: ' *', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.danger)),
+      ])),
+    );
+
+/// `.input`: white, 14 radius, 1.5px hairline, green when focused.
+InputDecoration _inputDeco(String hint, {Widget? prefixIcon, bool dense = false}) {
+  OutlineInputBorder b(Color c) => OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c, width: 1.5));
+  return InputDecoration(
+    isDense: true,
+    hintText: hint,
+    hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
+    prefixIcon: prefixIcon,
+    filled: true,
+    fillColor: Colors.white,
+    counterText: '',
+    contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: dense ? 11 : 14),
+    border: b(AppColors.line),
+    enabledBorder: b(AppColors.line),
+    disabledBorder: b(AppColors.line),
+    focusedBorder: b(AppColors.evaGreen),
+  );
+}
+
+TextStyle get _inputText => AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink);
+

@@ -2,7 +2,13 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
+import '../theme/app_fonts.dart';
 import '../theme/app_typography.dart';
+
+/// The new UI's series colours (dashboard and reports trend charts).
+const Color kTrendSentColor = Color(0xFF177A36);
+const Color kTrendDeliveredColor = Color(0xFF3CC23F);
+const Color kTrendReadColor = Color(0xFF85D653);
 
 // ---------------------------------------------------------------------------
 // Legacy compat shim
@@ -196,13 +202,16 @@ class _TrendChartState extends State<TrendChart> {
     final xLabels = widget.dates.map(_fmtDate).toList();
 
     return LayoutBuilder(builder: (ctx, box) {
-      const lm = 32.0;
-      const bm = 38.0;
-      const tp = 8.0;
-      const h = 215.0;
+      // The prototype's `trendChart()` geometry: a 30px axis, 34px for the
+      // slanted dates, 8px clear on the right.
+      const lm = 30.0;
+      const bm = 34.0;
+      const tp = 10.0;
+      const rm = 8.0;
+      const h = 190.0;
       final w = box.maxWidth;
       final pL = lm;
-      final pR = w;
+      final pR = w - rm;
 
       String hovDate = '';
       num hovS = 0, hovD = 0, hovR = 0;
@@ -246,42 +255,39 @@ class _TrendChartState extends State<TrendChart> {
                     lm: lm,
                     bm: bm,
                     tp: tp,
+                    rm: rm,
                   ),
                 ),
+                // `.ttip`: a dark card just above the chart at the tapped day.
                 if (_isHovering && _hoveredIndex != null)
                   AnimatedPositioned(
                     duration: const Duration(milliseconds: 80),
                     curve: Curves.easeOut,
-                    left: (hovX - 65).clamp(pL, w - 135.0),
-                    top: 6,
-                    child: Container(
-                      width: 130,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E293B),
-                        borderRadius: BorderRadius.circular(10),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.28),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(hovDate,
-                              style: AppText.poppins(
-                                  size: 10, weight: FontWeight.w700, color: Colors.white)),
-                          const SizedBox(height: 5),
-                          _row(const Color(0xFF0E8779), 'Sent', hovS),
-                          const SizedBox(height: 3),
-                          _row(const Color(0xFFA4F8CD), 'Delivered', hovD),
-                          const SizedBox(height: 3),
-                          _row(const Color(0xFF60F2CA), 'Read', hovR),
-                        ],
+                    left: (hovX - 66).clamp(0.0, max(0.0, w - 132.0)),
+                    top: -6,
+                    child: FractionalTranslation(
+                      translation: const Offset(0, -1),
+                      child: Container(
+                        width: 132,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF15231A),
+                          borderRadius: BorderRadius.circular(12),
+                          boxShadow: const [BoxShadow(color: Color(0x3315231A), blurRadius: 14, offset: Offset(0, 6))],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(hovDate, style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: Colors.white)),
+                            const SizedBox(height: 3),
+                            _row(kTrendSentColor, 'Sent', hovS),
+                            const SizedBox(height: 3),
+                            _row(kTrendDeliveredColor, 'Delivered', hovD),
+                            const SizedBox(height: 3),
+                            _row(kTrendReadColor, 'Read', hovR),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -296,19 +302,12 @@ class _TrendChartState extends State<TrendChart> {
   Widget _row(Color c, String label, num val) {
     final valStr = (val == val.toInt()) ? '${val.toInt()}' : '$val';
     return Row(children: [
-      Container(
-          width: 6,
-          height: 6,
-          decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
-      const SizedBox(width: 5),
-      Text('$label: ',
-          style: AppText.poppins(
-              size: 9, weight: FontWeight.w500, color: Colors.white70)),
+      Container(width: 8, height: 8, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(2))),
+      const SizedBox(width: 6),
+      Text('$label: ', style: AppText.sans(size: 10.5, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.8))),
       Expanded(
-          child: Text(valStr,
-              textAlign: TextAlign.end,
-              style: AppText.poppins(
-                  size: 9, weight: FontWeight.w700, color: Colors.white))),
+        child: Text(valStr, textAlign: TextAlign.end, style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: Colors.white)),
+      ),
     ]);
   }
 }
@@ -323,7 +322,7 @@ class _ChartPainter extends CustomPainter {
   final num yMax;
   final List<num> yTicks;
   final int? hoveredIndex;
-  final double lm, bm, tp;
+  final double lm, bm, tp, rm;
 
   const _ChartPainter({
     required this.sent,
@@ -336,6 +335,7 @@ class _ChartPainter extends CustomPainter {
     required this.lm,
     required this.bm,
     required this.tp,
+    this.rm = 0,
   });
 
   @override
@@ -345,7 +345,7 @@ class _ChartPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final pL = lm;
-    final pR = size.width;
+    final pR = size.width - rm;
     final pT = tp;
     final pB = size.height - bm;
     final pw = pR - pL;
@@ -356,37 +356,35 @@ class _ChartPainter extends CustomPainter {
     double xAt(int i) => pL + (n > 1 ? i / (n - 1) : 0.5) * pw;
     double yAt(num v) => pB - (v / yMax).clamp(0.0, 1.0) * ph;
 
-    // 1. Y-axis grid + labels
+    // 1. Y-axis grid + labels (hairlines to the right edge)
     for (final tick in yTicks) {
       final cy = yAt(tick);
       canvas.drawLine(
         Offset(pL, cy),
-        Offset(pR, cy),
+        Offset(size.width, cy),
         Paint()
-          ..color = tick == 0
-              ? const Color(0xFFD9E0D6)
-              : const Color(0xFFEEF1EC)
-          ..strokeWidth = 0.8,
+          ..color = const Color(0xFFEDF1EA)
+          ..strokeWidth = 1,
       );
       final lbl = _fmtNum(tick);
       final tp2 = TextPainter(
         text: TextSpan(
             text: lbl,
-            style: const TextStyle(
-                fontFamily: 'Poppins',
-                fontSize: 8.5,
-                fontWeight: FontWeight.w500,
-                color: Color(0xFF94A3B8))),
+            style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 9,
+                fontWeight: FontWeight.w400,
+                color: const Color(0xFF66746A))),
         textDirection: TextDirection.ltr,
       )..layout();
-      tp2.paint(canvas, Offset(pL - tp2.width - 4, cy - tp2.height / 2));
+      tp2.paint(canvas, Offset(pL - tp2.width - 6, cy - tp2.height / 2));
     }
 
     // 2. Series
     final series = [
-      (sent, const Color(0xFF0E8779)),
-      (delivered, const Color(0xFFA4F8CD)),
-      (read, const Color(0xFF60F2CA)),
+      (sent, kTrendSentColor),
+      (delivered, kTrendDeliveredColor),
+      (read, kTrendReadColor),
     ];
 
     for (final (vals, color) in series) {
@@ -409,8 +407,8 @@ class _ChartPainter extends CustomPainter {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [
-              color.withValues(alpha: 0.45),
-              color.withValues(alpha: 0.05),
+              color.withValues(alpha: 0.35),
+              color.withValues(alpha: 0),
             ],
           ).createShader(Rect.fromLTRB(pL, pT, pR, pB)),
       );
@@ -424,13 +422,13 @@ class _ChartPainter extends CustomPainter {
         Paint()
           ..color = color
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.8
+          ..strokeWidth = 2.2
           ..strokeJoin = StrokeJoin.round
           ..strokeCap = StrokeCap.round,
       );
     }
 
-    // 3. X-axis labels (rotated -45° to match web)
+    // 3. X-axis labels, slanted -35° and ending under their day
     final ln = xLabels.length;
     if (ln > 0) {
       final step = ln <= 8 ? 1 : (ln / 7).ceil();
@@ -439,48 +437,34 @@ class _ChartPainter extends CustomPainter {
         final tp2 = TextPainter(
           text: TextSpan(
               text: xLabels[i],
-              style: const TextStyle(
-                  fontFamily: 'Poppins',
-                  fontSize: 8.0,
-                  fontWeight: FontWeight.w500,
-                  color: Color(0xFF64748B))),
+              style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 8.5,
+                  fontWeight: FontWeight.w400,
+                  color: const Color(0xFF66746A))),
           textDirection: TextDirection.ltr,
         )..layout();
 
         canvas.save();
-        canvas.translate(xPos, pB + 6);
-        canvas.rotate(-45 * pi / 180);
-        tp2.paint(canvas, Offset(-tp2.width, 0));
+        canvas.translate(xPos, pB + 12);
+        canvas.rotate(-35 * pi / 180);
+        final base = tp2.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+        tp2.paint(canvas, Offset(-tp2.width, -base));
         canvas.restore();
       }
     }
 
-    // 4. Hover
+    // 4. Hover: a dashed ink cursor at the tapped day
     if (hoveredIndex != null && hoveredIndex! < n) {
       final hx = xAt(hoveredIndex!);
       final dash = Paint()
-        ..color = const Color(0xFF0E8779).withValues(alpha: 0.45)
-        ..strokeWidth = 1.2;
+        ..color = const Color(0xFF15231A)
+        ..strokeWidth = 1;
       double cy = pT;
       while (cy < pB) {
         canvas.drawLine(
-            Offset(hx, cy), Offset(hx, (cy + 4).clamp(pT, pB)), dash);
-        cy += 7;
-      }
-      for (final (vals, color) in series) {
-        if (hoveredIndex! < vals.length) {
-          final hy = yAt(vals[hoveredIndex!]);
-          canvas.drawCircle(
-              Offset(hx, hy), 5.0, Paint()..color = Colors.white);
-          canvas.drawCircle(
-            Offset(hx, hy),
-            5.0,
-            Paint()
-              ..color = color
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 2.0,
-          );
-        }
+            Offset(hx, cy), Offset(hx, (cy + 3).clamp(pT, pB)), dash);
+        cy += 6;
       }
     }
   }

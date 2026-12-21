@@ -70,6 +70,62 @@ class ApiClient {
   static bool _isRedirectingToLogin = false;
   static bool _isShowingPasswordExpired = false;
 
+  /// The refresh in flight, shared by every request that finds the access
+  /// token expired (the web app's single `eN` promise).
+  static Future<bool>? _refreshing;
+
+  /// The web app's `users/refresh-token` call: the access token lasts about
+  /// 15 minutes, and an expired one is swapped for a new token instead of
+  /// signing the user out. False when there is no refresh token or the
+  /// server refuses it — then the session really has ended.
+  Future<bool> refreshSession() => _refreshing ??= _doRefresh().whenComplete(() => _refreshing = null);
+
+  Future<bool> _doRefresh() async {
+    final rt = session.refreshToken;
+    if (rt == null || rt.isEmpty) return false;
+    try {
+      final resp = await http.post(
+        _uri('/users/refresh-token'),
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode({'refreshToken': rt}),
+      );
+      if (resp.statusCode < 200 || resp.statusCode >= 300) return false;
+      final b = jsonDecode(resp.body);
+      final t = b is Map ? b['token']?.toString() : null;
+      if (t == null || t.isEmpty) return false;
+      final exp = b['expirationTime'];
+      final expSeconds = exp is num ? exp : num.tryParse('${exp ?? ''}');
+      await session.updateToken(
+        t,
+        expSeconds != null ? DateTime.fromMillisecondsSinceEpoch((expSeconds * 1000).toInt()) : null,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool get _signedIn => session.token != null && session.token!.isNotEmpty;
+
+  /// Before a signed-in request: renew an access token that has run out.
+  /// Ends the session (and throws) only when it can't be renewed.
+  Future<void> _ensureFreshToken(bool auth) async {
+    if (!auth || !_signedIn || !session.isSessionExpired) return;
+    if (await refreshSession()) return;
+    handleSessionExpired();
+    throw ApiException('Session expired. Please sign in again.', statusCode: 401);
+  }
+
+  /// A signed-in request refused with `TOKEN_EXPIRED`: renew the token so the
+  /// caller can retry once, as the web app does. Ends the session when it
+  /// can't be renewed.
+  Future<bool> _renewAfterExpired(String? code, {required bool auth}) async {
+    if (!auth || !_signedIn || code != 'TOKEN_EXPIRED') return false;
+    if (await refreshSession()) return true;
+    handleSessionExpired();
+    throw ApiException('Session expired. Please sign in again.', statusCode: 401, code: code);
+  }
+
   /// Clears stored authentication session and immediately redirects to LoginScreen.
   void handleSessionExpired() {
     try {
@@ -139,8 +195,18 @@ class ApiClient {
     });
   }
 
-  Map<String, String> _headers({bool auth = true, bool json = true, Map<String, String>? extraHeaders}) {
+  Map<String, String> _headers({bool auth = true, bool json = true, Map<String, String>? extraHeaders, bool webHeaders = false}) {
     final t = session.token;
+    // Only what my.askeva.io sends (its fetchBaseQuery sets just the
+    // Bearer token): some routes look the record up differently when the
+    // app's extra room/user headers are present.
+    if (webHeaders) {
+      return {
+        if (json) 'Content-Type': 'application/json',
+        if (auth && t != null && t.isNotEmpty) 'Authorization': 'Bearer $t',
+        if (extraHeaders != null) ...extraHeaders,
+      };
+    }
     return {
       if (json) 'Content-Type': 'application/json',
       'Cache-Control': 'no-cache, no-store, must-revalidate',
@@ -166,26 +232,30 @@ class ApiClient {
     });
   }
 
-  Future<dynamic> get(String path, {Map<String, dynamic>? query, bool auth = true}) =>
-      _send('GET', path, query: query, auth: auth);
+  /// [webHeaders]: send only the headers my.askeva.io sends (see [_headers]).
+  Future<dynamic> get(String path, {Map<String, dynamic>? query, bool auth = true, bool webHeaders = false}) =>
+      _send('GET', path, query: query, auth: auth, webHeaders: webHeaders);
 
-  Future<dynamic> post(String path, {Object? body, bool auth = true, Map<String, String>? extraHeaders}) =>
-      _send('POST', path, body: body, auth: auth, extraHeaders: extraHeaders);
+  Future<dynamic> post(String path, {Object? body, bool auth = true, Map<String, String>? extraHeaders, bool webHeaders = false}) =>
+      _send('POST', path, body: body, auth: auth, extraHeaders: extraHeaders, webHeaders: webHeaders);
 
   Future<dynamic> patch(String path, {Object? body, bool auth = true}) =>
       _send('PATCH', path, body: body, auth: auth);
 
-  Future<dynamic> put(String path, {Object? body, bool auth = true}) =>
-      _send('PUT', path, body: body, auth: auth);
+  Future<dynamic> put(String path, {Object? body, bool auth = true, bool webHeaders = false}) =>
+      _send('PUT', path, body: body, auth: auth, webHeaders: webHeaders);
 
-  Future<dynamic> delete(String path, {Object? body, Map<String, dynamic>? query, bool auth = true}) =>
-      _send('DELETE', path, body: body, query: query, auth: auth);
+  Future<dynamic> delete(String path, {Object? body, Map<String, dynamic>? query, bool auth = true, bool webHeaders = false}) =>
+      _send('DELETE', path, body: body, query: query, auth: auth, webHeaders: webHeaders);
 
   /// POST that returns the raw response body instead of decoded JSON — used for
   /// /payments/addWallet, which returns the gateway HTML page.
   Future<String> postText(String path, {Object? body, bool auth = true}) async {
+    await _ensureFreshToken(auth);
     final uri = _uri(path);
-    final resp = await http.post(uri, headers: _headers(auth: auth), body: body == null ? null : jsonEncode(body));
+    Future<http.Response> run() => http.post(uri, headers: _headers(auth: auth), body: body == null ? null : jsonEncode(body));
+    var resp = await run();
+    if (await _renewAfterExpired(_errorCode(resp.body), auth: auth)) resp = await run();
     if (kDebugMode) debugPrint('API POST(text) $uri -> ${resp.statusCode}');
     if (resp.statusCode >= 200 && resp.statusCode < 300) return resp.body;
     _handleAuthFailure(resp.statusCode, _errorCode(resp.body), auth: auth);
@@ -198,6 +268,19 @@ class ApiClient {
     throw ApiException(msg, statusCode: resp.statusCode);
   }
 
+  /// GET that returns the raw response body (decoded as UTF-8) instead of
+  /// JSON — used for server-built CSV exports such as /users/exportCampaign.
+  Future<String> getText(String path, {Map<String, dynamic>? query, bool auth = true}) async {
+    await _ensureFreshToken(auth);
+    final uri = _uri(path, query);
+    var resp = await http.get(uri, headers: _headers(auth: auth));
+    if (await _renewAfterExpired(_errorCode(resp.body), auth: auth)) resp = await http.get(uri, headers: _headers(auth: auth));
+    if (kDebugMode) debugPrint('API GET(text) $uri -> ${resp.statusCode}');
+    if (resp.statusCode >= 200 && resp.statusCode < 300) return utf8.decode(resp.bodyBytes, allowMalformed: true);
+    _handleAuthFailure(resp.statusCode, _errorCode(resp.body), auth: auth);
+    throw ApiException('Request failed (${resp.statusCode})', statusCode: resp.statusCode);
+  }
+
   /// Multipart upload of [bytes] under form field [field]; returns decoded JSON.
   Future<dynamic> uploadFile(
     String path, {
@@ -207,17 +290,22 @@ class ApiClient {
     String? contentType,
     bool auth = true,
   }) async {
+    await _ensureFreshToken(auth);
     final uri = _uri(path);
-    final req = http.MultipartRequest('POST', uri);
-    if (auth && session.token != null) req.headers['Authorization'] = 'Bearer ${session.token}';
-    final mf = http.MultipartFile.fromBytes(
-      field,
-      bytes,
-      filename: filename,
-      contentType: contentType != null ? MediaType.parse(contentType) : null,
-    );
-    req.files.add(mf);
-    final resp = await http.Response.fromStream(await req.send());
+    Future<http.Response> run() async {
+      final req = http.MultipartRequest('POST', uri);
+      if (auth && session.token != null) req.headers['Authorization'] = 'Bearer ${session.token}';
+      req.files.add(http.MultipartFile.fromBytes(
+        field,
+        bytes,
+        filename: filename,
+        contentType: contentType != null ? MediaType.parse(contentType) : null,
+      ));
+      return http.Response.fromStream(await req.send());
+    }
+
+    var resp = await run();
+    if (await _renewAfterExpired(_errorCode(resp.body), auth: auth)) resp = await run();
     if (kDebugMode) debugPrint('API UPLOAD $uri -> ${resp.statusCode} body=${resp.body.length > 200 ? resp.body.substring(0, 200) : resp.body}');
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return resp.body.isEmpty ? null : jsonDecode(resp.body);
@@ -233,28 +321,25 @@ class ApiClient {
     Map<String, dynamic>? query,
     bool auth = true,
     Map<String, String>? extraHeaders,
+    bool webHeaders = false,
   }) async {
-    if (auth && session.token != null && session.token!.isNotEmpty && session.isSessionExpired) {
-      handleSessionExpired();
-      throw ApiException('Session expired. Please sign in again.', statusCode: 401);
-    }
+    await _ensureFreshToken(auth);
     final uri = _uri(path, query);
     try {
-      final headers = _headers(auth: auth, extraHeaders: extraHeaders);
       final encoded = body == null ? null : jsonEncode(body);
-      late http.Response resp;
-      switch (method) {
-        case 'GET':
-          resp = await http.get(uri, headers: headers);
-        case 'POST':
-          resp = await http.post(uri, headers: headers, body: encoded);
-        case 'PATCH':
-          resp = await http.patch(uri, headers: headers, body: encoded);
-        case 'PUT':
-          resp = await http.put(uri, headers: headers, body: encoded);
-        case 'DELETE':
-          resp = await http.delete(uri, headers: headers, body: encoded);
+      Future<http.Response> run() {
+        final headers = _headers(auth: auth, extraHeaders: extraHeaders, webHeaders: webHeaders);
+        return switch (method) {
+          'GET' => http.get(uri, headers: headers),
+          'POST' => http.post(uri, headers: headers, body: encoded),
+          'PATCH' => http.patch(uri, headers: headers, body: encoded),
+          'PUT' => http.put(uri, headers: headers, body: encoded),
+          _ => http.delete(uri, headers: headers, body: encoded),
+        };
       }
+
+      var resp = await run();
+      if (await _renewAfterExpired(_errorCode(resp.body), auth: auth)) resp = await run();
 
       if (kDebugMode) {
         debugPrint('API $method $uri -> ${resp.statusCode}\nRequest: ${_redact(encoded)}\nResponse: ${resp.body}');

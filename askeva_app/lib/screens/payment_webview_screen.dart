@@ -6,6 +6,8 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import '../widgets/common.dart' show GlassIconButton;
+import '../widgets/proto_ui.dart';
 
 /// Renders the payment-gateway HTML returned by /payments/addWallet (or any
 /// other PayU-style checkout page) inside the app, instead of handing off to
@@ -151,34 +153,54 @@ class _PaymentWebViewScreenState extends State<PaymentWebViewScreen> {
     final isUpi = scheme == 'upi' || (_externalSchemes.contains(scheme) && scheme != 'whatsapp' && scheme != 'market');
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(isUpi ? 'No UPI app found' : 'Can\'t open this option',
-            style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text(
-          isUpi
-              ? 'No UPI app on this phone can take the payment. Install Google Pay, PhonePe, Paytm or BHIM, '
-                  'or go back and pay with UPI ID, card or net banking.'
-              : 'No app on this phone can open this payment option. Please go back and choose another one.',
-          style: AppText.poppins(size: 13.5, color: AppColors.ink2),
+      // `.dlg`: r24 card, heading-font title, soft + primary buttons.
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(isUpi ? 'No UPI app found' : 'Can\'t open this option',
+                  style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+              const SizedBox(height: 12),
+              Text(
+                isUpi
+                    ? 'No UPI app on this phone can take the payment. Install Google Pay, PhonePe, Paytm or BHIM, '
+                        'or go back and pay with UPI ID, card or net banking.'
+                    : 'No app on this phone can open this payment option. Please go back and choose another one.',
+                style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5),
+              ),
+              const SizedBox(height: 18),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ProtoButton.soft(
+                    'Cancel payment',
+                    small: true,
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _finish();
+                    },
+                  ),
+                  ProtoButton(
+                    'Choose another option',
+                    small: true,
+                    onTap: () async {
+                      Navigator.of(ctx).pop();
+                      if (await _controller.canGoBack()) await _controller.goBack();
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _finish();
-            },
-            child: const Text('Cancel payment'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.evaGreen),
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              if (await _controller.canGoBack()) await _controller.goBack();
-            },
-            child: const Text('Choose another option'),
-          ),
-        ],
       ),
     );
   }
@@ -203,30 +225,42 @@ class _PaymentWebViewScreenState extends State<PaymentWebViewScreen> {
       },
       child: Scaffold(
         backgroundColor: Colors.white,
-        appBar: AppBar(
-          backgroundColor: AppColors.evaGreen,
-          foregroundColor: Colors.white,
-          elevation: 0,
-          leading: IconButton(
-            icon: const Icon(Icons.close_rounded),
-            onPressed: _finish,
-          ),
-          title: Text(widget.title, style: AppText.poppins(size: 16, weight: FontWeight.w700, color: Colors.white)),
-          actions: [
-            IconButton(
-              icon: const Icon(Icons.refresh_rounded),
-              onPressed: () => _controller.reload(),
+        body: Column(
+          children: [
+            // `.webpanel` bar: close, title, reload on the brand gradient.
+            Container(
+              width: double.infinity,
+              decoration: const BoxDecoration(gradient: AppColors.evaGradient),
+              padding: EdgeInsets.fromLTRB(6, MediaQuery.of(context).padding.top + 2, 6, 8),
+              child: Row(
+                children: [
+                  GlassIconButton(icon: Icons.close_rounded, onTap: _finish, tooltip: 'Close'),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.sans(size: 16, weight: FontWeight.w800, color: Colors.white).copyWith(shadows: GlassIconButton.onGreenShadow),
+                    ),
+                  ),
+                  GlassIconButton(icon: Icons.refresh_rounded, onTap: () => _controller.reload(), tooltip: 'Reload'),
+                ],
+              ),
+            ),
+            Expanded(
+              child: SafeArea(
+                top: false,
+                child: Stack(
+                  children: [
+                    WebViewWidget(controller: _controller),
+                    if (_loading)
+                      const Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
+                  ],
+                ),
+              ),
             ),
           ],
-        ),
-        body: SafeArea(
-          child: Stack(
-            children: [
-              WebViewWidget(controller: _controller),
-              if (_loading)
-                const Center(child: CircularProgressIndicator(color: AppColors.evaGreen)),
-            ],
-          ),
         ),
       ),
     );

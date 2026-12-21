@@ -8,6 +8,7 @@ import '../screens/payment_webview_screen.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'dashboard_sheets.dart' show appToast;
+import 'proto_ui.dart';
 
 /// Web subscription catalog (subscription.js `plans`) — per-term INR prices.
 const Map<String, Map<int, int>> kPlanPrices = {
@@ -154,117 +155,68 @@ class _RenewPlanSheetState extends State<_RenewPlanSheet> with _PlanPayment<_Ren
     final exp = DateTime(now.year, now.month + _termMonths[_option], now.day);
     final newExpiry = '${exp.day} ${_renewMonths[exp.month - 1]} ${exp.year}';
     return Container(
-      decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom),
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 14, 8),
-            child: Row(
-              children: [
-                Text('Renew Plan', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-                const Spacer(),
-                InkWell(
-                  onTap: () => Navigator.of(context).pop(),
-                  child: Container(
-                    width: 30, height: 30, alignment: Alignment.center,
-                    decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(9)),
-                    child: const Icon(Icons.close_rounded, size: 17, color: AppColors.ink2),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1, color: AppColors.line),
+          const ProtoSheetHandle(),
+          ProtoSheetHeader('Renew $_planTitle', onClose: () => Navigator.of(context).pop()),
           Flexible(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
               shrinkWrap: true,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 40, height: 40, alignment: Alignment.center,
-                      decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(11)),
-                      child: const Icon(Icons.refresh_rounded, size: 20, color: AppColors.evaGreenDeep),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Renew $_planTitle', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
-                          Text('Extend your current plan — your tier and features stay the same.', style: AppText.poppins(size: 12, weight: FontWeight.w500, color: AppColors.ink3, height: 1.35)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
+                Text('Extend your current plan — your tier and features stay the same.', style: _t3),
+                const SizedBox(height: 12),
                 for (final (i, o) in _options.indexed) ...[
                   _optionRow(i, o.months, o.perMo, o.total, o.save),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                 ],
-                const SizedBox(height: 8),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Total payable', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-                          Text('New expiry · $newExpiry', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                        ],
-                      ),
-                    ),
-                    Text(total, style: AppText.poppins(size: 20, weight: FontWeight.w800, color: AppColors.ink)),
-                  ],
+                // Total payable / New expiry (`kv` rows on a page-coloured card)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface2,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFFE9EFE6)),
+                  ),
+                  child: Column(
+                    children: [
+                      _kv('Total payable', total),
+                      _kv('New expiry', newExpiry, last: true),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 16),
-                Text('Payment Method', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(child: _methodCard(0, Icons.account_balance_wallet_outlined, 'Wallet', 'Use AskEva balance')),
-                    const SizedBox(width: 12),
-                    Expanded(child: _methodCard(1, Icons.credit_card_rounded, 'Online Payment', 'Card / Netbanking')),
-                  ],
+                const SizedBox(height: 12),
+                Text('Payment Method', style: _h(17)),
+                const SizedBox(height: 12),
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: _methodCard(0, Icons.account_balance_wallet_outlined, 'Wallet', 'Use AskEva balance')),
+                      const SizedBox(width: 12),
+                      Expanded(child: _methodCard(1, Icons.credit_card_rounded, 'Online Payment', 'Card / Netbanking')),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
           Padding(
-            padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).padding.bottom + 16),
-            child: SizedBox(
-              width: double.infinity,
-              child: DecoratedBox(
-                decoration: BoxDecoration(gradient: AppColors.evaGradient, borderRadius: BorderRadius.circular(14)),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: _busy
-                        ? null
-                        : () {
-                            final term = _terms[_option];
-                            _method == 0 ? _payWallet(_planKey, term) : _payOnline(_planKey, term);
-                          },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(Icons.lock_outline_rounded, size: 18, color: Colors.white),
-                          const SizedBox(width: 8),
-                          Text('Pay $total & Renew', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: Colors.white)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+            padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.of(context).padding.bottom + 16),
+            child: ProtoButton(
+              'Pay $total & Renew',
+              icon: Icons.lock_outline_rounded,
+              block: true,
+              onTap: _busy
+                  ? null
+                  : () {
+                      final term = _terms[_option];
+                      _method == 0 ? _payWallet(_planKey, term) : _payOnline(_planKey, term);
+                    },
             ),
           ),
         ],
@@ -272,49 +224,63 @@ class _RenewPlanSheetState extends State<_RenewPlanSheet> with _PlanPayment<_Ren
     );
   }
 
-  Widget _optionRow(int i, String months, String perMo, String total, String? save) {
-    final active = _option == i;
-    return GestureDetector(
-      onTap: () => setState(() => _option = i),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-        decoration: BoxDecoration(
-          color: active ? AppColors.evaGreen50 : AppColors.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: active ? AppColors.evaGreen : AppColors.line, width: active ? 1.6 : 1),
-        ),
+  Widget _kv(String k, String v, {bool last = false}) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(border: last ? null : const Border(bottom: BorderSide(color: AppColors.line2))),
         child: Row(
           children: [
-            Container(
-              width: 20, height: 20,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: active ? AppColors.evaGreen : AppColors.ink4, width: 2),
-                color: active ? AppColors.evaGreen : Colors.transparent,
-              ),
-              child: active ? const Icon(Icons.circle, size: 8, color: Colors.white) : null,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  Text(months, style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-                  const SizedBox(width: 6),
-                  Flexible(child: Text(perMo, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3))),
-                ],
-              ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(total, style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-                if (save != null) Text(save, style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-              ],
-            ),
+            Expanded(child: Text(k, style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink3))),
+            Text(v, style: AppText.sans(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
           ],
         ),
+      );
+
+  /// `.opt`: radio, months + per-month line, the price; the 12-month option
+  /// carries the lime "BEST VALUE" tag.
+  Widget _optionRow(int i, String months, String perMo, String total, String? save) {
+    final active = _option == i;
+    final best = i == _termMonths.length - 1;
+    return GestureDetector(
+      onTap: () => setState(() => _option = i),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.all(14),
+            decoration: _optDeco(active),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _Radio(active),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(months, style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                      const SizedBox(height: 2),
+                      Text(perMo, maxLines: 1, overflow: TextOverflow.ellipsis, style: _t3),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(total, style: AppText.display(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
+                    if (save != null) Text(save, style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: AppColors.evaGreenDark)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (best)
+            const Positioned(
+              top: -9,
+              right: 12,
+              child: _Tag('BEST VALUE', bg: AppColors.evaLimeGlow, fg: AppColors.ink),
+            ),
+        ],
       ),
     );
   }
@@ -323,31 +289,70 @@ class _RenewPlanSheetState extends State<_RenewPlanSheet> with _PlanPayment<_Ren
     final active = _method == i;
     return GestureDetector(
       onTap: () => setState(() => _method = i),
-      child: Container(
-        padding: const EdgeInsets.all(13),
-        decoration: BoxDecoration(
-          color: active ? AppColors.evaGreen50 : AppColors.surface,
-          borderRadius: BorderRadius.circular(13),
-          border: Border.all(color: active ? AppColors.evaGreen : AppColors.line, width: active ? 1.6 : 1),
-        ),
-        child: Row(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.all(14),
+        decoration: _optDeco(active),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, size: 19, color: active ? AppColors.evaGreenDeep : AppColors.ink3),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-                  Text(sub, style: AppText.poppins(size: 10.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                ],
-              ),
-            ),
+            Icon(icon, size: 20, color: AppColors.ink),
+            const SizedBox(height: 6),
+            Text(title, style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+            const SizedBox(height: 6),
+            Text(sub, style: _t3),
           ],
         ),
       ),
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// New-UI pieces shared by the renew and plans sheets (`.opt`, `.radio`, tags).
+// ---------------------------------------------------------------------------
+
+TextStyle get _t3 => AppText.sans(size: 11.5, weight: FontWeight.w500, color: AppColors.ink3);
+TextStyle _h(double size) => AppText.display(size: size, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink);
+
+/// `.opt` / `.opt.on`: 1.5px hairline, r18; selected = green edge, tint, ring.
+BoxDecoration _optDeco(bool on) => BoxDecoration(
+      color: on ? const Color(0xFFF5FBEE) : Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: on ? AppColors.evaGreen : AppColors.line, width: 1.5),
+      boxShadow: on ? const [BoxShadow(color: Color(0x2456C221), spreadRadius: 3)] : null,
+    );
+
+/// `.radio`: a 20px ring, filled centre when on.
+class _Radio extends StatelessWidget {
+  final bool on;
+  const _Radio(this.on);
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 20,
+        height: 20,
+        margin: const EdgeInsets.only(top: 2),
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: on ? AppColors.evaGreen : const Color(0xFFC9C4B5), width: 2),
+        ),
+        child: on ? const DecoratedBox(decoration: BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle)) : null,
+      );
+}
+
+/// A small pill tag pinned over a card's top edge ("BEST VALUE", "RECOMMENDED").
+class _Tag extends StatelessWidget {
+  final String text;
+  final Color bg;
+  final Color fg;
+  const _Tag(this.text, {required this.bg, required this.fg});
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
+        child: Text(text, style: AppText.sans(size: 9.5, weight: FontWeight.w800, color: fg)),
+      );
 }
 
 // ---------------------------------------------------------------------------
@@ -435,52 +440,47 @@ class _PlansSheetState extends State<_PlansSheet> with _PlanPayment<_PlansSheet>
   @override
   Widget build(BuildContext context) {
     final plans = _plans;
+    final enabled = _selected != null && !_busy;
     return Container(
-      decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.9),
+      decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+      constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.88),
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 14, 6),
-            child: Row(
-              children: [
-                Expanded(child: Text(widget.isRenewal ? 'Renew Your Plan' : 'Choose a Plan', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink))),
-                InkWell(
-                  onTap: () => Navigator.of(context).pop(),
-                  child: Container(width: 30, height: 30, alignment: Alignment.center, decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(9)), child: const Icon(Icons.close_rounded, size: 17, color: AppColors.ink2)),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1, color: AppColors.line),
+          const ProtoSheetHandle(),
+          ProtoSheetHeader(widget.isRenewal ? 'Renew Your Plan' : 'Choose a Plan', onClose: () => Navigator.of(context).pop()),
           Flexible(
             child: _topTierAlready
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 30, 24, 30),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.workspace_premium_rounded, size: 40, color: AppColors.evaGreenDeep),
-                      const SizedBox(height: 12),
-                      Text("You're on our top plan", style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-                      const SizedBox(height: 6),
-                      Text('Contact support@askeva.io for customized solutions and plan adjustments.', textAlign: TextAlign.center, style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3, height: 1.4)),
-                    ]),
+                ? const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    child: ProtoEmptyState(
+                      icon: Icons.workspace_premium_rounded,
+                      title: "You're on our top plan",
+                      subtitle: 'Contact support@askeva.io for customized solutions and plan adjustments.',
+                    ),
                   )
                 : ListView(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
                     shrinkWrap: true,
                     children: [
                       _termTabs(),
-                      const SizedBox(height: 18),
-                      for (final p in plans) ...[_planCard(p), const SizedBox(height: 14)],
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 12),
+                      for (final p in plans) ...[_planCard(p), const SizedBox(height: 12)],
                       Row(children: [
-                        Expanded(child: _payButton('Pay with Wallet', Icons.account_balance_wallet_rounded, () => _payWallet(_selected!, _term))),
-                        const SizedBox(width: 12),
-                        Expanded(child: _payButton('Pay Online', Icons.credit_card_rounded, () => _payOnline(_selected!, _term))),
+                        Expanded(
+                          child: ProtoButton.outline('Pay with Wallet',
+                              icon: Icons.account_balance_wallet_outlined, block: true, onTap: enabled ? () => _payWallet(_selected!, _term) : null),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: ProtoButton('Pay Online',
+                              icon: Icons.credit_card_rounded, block: true, onTap: enabled ? () => _payOnline(_selected!, _term) : null),
+                        ),
                       ]),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 12),
+                      Text('Compare features', style: _h(15)),
+                      const SizedBox(height: 12),
                       _featuresTable(plans),
                     ],
                   ),
@@ -490,96 +490,83 @@ class _PlansSheetState extends State<_PlansSheet> with _PlanPayment<_PlansSheet>
     );
   }
 
+  /// Term tabs (`segTabs` → text tabs with a short green bar).
   Widget _termTabs() {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(12)),
-      child: Row(
-        children: [
-          for (final t in const ['3month', '6month', 'yearly'])
-            Expanded(
-              child: GestureDetector(
-                onTap: () => setState(() => _term = t),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 9),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: _term == t ? Colors.white : Colors.transparent,
-                    borderRadius: BorderRadius.circular(9),
-                    border: _term == t ? Border.all(color: AppColors.evaGreen) : null,
-                  ),
-                  child: Text(_termLabel(t), style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: _term == t ? AppColors.evaGreenDeep : AppColors.ink3)),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _planCard(String name) {
-    final meta = kPlanMeta[name]!;
-    final price = kPlanPrices[name]![_termMonthsOf(_term)]!;
-    final sel = _selected == name;
-    return GestureDetector(
-      onTap: () => setState(() => _selected = name),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: sel ? AppColors.evaGreen : AppColors.line, width: sel ? 1.8 : 1),
-          boxShadow: AppColors.shadowXs,
-        ),
-        child: Column(
-          children: [
-            if (meta.popular)
-              Align(
-                alignment: Alignment.centerRight,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
-                  decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(16)),
-                  child: Text('RECOMMENDED', style: AppText.poppins(size: 9.5, weight: FontWeight.w800, color: Colors.white, letterSpacing: 0.4)),
-                ),
-              ),
-            Text(_cap(name), style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 8),
-            Text(inr(price), style: AppText.poppins(size: 30, weight: FontWeight.w800, color: AppColors.ink, letterSpacing: -0.5)),
-            const SizedBox(height: 4),
-            Text('Billing Period ${_termLabel(_term)}', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-            const SizedBox(height: 10),
-            Text(meta.desc, textAlign: TextAlign.center, style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3, height: 1.4)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _payButton(String label, IconData icon, Future<void> Function() onTap) {
-    final enabled = _selected != null && !_busy;
-    return Opacity(
-      opacity: enabled ? 1 : 0.5,
-      child: DecoratedBox(
-        decoration: BoxDecoration(gradient: AppColors.evaGradient, borderRadius: BorderRadius.circular(13)),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(13),
-            onTap: enabled ? () => onTap() : null,
+    return Row(
+      children: [
+        for (final t in const ['3month', '6month', 'yearly']) ...[
+          GestureDetector(
+            onTap: () => setState(() => _term = t),
+            behavior: HitTestBehavior.opaque,
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 13),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              padding: const EdgeInsets.only(top: 6, right: 18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(icon, size: 17, color: Colors.white),
-                  const SizedBox(width: 7),
-                  Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white))),
+                  Text(_termLabel(t),
+                      style: AppText.display(size: 14, weight: FontWeight.w600, letterSpacing: -0.2, color: _term == t ? AppColors.ink : AppColors.ink4)),
+                  const SizedBox(height: 9),
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 250),
+                    height: 3,
+                    width: _term == t ? 28 : 0,
+                    decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(3)),
+                  ),
+                  const SizedBox(height: 3),
                 ],
               ),
             ),
           ),
-        ),
+        ],
+      ],
+    );
+  }
+
+  /// `.opt`: radio + plan name (+ "Current"), the description and the price;
+  /// the popular plan carries the green "RECOMMENDED" tag.
+  Widget _planCard(String name) {
+    final meta = kPlanMeta[name]!;
+    final price = kPlanPrices[name]![_termMonthsOf(_term)]!;
+    final sel = _selected == name;
+    final per = _term == 'yearly' ? 'year' : _termLabel(_term).toLowerCase();
+    return GestureDetector(
+      onTap: () => setState(() => _selected = name),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: _optDeco(sel).copyWith(
+              border: Border.all(color: sel || meta.popular ? AppColors.evaGreen : AppColors.line, width: 1.5),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  _Radio(sel),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(_cap(name), style: AppText.sans(size: 15, weight: FontWeight.w800, color: AppColors.ink))),
+                  if (name == widget.currentPlan.toLowerCase()) const ProtoPill('Current'),
+                ]),
+                const SizedBox(height: 6),
+                Text(meta.desc, style: _t3),
+                const SizedBox(height: 6),
+                Text.rich(TextSpan(children: [
+                  TextSpan(text: inr(price), style: AppText.display(size: 21, weight: FontWeight.w600, letterSpacing: -0.2, color: AppColors.ink)),
+                  TextSpan(text: ' / $per', style: _t3),
+                ])),
+              ],
+            ),
+          ),
+          if (meta.popular)
+            const Positioned(
+              top: -9,
+              right: 12,
+              child: _Tag('RECOMMENDED', bg: AppColors.evaGreen, fg: Colors.white),
+            ),
+        ],
       ),
     );
   }
@@ -589,35 +576,51 @@ class _PlansSheetState extends State<_PlansSheet> with _PlanPayment<_PlansSheet>
     Object valFor(String planName, (String, Object, Object, Object) f) =>
         switch (planName) { 'standard' => f.$2, 'enterprises' => f.$3, _ => f.$4 };
     final show = _selected != null ? [_selected!] : plans;
+    final th = AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3);
     return Container(
-      decoration: BoxDecoration(border: Border.all(color: AppColors.line), borderRadius: BorderRadius.circular(12)),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xFFE9EFE6)),
+        borderRadius: BorderRadius.circular(20),
+      ),
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           Container(
-            color: AppColors.surface2,
+            decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
             child: Row(children: [
-              Expanded(flex: 5, child: Padding(padding: const EdgeInsets.all(12), child: Text('Features', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink)))),
-              for (final p in show) Expanded(flex: 3, child: Padding(padding: const EdgeInsets.all(12), child: Text(_cap(p), textAlign: TextAlign.center, style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep)))),
+              Expanded(flex: 5, child: Padding(padding: const EdgeInsets.fromLTRB(12, 12, 6, 10), child: Text('Features', style: th))),
+              for (final p in show)
+                Expanded(flex: 3, child: Padding(padding: const EdgeInsets.fromLTRB(4, 12, 4, 10), child: FittedBox(fit: BoxFit.scaleDown, child: Text(_cap(p), maxLines: 1, style: th)))),
             ]),
           ),
           for (final (i, f) in kPlanFeatures.indexed)
             Container(
-              color: i.isEven ? AppColors.surface : AppColors.surface2,
+              decoration: BoxDecoration(
+                border: i == kPlanFeatures.length - 1 ? null : const Border(bottom: BorderSide(color: AppColors.line2)),
+              ),
               child: Row(
                 children: [
-                  Expanded(flex: 5, child: Padding(padding: const EdgeInsets.all(12), child: Text(f.$1, style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink2)))),
+                  Expanded(
+                    flex: 5,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                      child: Text(f.$1, style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink)),
+                    ),
+                  ),
                   for (final p in show)
                     Expanded(
                       flex: 3,
                       child: Padding(
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(10),
                         child: Builder(builder: (_) {
                           final v = valFor(p, f);
                           if (v is bool) {
-                            return Icon(v ? Icons.check_rounded : Icons.remove_rounded, size: 16, color: v ? AppColors.evaGreenDeep : AppColors.ink4);
+                            return v
+                                ? const Icon(Icons.check_rounded, size: 16, color: AppColors.evaGreen)
+                                : Text('−', textAlign: TextAlign.center, style: _t3);
                           }
-                          return Text('$v', textAlign: TextAlign.center, style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink));
+                          return Text('$v', textAlign: TextAlign.center, style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink));
                         }),
                       ),
                     ),
@@ -656,15 +659,32 @@ mixin _PlanPayment<T extends StatefulWidget> on State<T> {
   Future<bool> _confirm(String body) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (_) => AlertDialog(
+      // `.dlg`: r24, heading font title, soft Cancel and primary Confirm.
+      builder: (dctx) => Dialog(
         backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(isRenewal ? 'Confirm Renewal' : 'Confirm Upgrade', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text(body, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5)),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.danger))),
-          TextButton(onPressed: () => Navigator.of(context).pop(true), child: Text('Confirm', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep))),
-        ],
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(isRenewal ? 'Confirm Renewal' : 'Confirm Upgrade', style: _h(19)),
+              const SizedBox(height: 12),
+              Text(body, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5)),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(dctx).pop(false)),
+                  const SizedBox(width: 8),
+                  ProtoButton('Confirm', small: true, onTap: () => Navigator.of(dctx).pop(true)),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
     return ok ?? false;

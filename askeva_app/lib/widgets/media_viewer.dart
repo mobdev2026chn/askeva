@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' show md5;
@@ -18,7 +19,9 @@ enum MediaKind { image, video, document }
 /// full-screen zoomable viewer, videos in a full-screen player, documents
 /// downloaded and shown in the phone's file preview (Quick Look on iOS, the
 /// default viewer app on Android).
-Future<void> openMedia(BuildContext context, String url, {required MediaKind kind, String fileName = ''}) async {
+/// [showDownload]: false hides the viewer's download button (the QR Code
+/// screen keeps Download in its history only).
+Future<void> openMedia(BuildContext context, String url, {required MediaKind kind, String fileName = '', bool showDownload = true}) async {
   if (url.isEmpty) return;
   final name = fileName.isNotEmpty ? fileName : mediaFileName(url);
   switch (kind) {
@@ -28,7 +31,7 @@ Future<void> openMedia(BuildContext context, String url, {required MediaKind kin
         transitionDuration: const Duration(milliseconds: 200),
         reverseTransitionDuration: const Duration(milliseconds: 150),
         pageBuilder: (_, _, _) => kind == MediaKind.image
-            ? _ImageViewer(url: url, fileName: name)
+            ? _ImageViewer(url: url, fileName: name, showDownload: showDownload)
             : _VideoViewer(url: url, fileName: name),
         transitionsBuilder: (_, anim, _, child) => FadeTransition(opacity: anim, child: child),
       ));
@@ -39,7 +42,6 @@ Future<void> openMedia(BuildContext context, String url, {required MediaKind kin
 
 /// The file name in a media URL. Uploads are stored as
 /// `<ISO timestamp>Z-<original name>`, so the part after "Z-" is kept.
-@visibleForTesting
 String mediaFileName(String url) {
   final uri = Uri.tryParse(url);
   if (uri == null || uri.pathSegments.isEmpty) return 'file';
@@ -71,17 +73,32 @@ Future<void> _openDocument(BuildContext context, String url, String name) async 
     barrierDismissible: false,
     builder: (_) => PopScope(
       canPop: false,
+      // The new UI's dialog card: the title in the heading font, a spinner
+      // beside the file name.
       child: Center(
-        child: Material(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.6, color: AppColors.evaGreen)),
-              const SizedBox(height: 14),
-              Text('Opening document…', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
-            ]),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Material(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(24),
+            elevation: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 340),
+              child: Padding(
+                padding: const EdgeInsets.all(22),
+                child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Opening document…', style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+                  const SizedBox(height: 12),
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.evaGreen)),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2)),
+                    ),
+                  ]),
+                ]),
+              ),
+            ),
           ),
         ),
       ),
@@ -111,6 +128,16 @@ Future<void> _openDocument(BuildContext context, String url, String name) async 
 /// Copies [file] to where the chat exports go: Downloads on Android, the
 /// app's Documents folder (Files › AskEva) on iOS. Returns where, for a toast.
 Future<String> _saveToDevice(File file, String name) async {
+  await file.copy((await _downloadTarget(name)).path);
+  return _downloadPlace;
+}
+
+/// Where a download lands, for toasts.
+String get _downloadPlace => Platform.isIOS ? 'Files › AskEva' : 'Downloads';
+
+/// A new file in Downloads (Android) or the app's Documents folder (iOS)
+/// that doesn't overwrite an earlier one: photo.jpg → photo (1).jpg.
+Future<File> _downloadTarget(String name) async {
   Directory? dir;
   if (Platform.isAndroid) {
     final publicDownload = Directory('/storage/emulated/0/Download');
@@ -120,7 +147,6 @@ Future<String> _saveToDevice(File file, String name) async {
   }
   dir ??= await getApplicationDocumentsDirectory();
 
-  // Don't overwrite an earlier file with the same name: photo.jpg → photo (1).jpg
   final safe = _safeName(name);
   final dot = safe.lastIndexOf('.');
   final base = dot > 0 ? safe.substring(0, dot) : safe;
@@ -129,9 +155,55 @@ Future<String> _saveToDevice(File file, String name) async {
   for (var n = 1; await target.exists(); n++) {
     target = File('${dir.path}/$base ($n)$ext');
   }
-  await file.copy(target.path);
-  return Platform.isIOS ? 'Files › AskEva' : 'Downloads';
+  return target;
 }
+
+/// Downloads [bytes] as [name] straight to the phone, with no save dialog,
+/// as a browser download does (Downloads on Android, Files › AskEva on
+/// iOS). If Downloads can't be written, the app's own folder is used.
+/// Returns the saved file and where it went.
+Future<({File file, String place})> saveBytesToDownloads(List<int> bytes, String name) async {
+  try {
+    final target = await _downloadTarget(name);
+    await target.writeAsBytes(bytes, flush: true);
+    return (file: target, place: _downloadPlace);
+  } catch (_) {
+    final dir = await getApplicationDocumentsDirectory();
+    final file = File('${dir.path}/${_safeName(name)}');
+    await file.writeAsBytes(bytes, flush: true);
+    return (file: file, place: Platform.isIOS ? 'Files › AskEva' : 'the app folder');
+  }
+}
+
+/// Saves [csv] as [fileName] (Downloads when the phone allows it, else the
+/// app's folder) and opens it as a spreadsheet. A UTF-8 mark lets Excel and
+/// Sheets read names in any language. When no spreadsheet app is installed it
+/// opens as plain text; when nothing can open it, the toast says where it is.
+/// Returns false when saving failed.
+Future<bool> saveAndOpenCsv(BuildContext context, String csv, String fileName, {String? doneMessage}) async {
+  final ({File file, String place}) saved;
+  try {
+    final text = csv.startsWith('\uFEFF') ? csv : '\uFEFF$csv';
+    saved = await saveBytesToDownloads(utf8.encode(text), fileName);
+  } catch (_) {
+    if (context.mounted) appToast(context, 'Export failed. Please try again.', isError: true);
+    return false;
+  }
+  final shownName = saved.file.uri.pathSegments.last;
+  if (context.mounted) appToast(context, doneMessage ?? 'Saved to ${saved.place}: $shownName', isSuccess: true);
+  // The file is saved: a viewer that won't open doesn't undo that.
+  try {
+    var result = await OpenFilex.open(saved.file.path, type: 'text/csv');
+    if (result.type == ResultType.noAppToOpen) result = await OpenFilex.open(saved.file.path, type: 'text/plain');
+    if (result.type != ResultType.done && context.mounted) {
+      appToast(context, 'Saved to ${saved.place}: $shownName. Install Google Sheets or Excel to open it.', isError: true);
+    }
+  } catch (_) {}
+  return true;
+}
+
+/// The sample contacts file offered by Contacts and Leads › "Sample CSV".
+const kSampleContactsCsvUrl = 'https://askeva.blr1.cdn.digitaloceanspaces.com/Samplecontact.csv';
 
 /// Saves the file at [url] to the phone (see [_saveToDevice]), with toasts.
 Future<void> downloadMedia(BuildContext context, String url, {String fileName = ''}) async {
@@ -153,8 +225,9 @@ class _ViewerFrame extends StatelessWidget {
   final String fileName;
   final Widget child;
   final bool showBars;
+  final bool showDownload;
 
-  const _ViewerFrame({required this.url, required this.fileName, required this.child, this.showBars = true});
+  const _ViewerFrame({required this.url, required this.fileName, required this.child, this.showBars = true, this.showDownload = true});
 
   @override
   Widget build(BuildContext context) {
@@ -184,27 +257,22 @@ class _ViewerFrame extends StatelessWidget {
                     ),
                     child: SafeArea(
                       bottom: false,
+                      // The prototype's viewer row: close, the name, download.
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(4, 4, 4, 16),
+                        padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
                         child: Row(children: [
-                          IconButton(
-                            tooltip: 'Close',
-                            icon: const Icon(Icons.close_rounded, color: Colors.white, size: 26),
-                            onPressed: () => Navigator.of(context).maybePop(),
-                          ),
+                          _ViewerButton(icon: Icons.close_rounded, tooltip: 'Close', onTap: () => Navigator.of(context).maybePop()),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               fileName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: AppText.poppins(size: 14, weight: FontWeight.w600, color: Colors.white),
+                              style: AppText.sans(size: 15, weight: FontWeight.w800, color: Colors.white),
                             ),
                           ),
-                          IconButton(
-                            tooltip: 'Download',
-                            icon: const Icon(Icons.download_rounded, color: Colors.white, size: 24),
-                            onPressed: () => downloadMedia(context, url, fileName: fileName),
-                          ),
+                          if (showDownload)
+                            _ViewerButton(icon: Icons.file_download_outlined, tooltip: 'Download', onTap: () => downloadMedia(context, url, fileName: fileName)),
                         ]),
                       ),
                     ),
@@ -223,7 +291,8 @@ class _ImageViewer extends StatefulWidget {
   final String url;
   final String fileName;
 
-  const _ImageViewer({required this.url, required this.fileName});
+  final bool showDownload;
+  const _ImageViewer({required this.url, required this.fileName, this.showDownload = true});
 
   @override
   State<_ImageViewer> createState() => _ImageViewerState();
@@ -275,6 +344,7 @@ class _ImageViewerState extends State<_ImageViewer> with SingleTickerProviderSta
       url: widget.url,
       fileName: widget.fileName,
       showBars: _bars,
+      showDownload: widget.showDownload,
       child: GestureDetector(
         onTap: () => setState(() => _bars = !_bars),
         onDoubleTapDown: (d) => _doubleTap = d,
@@ -417,10 +487,10 @@ class _VideoViewerState extends State<_VideoViewer> {
                 child: GestureDetector(
                   onTap: _togglePlay,
                   child: Container(
-                    width: 64,
-                    height: 64,
-                    decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.5), shape: BoxShape.circle),
-                    child: Icon(v.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.white, size: 40),
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), shape: BoxShape.circle),
+                    child: Icon(v.isPlaying ? Icons.pause_rounded : Icons.play_arrow_outlined, color: Colors.white, size: 34),
                   ),
                 ),
               ),
@@ -444,9 +514,9 @@ class _VideoViewerState extends State<_VideoViewer> {
                     child: SafeArea(
                       top: false,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
+                        padding: const EdgeInsets.fromLTRB(18, 20, 18, 16),
                         child: Row(children: [
-                          Text(_fmt(v.position), style: AppText.poppins(size: 12, weight: FontWeight.w600, color: Colors.white)),
+                          Text(_fmt(v.position), style: AppText.sans(size: 11, weight: FontWeight.w500, color: Colors.white)),
                           const SizedBox(width: 10),
                           Expanded(
                             child: VideoProgressIndicator(
@@ -455,13 +525,13 @@ class _VideoViewerState extends State<_VideoViewer> {
                               padding: const EdgeInsets.symmetric(vertical: 10),
                               colors: const VideoProgressColors(
                                 playedColor: AppColors.evaGreen,
-                                bufferedColor: Color(0x66FFFFFF),
-                                backgroundColor: Color(0x33FFFFFF),
+                                bufferedColor: Color(0x55FFFFFF),
+                                backgroundColor: Color(0x40FFFFFF),
                               ),
                             ),
                           ),
                           const SizedBox(width: 10),
-                          Text(_fmt(v.duration), style: AppText.poppins(size: 12, weight: FontWeight.w600, color: Colors.white)),
+                          Text(_fmt(v.duration), style: AppText.sans(size: 11, weight: FontWeight.w500, color: Colors.white)),
                         ]),
                       ),
                     ),
@@ -488,15 +558,48 @@ class _ViewerError extends StatelessWidget {
   Widget build(BuildContext context) {
     return Center(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 48, color: Colors.white54),
-        const SizedBox(height: 12),
-        Text(message, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: Colors.white70)),
-        const SizedBox(height: 12),
-        TextButton(
-          onPressed: onRetry,
-          child: Text('Retry', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreen)),
+        Icon(icon, size: 40, color: Colors.white54),
+        const SizedBox(height: 10),
+        Text(message, style: AppText.sans(size: 14, weight: FontWeight.w500, color: Colors.white70)),
+        const SizedBox(height: 14),
+        // A green pill like the new UI's primary button.
+        Material(
+          color: AppColors.evaGreen,
+          shape: const StadiumBorder(),
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: onRetry,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              child: Text('Retry', style: AppText.sans(size: 13, weight: FontWeight.w800, color: Colors.white)),
+            ),
+          ),
         ),
       ]),
+    );
+  }
+}
+
+/// The viewer's `.hbtn`: a 44px round tap area with a 23px white icon.
+class _ViewerButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  const _ViewerButton({required this.icon, required this.tooltip, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(width: 44, height: 44, child: Icon(icon, color: Colors.white, size: 23)),
+        ),
+      ),
     );
   }
 }

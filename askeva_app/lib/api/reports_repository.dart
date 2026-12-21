@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'api_client.dart';
 import 'api_config.dart';
+import 'compose_retrigger.dart';
 import 'session.dart';
 
 
@@ -90,6 +91,9 @@ class BroadcastCampaign {
   final String status;
   final String? templateMessage;
   final bool? reTriggerEnabled;
+  final String wabaNumber;
+  final String templateCategory;
+  final String templateName;
 
   BroadcastCampaign({
     required this.id,
@@ -104,6 +108,9 @@ class BroadcastCampaign {
     required this.status,
     this.templateMessage,
     this.reTriggerEnabled,
+    this.wabaNumber = '',
+    this.templateCategory = '',
+    this.templateName = '',
   });
 
   String get formattedPublishedTime {
@@ -222,6 +229,8 @@ class BroadcastCampaign {
     final rawSubmitted = int.tryParse((json['submitted'] ?? json['total'] ?? 0).toString()) ?? 0;
     final submittedVal = rawSubmitted > 0 ? rawSubmitted : (sentVal + failedVal);
 
+    final templateMap = json['template'] is Map ? (json['template'] as Map).cast<String, dynamic>() : null;
+
     return BroadcastCampaign(
       id: idStr,
       campaignName: parsedName,
@@ -235,6 +244,9 @@ class BroadcastCampaign {
       status: (json['status'] ?? 'Completed').toString(),
       templateMessage: json['message'] ?? json['templateContent'] ?? json['body'],
       reTriggerEnabled: parsedReTrigger,
+      wabaNumber: (json['wabaNumber'] ?? json['waba_number'] ?? json['business_whatsapp'] ?? json['businessWhatsapp'] ?? json['from'] ?? '').toString().trim(),
+      templateCategory: (json['templateCategory'] ?? json['template_category'] ?? templateMap?['category'] ?? json['category'] ?? '').toString().trim(),
+      templateName: (json['templateName'] ?? json['template_name'] ?? templateMap?['name'] ?? templateMap?['templateName'] ?? '').toString().trim(),
     );
   }
 }
@@ -255,6 +267,19 @@ class CampaignDetailRecord {
   /// template broadcasts, otherwise a WhatsApp message (`type`, `text`,
   /// `image`, `interactive`...). The log preview draws it like the web does.
   final Map<String, dynamic> data;
+  final String wabaNumber;
+  final String templateCategory;
+  final String templateName;
+  final String countryCode;
+  final String mobileOnly;
+
+  /// The server's own status word (`data.status`: sent, delivered, read,
+  /// failed…), as the web's report prints it.
+  final String rawStatus;
+
+  /// The contact's reply to the broadcast (`reply`), for the report's
+  /// Reply column.
+  final String replyText;
 
   CampaignDetailRecord({
     required this.sno,
@@ -268,7 +293,18 @@ class CampaignDetailRecord {
     required this.reason,
     this.message,
     this.data = const {},
+    this.wabaNumber = '',
+    this.templateCategory = '',
+    this.templateName = '',
+    this.countryCode = '',
+    this.mobileOnly = '',
+    this.rawStatus = '',
+    this.replyText = '',
   });
+
+  /// The report's Status cell: the server's word when it has one (the web
+  /// prints it as is, e.g. "read"), otherwise the stage in lower case.
+  String get reportStatus => rawStatus.isNotEmpty ? rawStatus : stage.toLowerCase();
 
   /// Furthest delivery stage reached — the single column the web log table ticks.
   String get stage => failed
@@ -336,6 +372,9 @@ class CampaignDetailRecord {
     final reasonText = errorField is Map ? (errorField['title'] ?? errorField['message'] ?? '').toString() : (errorField ?? '').toString();
 
     final replyField = json['reply'];
+    final replyText = replyField is Map
+        ? (replyField['text'] is Map ? (replyField['text'] as Map)['body'] : (replyField['text'] ?? replyField['body'] ?? replyField['message']))?.toString() ?? ''
+        : (replyField is String ? replyField : '');
     final isReplied = !isFailed && (replyField != null && replyField.toString().trim().isNotEmpty || json['replied'] == true || status == 'replied');
 
     String messageText(Map<String, dynamic> d) {
@@ -353,9 +392,12 @@ class CampaignDetailRecord {
       }
     }
 
+    final templateMap = data['template'] is Map ? (data['template'] as Map).cast<String, dynamic>() : null;
+    final contactNo = (data['to'] ?? json['to'] ?? json['contactNumber'] ?? json['mobileNumber'] ?? json['phone'] ?? json['number'] ?? '').toString().trim();
+
     return CampaignDetailRecord(
       sno: '$index',
-      mobileNumber: (data['to'] ?? json['to'] ?? json['mobileNumber'] ?? json['phone'] ?? json['number'] ?? '').toString(),
+      mobileNumber: contactNo,
       failed: isFailed,
       sent: isSent,
       delivered: isDelivered,
@@ -365,6 +407,13 @@ class CampaignDetailRecord {
       reason: reasonText,
       message: data.isNotEmpty ? (messageText(data).isNotEmpty ? messageText(data) : null) : json['message']?.toString(),
       data: data,
+      wabaNumber: (json['wabaNumber'] ?? json['waba_number'] ?? data['wabaNumber'] ?? data['from'] ?? json['from'] ?? '').toString().trim(),
+      templateCategory: (templateMap?['category'] ?? data['templateCategory'] ?? json['templateCategory'] ?? json['category'] ?? data['category'] ?? '').toString().trim(),
+      templateName: (templateMap?['name'] ?? templateMap?['templateName'] ?? data['templateName'] ?? json['templateName'] ?? '').toString().trim(),
+      countryCode: (json['countryCode'] ?? json['country_code'] ?? data['countryCode'] ?? '').toString().trim(),
+      mobileOnly: (json['mobile'] ?? data['mobile'] ?? '').toString().trim(),
+      rawStatus: status,
+      replyText: replyText.trim(),
     );
   }
 }
@@ -551,9 +600,13 @@ class ReportsRepository {
   }
 
   /// Broadcast Logs: every campaign except the ones that came from a schedule,
-  /// which belong to Schedule Reports instead.
-  Future<List<BroadcastCampaign>> fetchBroadcastCampaigns() async {
-    final res = await Future.wait([_fetchAllCampaigns(), _fetchScheduledCampaignIds()]);
+  /// which belong to Schedule Reports instead. [startDate]/[endDate] narrow
+  /// the list on the server, as my.askeva.io does (last 7 days by default).
+  Future<List<BroadcastCampaign>> fetchBroadcastCampaigns({DateTime? startDate, DateTime? endDate}) async {
+    final res = await Future.wait([
+      _fetchAllCampaigns(startDate: startDate, endDate: endDate),
+      _fetchScheduledCampaignIds(),
+    ]);
     final all = res[0] as List<BroadcastCampaign>;
     final scheduledIds = res[1] as Set<String>;
     return all.where((c) => !_isScheduled(c, scheduledIds)).toList();
@@ -564,13 +617,25 @@ class ReportsRepository {
   static bool _isScheduled(BroadcastCampaign c, Set<String> scheduledIds) =>
       scheduledIds.contains(c.id) || scheduledIds.contains(c.campaignName);
 
-  /// GET /v1/campaigns  or  GET /v1/users/campaigns — broadcast and scheduled
-  /// campaigns alike.
-  Future<List<BroadcastCampaign>> _fetchAllCampaigns() async {
+  /// `startDate`/`endDate` query (YYYY-MM-DD) for the report lists, or none
+  /// when either end is missing — as the web's `GetAllCampains` builds it.
+  static Map<String, dynamic>? reportDateQuery(DateTime? startDate, DateTime? endDate) {
+    if (startDate == null || endDate == null) return null;
+    String fmt(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    return {'startDate': fmt(startDate), 'endDate': fmt(endDate)};
+  }
+
+  /// GET /v1/users/campaigns (my.askeva.io's `GetAllCampains`) — broadcast
+  /// and scheduled campaigns alike, with `?startDate=&endDate=` when given.
+  /// Older candidate paths follow. Returns [] when the server answers with no
+  /// campaigns and throws when no path answers at all; it never makes
+  /// campaigns up.
+  Future<List<BroadcastCampaign>> _fetchAllCampaigns({DateTime? startDate, DateTime? endDate}) async {
+    final query = reportDateQuery(startDate, endDate);
     final paths = [
+      '/users/campaigns',
       '/campaigns',
       '${ApiConfig.baseUrl}/v1/campaigns',
-      '/users/campaigns',
       '/users/broadcast-logs',
       '/broadcast-logs',
       '/reports/broadcast-logs',
@@ -580,9 +645,12 @@ class ReportsRepository {
       '${ApiConfig.baseUrl}/v1/users/campaigns',
     ];
 
+    var answered = false;
+    Object? lastError;
     for (final path in paths) {
       try {
-        final res = await client.get(path).timeout(const Duration(seconds: 10));
+        final res = await client.get(path, query: query).timeout(const Duration(seconds: 30));
+        answered = true;
         final raw = _extractList(res);
         if (raw.isNotEmpty) {
           final list = raw.asMap().entries.map((e) => BroadcastCampaign.fromJson(e.value, e.key + 1)).toList();
@@ -595,161 +663,12 @@ class ReportsRepository {
           return list;
         }
       } catch (e) {
+        lastError = e;
         if (kDebugMode) debugPrint('[ReportsRepository] fetchBroadcastCampaigns path $path failed: $e');
       }
     }
-
-    final fallback = [
-      BroadcastCampaign(
-        id: 'c1',
-        campaignName: 'lead-send',
-        publishedTime: '27/07/2026 05:38 PM',
-        submitted: 20,
-        failedUsers: 5,
-        sent: 15,
-        delivered: 15,
-        read: 15,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Lead assignment broadcast message.',
-      ),
-      BroadcastCampaign(
-        id: 'c2',
-        campaignName: 'CAMP-31297',
-        publishedTime: '27/07/2026 04:14 PM',
-        submitted: 1,
-        failedUsers: 0,
-        sent: 1,
-        delivered: 1,
-        read: 1,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Campaign #31297 notification message.',
-      ),
-      BroadcastCampaign(
-        id: 'c3',
-        campaignName: 'CAMP-66716',
-        publishedTime: '27/07/2026 04:05 PM',
-        submitted: 1,
-        failedUsers: 1,
-        sent: 0,
-        delivered: 0,
-        read: 0,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Campaign #66716 notification message.',
-      ),
-      BroadcastCampaign(
-        id: 'c4',
-        campaignName: 'CAMP-27714',
-        publishedTime: '27/07/2026 04:02 PM',
-        submitted: 1,
-        failedUsers: 1,
-        sent: 0,
-        delivered: 0,
-        read: 0,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Campaign #27714 notification message.',
-      ),
-      BroadcastCampaign(
-        id: 'c5',
-        campaignName: 'CAMP-28348',
-        publishedTime: '27/07/2026 03:58 PM',
-        submitted: 1,
-        failedUsers: 1,
-        sent: 0,
-        delivered: 0,
-        read: 0,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Campaign #28348 notification message.',
-      ),
-      BroadcastCampaign(
-        id: 'c6',
-        campaignName: 'नगरम्',
-        publishedTime: '27/07/2026 03:42 PM',
-        submitted: 1,
-        failedUsers: 0,
-        sent: 1,
-        delivered: 1,
-        read: 1,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Nagaram broadcast notification.',
-      ),
-      BroadcastCampaign(
-        id: 'c7',
-        campaignName: 'Order Notify',
-        publishedTime: '27/07/2026 10:56 AM',
-        submitted: 77,
-        failedUsers: 31,
-        sent: 46,
-        delivered: 45,
-        read: 45,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Your order notification update.',
-      ),
-      BroadcastCampaign(
-        id: 'c8',
-        campaignName: 'intervene-send',
-        publishedTime: '24/07/2026 01:15 PM',
-        submitted: 1,
-        failedUsers: 0,
-        sent: 1,
-        delivered: 1,
-        read: 1,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Hello! Thank you for choosing AskEva services.',
-      ),
-      BroadcastCampaign(
-        id: 'c9',
-        campaignName: 'CAMP-41367',
-        publishedTime: '23/07/2026 01:50 PM',
-        submitted: 1,
-        failedUsers: 0,
-        sent: 1,
-        delivered: 1,
-        read: 1,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Special offer inside! Claim your 20% discount today.',
-      ),
-      BroadcastCampaign(
-        id: 'c10',
-        campaignName: 'CAMP-83230',
-        publishedTime: '22/07/2026 08:20 PM',
-        submitted: 1,
-        failedUsers: 1,
-        sent: 0,
-        delivered: 0,
-        read: 0,
-        replied: 0,
-        status: 'Failed',
-        reTriggerEnabled: true,
-        templateMessage: 'Reminder: Your appointment is scheduled for tomorrow.',
-      ),
-    ];
-
-    fallback.sort((a, b) {
-      final dtA = _parseDate(a.publishedTime);
-      final dtB = _parseDate(b.publishedTime);
-      if (dtA != null && dtB != null) return dtB.compareTo(dtA);
-      return 0;
-    });
-
-    return fallback;
+    if (answered) return [];
+    throw lastError ?? ApiException('Could not load campaigns');
   }
 
   /// GET /v1/apiBroadcastChart?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
@@ -787,8 +706,10 @@ class ReportsRepository {
     return _fillDateRange(rawPoints: const [], startDate: start, endDate: end);
   }
 
-  /// GET /v1/users/apiBroadcastReport  or  GET /v1/templates/apiBroadcastReport
-  Future<List<BroadcastCampaign>> fetchApiLogsCampaigns() async {
+  /// GET /v1/users/apiBroadcastReport?startDate=&endDate= (the web's
+  /// `GetAllApiCampaigns`)  or  GET /v1/templates/apiBroadcastReport
+  Future<List<BroadcastCampaign>> fetchApiLogsCampaigns({DateTime? startDate, DateTime? endDate}) async {
+    final query = reportDateQuery(startDate, endDate);
     final paths = [
       '/users/apiBroadcastReport',
       '${ApiConfig.baseUrl}/v1/users/apiBroadcastReport',
@@ -797,90 +718,23 @@ class ReportsRepository {
       '/templates/api-logs',
     ];
 
+    var answered = false;
+    Object? lastError;
     for (final path in paths) {
       try {
-        final res = await client.get(path).timeout(const Duration(seconds: 10));
+        final res = await client.get(path, query: query).timeout(const Duration(seconds: 30));
+        answered = true;
         final raw = _extractList(res);
         if (raw.isNotEmpty) {
           return raw.asMap().entries.map((e) => BroadcastCampaign.fromJson(e.value, e.key + 1)).toList();
         }
       } catch (e) {
+        lastError = e;
         if (kDebugMode) debugPrint('[ReportsRepository] fetchApiLogsCampaigns path $path failed: $e');
       }
     }
-
-    return [
-      BroadcastCampaign(
-        id: 'api1',
-        campaignName: 'Test 1',
-        publishedTime: '27/07/2026 11:45 AM',
-        submitted: 9,
-        failedUsers: 1,
-        sent: 8,
-        delivered: 8,
-        read: 8,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Test 1 API broadcast campaign.',
-      ),
-      BroadcastCampaign(
-        id: 'api2',
-        campaignName: 'Test API',
-        publishedTime: '24/07/2026 02:00 PM',
-        submitted: 2,
-        failedUsers: 0,
-        sent: 2,
-        delivered: 2,
-        read: 2,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'hello testing the template',
-      ),
-      BroadcastCampaign(
-        id: 'api3',
-        campaignName: 'HNG Testing',
-        publishedTime: '23/07/2026 05:44 PM',
-        submitted: 14,
-        failedUsers: 6,
-        sent: 8,
-        delivered: 8,
-        read: 8,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'HNG Testing campaign broadcast notification.',
-      ),
-      BroadcastCampaign(
-        id: 'api4',
-        campaignName: 'askeva new',
-        publishedTime: '22/07/2026 11:30 AM',
-        submitted: 7,
-        failedUsers: 0,
-        sent: 7,
-        delivered: 7,
-        read: 6,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Welcome to AskEva! Explore our new automated features.',
-      ),
-      BroadcastCampaign(
-        id: 'api5',
-        campaignName: 'API-CAMPAIGN-4412',
-        publishedTime: '21/07/2026 04:15 PM',
-        submitted: 5,
-        failedUsers: 0,
-        sent: 5,
-        delivered: 5,
-        read: 5,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'API Broadcast automation test run.',
-      ),
-    ];
+    if (answered) return [];
+    throw lastError ?? ApiException('Could not load API logs');
   }
 
   /// Fetch detailed phone list for a campaign in API logs / Broadcast logs.
@@ -891,17 +745,147 @@ class ReportsRepository {
   /// (no wrapper). `number` is the optional phone-number search filter —
   /// `null` when unset, matching web's `number:i||null`.
   Future<List<CampaignDetailRecord>> fetchCampaignDetails(String campaignId, [String? campaignName]) async {
-    try {
-      final res = await client
-          .get('/users/campaignInfo/${Uri.encodeComponent(campaignId)}/0/1000/null')
-          .timeout(const Duration(seconds: 15));
-      final raw = _extractList(res);
-      if (raw.isNotEmpty) {
-        return raw.asMap().entries.map((e) => CampaignDetailRecord.fromJson(e.value, e.key + 1)).toList();
-      }
-    } catch (_) {}
+    return _fetchCampaignInfoPages(campaignId, campaignName: campaignName, maxPages: 1);
+  }
 
-    return [];
+  /// Fetches every page of recipient records for [campaignId] from
+  /// `GET /v1/users/campaignInfo/{id}/{offset}/{limit}/null`, falling back
+  /// to [campaignName] if [campaignId] yields no records.
+  Future<List<CampaignDetailRecord>> fetchAllCampaignDetails(
+    String campaignId, {
+    String? campaignName,
+  }) async {
+    return _fetchCampaignInfoPages(campaignId, campaignName: campaignName, maxPages: 50);
+  }
+
+  Future<List<CampaignDetailRecord>> _fetchCampaignInfoPages(
+    String campaignId, {
+    String? campaignName,
+    required int maxPages,
+  }) async {
+    const pageLimit = 1000;
+
+    Future<List<Map<String, dynamic>>> fetchForKey(String key) async {
+      final all = <Map<String, dynamic>>[];
+      String? prevPageFirstSig;
+      for (var page = 0; page < maxPages; page++) {
+        final offset = page * pageLimit;
+        try {
+          final res = await client
+              .get('/users/campaignInfo/${Uri.encodeComponent(key)}/$offset/$pageLimit/null')
+              .timeout(const Duration(seconds: 20));
+          final raw = _extractList(res);
+          if (raw.isEmpty) break;
+          final firstSig = '${raw.first['to'] ?? raw.first['data']?['to'] ?? ''}|${raw.first['createdAt'] ?? raw.first['data']?['createdAt'] ?? ''}|${raw.length}';
+          if (page > 0 && firstSig == prevPageFirstSig) break;
+          prevPageFirstSig = firstSig;
+          all.addAll(raw);
+          if (raw.length < pageLimit) break;
+        } catch (_) {
+          break;
+        }
+      }
+      return all;
+    }
+
+    var raw = await fetchForKey(campaignId);
+    if (raw.isEmpty && campaignName != null && campaignName.isNotEmpty && campaignName != campaignId) {
+      raw = await fetchForKey(campaignName);
+    }
+    if (raw.isEmpty) return [];
+    return raw.asMap().entries.map((e) => CampaignDetailRecord.fromJson(e.value, e.key + 1)).toList();
+  }
+
+  /// The campaign's report CSV as the server builds it for my.askeva.io's
+  /// Download Report (GET /users/exportCampaign?campaignIdof=…), with the
+  /// web's columns (including Reply). Tries the campaign id, then its name,
+  /// the same keys [fetchAllCampaignDetails] uses. Returns null when the
+  /// server gives no CSV with at least one row.
+  Future<String?> fetchServerCampaignReportCsv(BroadcastCampaign campaign) async {
+    final keys = <String>{campaign.id.trim(), campaign.campaignName.trim()}..removeWhere((k) => k.isEmpty);
+    for (final key in keys) {
+      try {
+        final body = await client.getText('/users/exportCampaign', query: {'campaignIdof': key}).timeout(const Duration(seconds: 60));
+        if (isCsvWithRows(body)) return body;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// The tab's whole report as the server builds it for my.askeva.io (with
+  /// the Reply column): POST /users/globalcampaignreport (Broadcast),
+  /// /users/globalapilogsreport (API) or /users/globalschedulecampaignreport
+  /// (Schedule), with the campaigns in the date range. Null when the server
+  /// gives no CSV with at least one row; the app then builds the CSV itself.
+  Future<String?> fetchServerOverallReportCsv({
+    required int tab,
+    required List<BroadcastCampaign> campaigns,
+    required DateTime start,
+    required DateTime end,
+  }) async {
+    final ids = [for (final c in campaigns) if (c.id.trim().isNotEmpty) c.id.trim()];
+    if (ids.isEmpty) return null;
+    String day(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final path = switch (tab) {
+      1 => '/users/globalapilogsreport',
+      2 => '/users/globalschedulecampaignreport',
+      _ => '/users/globalcampaignreport',
+    };
+    try {
+      final body = await client.postText(path, body: {
+        'startDate': day(start),
+        'endDate': day(end),
+        'campaignIds': ids,
+        'reportType': 'detailed',
+      }).timeout(const Duration(seconds: 90));
+      if (isCsvWithRows(body)) return body;
+    } catch (e) {
+      if (kDebugMode) debugPrint('[ReportsRepository] $path failed: $e');
+    }
+    return null;
+  }
+
+  /// True when [body] looks like a CSV (not a JSON error) with a header and
+  /// at least one data row.
+  static bool isCsvWithRows(String body) {
+    final text = body.trim();
+    if (text.isEmpty || text.startsWith('{') || text.startsWith('[') || text.startsWith('<')) return false;
+    final lines = text.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty);
+    return lines.length >= 2 && lines.first.contains(',');
+  }
+
+  /// Fetches per-recipient detail records across all [campaigns] in bounded
+  /// batches so overall CSV downloads match the web app's full report.
+  Future<List<({BroadcastCampaign campaign, CampaignDetailRecord record})>> fetchOverallReportEntries(
+    List<BroadcastCampaign> campaigns, {
+    void Function(int completed, int total)? onProgress,
+  }) async {
+    if (campaigns.isEmpty) return const [];
+    final perCampaign = List<List<CampaignDetailRecord>>.filled(campaigns.length, const []);
+    var completed = 0;
+    const batchSize = 5;
+
+    for (var start = 0; start < campaigns.length; start += batchSize) {
+      final end = (start + batchSize).clamp(0, campaigns.length);
+      await Future.wait([
+        for (var i = start; i < end; i++)
+          () async {
+            final c = campaigns[i];
+            perCampaign[i] = await fetchAllCampaignDetails(c.id, campaignName: c.campaignName);
+            completed++;
+            onProgress?.call(completed, campaigns.length);
+          }(),
+      ]);
+    }
+
+    final rows = <({BroadcastCampaign campaign, CampaignDetailRecord record})>[];
+    for (var i = 0; i < campaigns.length; i++) {
+      final c = campaigns[i];
+      for (final r in perCampaign[i]) {
+        rows.add((campaign: c, record: r));
+      }
+    }
+    return rows;
   }
 
   /// GET /v1/scheduleChart?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
@@ -974,112 +958,21 @@ class ReportsRepository {
   /// /v1/templates/getSchedules/..., excluding cancelled). Reusing the raw
   /// "all campaigns" list without that filter — which is what the old
   /// guessed candidate paths here ended up doing — made this tab show the
-  /// exact same data as Broadcast Logs.
+  /// exact same data as Broadcast Logs. Like the web, it loads every campaign
+  /// and leaves the date range to the screen.
   Future<List<BroadcastCampaign>> fetchScheduleCampaigns() async {
-    try {
-      final scheduledIds = await _fetchScheduledCampaignIds();
-      if (scheduledIds.isNotEmpty) {
-        final allCampaigns = await _fetchAllCampaigns();
-        final filtered = allCampaigns.where((c) => _isScheduled(c, scheduledIds)).toList();
-        if (filtered.isNotEmpty) return filtered;
-      }
-    } catch (e) {
-      if (kDebugMode) debugPrint('[ReportsRepository] fetchScheduleCampaigns (schedule-id filter) failed: $e');
-    }
-
-    return [
-      BroadcastCampaign(
-        id: 's1',
-        campaignName: 'CAMP-20056',
-        publishedTime: '27/07/2026 10:42 AM',
-        submitted: 35,
-        failedUsers: 19,
-        sent: 16,
-        delivered: 15,
-        read: 10,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Scheduled campaign #20056.',
-      ),
-      BroadcastCampaign(
-        id: 's2',
-        campaignName: 'CAMP-57826',
-        publishedTime: '27/07/2026 10:42 AM',
-        submitted: 35,
-        failedUsers: 14,
-        sent: 21,
-        delivered: 19,
-        read: 12,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Scheduled campaign #57826.',
-      ),
-      BroadcastCampaign(
-        id: 's3',
-        campaignName: 'CAMP-43834',
-        publishedTime: '23/07/2026 05:31 PM',
-        submitted: 1,
-        failedUsers: 0,
-        sent: 1,
-        delivered: 1,
-        read: 1,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Scheduled message broadcast.',
-      ),
-      BroadcastCampaign(
-        id: 's4',
-        campaignName: 'CAMP-38874',
-        publishedTime: '23/07/2026 03:27 PM',
-        submitted: 1,
-        failedUsers: 0,
-        sent: 1,
-        delivered: 1,
-        read: 1,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Scheduled promotion message.',
-      ),
-      BroadcastCampaign(
-        id: 's5',
-        campaignName: 'CAMP-88340',
-        publishedTime: '23/07/2026 03:08 PM',
-        submitted: 35,
-        failedUsers: 32,
-        sent: 3,
-        delivered: 3,
-        read: 2,
-        replied: 0,
-        status: 'Completed',
-        reTriggerEnabled: true,
-        templateMessage: 'Scheduled broadcast notification.',
-      ),
-    ];
+    final scheduledIds = await _fetchScheduledCampaignIds();
+    if (scheduledIds.isEmpty) return [];
+    final allCampaigns = await _fetchAllCampaigns();
+    return allCampaigns.where((c) => _isScheduled(c, scheduledIds)).toList();
   }
 
-  /// Trigger actions for campaign row (Duplicate, Read, Delivered, Replied, Failed)
-  Future<void> triggerStatus(String campaignId, String action) async {
-    final paths = [
-      '/users/triggerStatus',
-      '/users/campaigns/trigger-status',
-      '${ApiConfig.baseUrl}/v1/users/triggerStatus',
-      '/templates/triggerStatus',
-    ];
-
-    final body = {
-      'campaignId': campaignId,
-      'action': action,
-    };
-
-    for (final path in paths) {
-      try {
-        await client.post(path, body: body);
-      } catch (_) {}
-    }
+  /// Reports › Trigger (Duplicate, Read, Delivered, Replied, Failed): POST
+  /// /v1/users/triggerStatus {value, item}, as my.askeva.io's
+  /// `triggerStatus` mutation. The reply lists the contacts to send to again.
+  Future<ComposeRetrigger> triggerStatus(String campaignId, String value) async {
+    final res = await client.post('/users/triggerStatus', body: {'value': value, 'item': campaignId});
+    return ComposeRetrigger.fromResponse(res, value: value, campaignId: campaignId);
   }
 
   /// GET /v1/templates/getSchedules/:offset/:limit/:groups (Matches web app `NP` TemplateApisV2 `GetAllSchedules`)
@@ -1244,26 +1137,142 @@ class ReportsRepository {
     }
   }
 
-  /// Export CSV string for Broadcast Reports
+  static String _csvCell(Object? v) {
+    final s = (v ?? '').toString();
+    return '"${s.replaceAll('"', '""')}"';
+  }
+
+  /// Splits a contact number into `(countryCode, mobileNumber)` for report CSVs.
+  static (String, String) splitReportPhone(
+    String contactNumber, {
+    String explicitCc = '',
+    String explicitMobile = '',
+  }) {
+    final ccClean = explicitCc.replaceAll(RegExp(r'\D'), '');
+    final mobClean = explicitMobile.replaceAll(RegExp(r'\D'), '');
+    final fullDigits = contactNumber.replaceAll(RegExp(r'\D'), '');
+
+    if (ccClean.isNotEmpty && mobClean.isNotEmpty) {
+      return (ccClean, mobClean);
+    }
+    if (ccClean.isNotEmpty && fullDigits.isNotEmpty) {
+      final mob = (fullDigits.startsWith(ccClean) && fullDigits.length > ccClean.length)
+          ? fullDigits.substring(ccClean.length)
+          : fullDigits;
+      return (ccClean, mob);
+    }
+    if (fullDigits.startsWith('91') && fullDigits.length == 12) {
+      return ('91', fullDigits.substring(2));
+    }
+    if (fullDigits.startsWith('1') && fullDigits.length == 11) {
+      return ('1', fullDigits.substring(1));
+    }
+    if (fullDigits.length > 10) {
+      final splitAt = fullDigits.length - 10;
+      return (fullDigits.substring(0, splitAt), fullDigits.substring(splitAt));
+    }
+    return ('', fullDigits.isNotEmpty ? fullDigits : contactNumber.trim());
+  }
+
+  String _formatReportTimestamp(String raw) {
+    final dt = _parseDate(raw);
+    if (dt == null) return raw;
+    final local = dt.isUtc ? dt.toLocal() : dt;
+    String two(int n) => n.toString().padLeft(2, '0');
+    final h12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    return '${two(local.day)}/${two(local.month)}/${local.year} ${two(h12)}:${two(local.minute)} ${local.hour < 12 ? 'AM' : 'PM'}';
+  }
+
+  /// Export CSV string matching the web app's overall per-recipient report
+  /// (`BroadcastReport - ...`): WABA Number, Template Category/Name, Contact
+  /// Number, Country Code, Mobile Number, Campaign Id, Published Time, Status, Reason.
+  String generateOverallCsvReport(
+    List<({BroadcastCampaign campaign, CampaignDetailRecord record})> rows, {
+    String? defaultWabaNumber,
+  }) {
+    final profileWaba = (defaultWabaNumber ??
+            session.profile?['business_whatsapp'] ??
+            session.profile?['businessWhatsapp'] ??
+            session.profile?['wabaNumber'] ??
+            session.profile?['phone'] ??
+            '')
+        .toString()
+        .trim();
+
+    final buffer = StringBuffer();
+    buffer.writeln(
+      'S. No,WABA Number,Template Category,Template Name,Contact Number,Country Code,Mobile Number,Campaign Id,Published Time,Status,Reason,Reply',
+    );
+    for (var i = 0; i < rows.length; i++) {
+      final c = rows[i].campaign;
+      final r = rows[i].record;
+      final waba = r.wabaNumber.isNotEmpty
+          ? r.wabaNumber
+          : (c.wabaNumber.isNotEmpty ? c.wabaNumber : profileWaba);
+      final category = r.templateCategory.isNotEmpty ? r.templateCategory : c.templateCategory;
+      final tplName = r.templateName.isNotEmpty ? r.templateName : c.templateName;
+      final contact = r.mobileNumber;
+      final (cc, mobile) = splitReportPhone(
+        contact,
+        explicitCc: r.countryCode,
+        explicitMobile: r.mobileOnly,
+      );
+      final rawTime = r.publishDate.isNotEmpty ? r.publishDate : c.publishedTime;
+      final published = _formatReportTimestamp(rawTime);
+
+      buffer.writeln([
+        i + 1,
+        _csvCell(waba),
+        _csvCell(category),
+        _csvCell(tplName),
+        _csvCell(contact),
+        _csvCell(cc),
+        _csvCell(mobile),
+        _csvCell(c.campaignName),
+        _csvCell(published),
+        _csvCell(r.reportStatus),
+        _csvCell(r.reason),
+        _csvCell(r.replyText),
+      ].join(','));
+    }
+    return buffer.toString();
+  }
+
+  /// Export CSV string for Broadcast Reports (summary fallback)
   String generateCsvReport(List<BroadcastCampaign> campaigns) {
     final buffer = StringBuffer();
     buffer.writeln('S.No,Campaign Name,Published Time,Submitted,Failed Users,Sent,Delivered,Read,Replied,Status');
     for (var i = 0; i < campaigns.length; i++) {
       final c = campaigns[i];
-      buffer.writeln('${i + 1},"${c.campaignName}","${c.publishedTime}",${c.submitted},${c.failedUsers},${c.sent},${c.delivered},${c.read},${c.replied},"${c.status}"');
+      buffer.writeln('${i + 1},${_csvCell(c.campaignName)},${_csvCell(c.publishedTime)},${c.submitted},${c.failedUsers},${c.sent},${c.delivered},${c.read},${c.replied},${_csvCell(c.status)}');
     }
     return buffer.toString();
   }
 
-  /// Per-contact log of one campaign, as on the web's Download Report.
-  String generateDetailCsvReport(List<CampaignDetailRecord> records) {
-    final buffer = StringBuffer();
-    buffer.writeln('S.No,Mobile Number,Status,Reason,Time');
-    for (var i = 0; i < records.length; i++) {
-      final r = records[i];
-      buffer.writeln('${i + 1},"${r.mobileNumber}","${r.stage}","${r.reason.replaceAll('"', '""')}","${r.formattedPublishDate}"');
-    }
-    return buffer.toString();
+  /// Per-contact log of one campaign, matching the web app's Download Report
+  /// columns (`S. No`, `WABA Number`, `Template Category`, `Template Name`,
+  /// `Contact Number`, `Country Code`, `Mobile Number`, `Campaign Id`,
+  /// `Published Time`, `Status`, `Reason`).
+  String generateDetailCsvReport(
+    List<CampaignDetailRecord> records, {
+    BroadcastCampaign? campaign,
+  }) {
+    final parent = campaign ??
+        BroadcastCampaign(
+          id: '',
+          campaignName: '',
+          publishedTime: '',
+          submitted: records.length,
+          failedUsers: 0,
+          sent: 0,
+          delivered: 0,
+          read: 0,
+          replied: 0,
+          status: '',
+        );
+    return generateOverallCsvReport([
+      for (final r in records) (campaign: parent, record: r),
+    ]);
   }
 }
 

@@ -222,6 +222,17 @@ class NavAccess {
     if (_menu == null) return true;
     return _menu[webTitleOf[route]]?.contains(webSub) ?? false;
   }
+
+  /// The web's `canCreate(permKey)` (e.g. 'broadcastLogs', 'scheduleLogs'):
+  /// true when the role carries no permissions; otherwise the module needs
+  /// full, create-and-view or schedule-only access.
+  static bool canCreate(Session session, String permKey) {
+    final p = session.userRole?['permissions'];
+    if (p is! Map || p.isEmpty) return true;
+    final m = p[permKey];
+    if (m is! Map) return false;
+    return const ['fullAccess', 'creationAndViewAccess', 'createAndView', 'onlySchedule'].any((k) => m[k] == true);
+  }
 }
 
 /// The tab indexes (into a screen's own tab list) the signed-in user may open

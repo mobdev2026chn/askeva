@@ -15,6 +15,7 @@ import '../widgets/account_alerts.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart';
 import '../widgets/date_range_sheet.dart';
+import '../widgets/profile_photo.dart';
 import '../widgets/skeleton.dart';
 import '../widgets/trend_chart.dart';
 
@@ -153,6 +154,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  /// "Good morning, Arjun" above the title (`.heyebrow.soft`), from the
+  /// signed-in user's name.
+  static String _greeting(String name) {
+    final h = DateTime.now().hour;
+    final part = h < 12 ? 'Good morning' : (h < 17 ? 'Good afternoon' : 'Good evening');
+    final first = name.trim().split(RegExp(r'\s+')).first;
+    return first.isEmpty ? part : '$part, $first';
+  }
+
   @override
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
@@ -161,6 +171,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final p = session.profile ?? const <String, dynamic>{};
     return GreenHeaderScaffold(
       title: 'Dashboard',
+      eyebrow: _greeting(name),
+      tuck: true,
       onMenu: nav.openDrawer,
       actions: [
         Stack(
@@ -175,26 +187,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
               valueListenable: kNotificationUnreadCount,
               builder: (context, count, _) {
                 if (count == 0) return const SizedBox.shrink();
+                // `.hbadge.red`: red pill, white figure, white ring.
                 return Positioned(
-                  right: -2,
-                  top: -2,
-                  child: Container(
-                    width: 18,
-                    height: 18,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: AppColors.danger,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 1.5),
+                  right: 2,
+                  top: 3,
+                  child: IgnorePointer(
+                    child: Container(
+                      height: 20,
+                      constraints: const BoxConstraints(minWidth: 20),
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEF4444),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                      child: Text('$count', style: _sans(10, w: 800, color: Colors.white, height: 1)),
                     ),
-                    child: Text('$count', style: AppText.poppins(size: 10, weight: FontWeight.w800, color: Colors.white)),
                   ),
                 );
               },
             ),
           ],
         ),
-        //const SizedBox(width:2),
+        const SizedBox(width: 4),
         const DashboardProfileAvatar(),
       ],
       sheet: RefreshIndicator(
@@ -202,22 +218,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
         onRefresh: _handleRefresh,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
           children: [
             _wabaCard(p),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
             _balance(context, name, nav),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
             _greenRow(context, nav, p),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
             _TotalConversationCard(key: ValueKey('total_conv_$_refreshId')),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
             _SummaryCard(
               key: ValueKey('broadcast_$_refreshId'),
               title: 'Overview Summary of Broadcast Message',
               isApi: false,
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
             _SummaryCard(
               key: ValueKey('api_$_refreshId'),
               title: 'Overview Summary of API Message',
@@ -239,32 +255,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final tier = (p['tier'] ?? 'tier_3').toString();
     final limit = tierMsgLimit(tier);
     final tierText = limit == null ? 'Unlimited' : '$limit';
-    Widget item(IconData icon, String k, Widget v, {required bool right, required bool bottom}) {
+    // A page-coloured cell: white icon tile, small label, bold value.
+    Widget item(IconData icon, String k, String v, {Color? dot}) {
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 17),
-        decoration: BoxDecoration(
-          border: Border(
-            right: right ? const BorderSide(color: AppColors.line) : BorderSide.none,
-            bottom: bottom ? const BorderSide(color: AppColors.line) : BorderSide.none,
-          ),
-        ),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
         child: Row(
           children: [
             Container(
-              width: 34,
-              height: 34,
+              width: 36,
+              height: 36,
               alignment: Alignment.center,
-              decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(10)),
-              child: Icon(icon, size: 18, color: AppColors.evaGreenDeep),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+              child: Icon(icon, size: 17, color: AppColors.evaGreenDeep),
             ),
-            const SizedBox(width: 11),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(k, style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink3)),
-                  const SizedBox(height: 4),
-                  v,
+                  Text(k, maxLines: 1, overflow: TextOverflow.ellipsis, style: _sans(10.5, color: AppColors.ink3)),
+                  const SizedBox(height: 1),
+                  Row(
+                    children: [
+                      if (dot != null) ...[
+                        _Dot(color: dot, live: true),
+                        const SizedBox(width: 6),
+                      ],
+                      Flexible(
+                        child: Text(v, maxLines: 1, overflow: TextOverflow.ellipsis, style: _sans(13, w: 700)),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -273,50 +296,33 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
     }
 
-    Widget val(String text, {Color? dot, bool live = false, int maxLines = 1}) {
-      return Row(
-        children: [
-          if (dot != null) ...[
-            _Dot(color: dot, live: live),
-            const SizedBox(width: 7),
-          ],
-          Flexible(
-            child: Text(
-              text,
-              maxLines: maxLines,
-              overflow: maxLines == 1 ? TextOverflow.ellipsis : null,
-              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-            ),
-          ),
-        ],
-      );
-    }
-
     return Container(
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowXs,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE9EFE6)),
+        boxShadow: const [BoxShadow(color: Color(0x1A15231A), blurRadius: 32, offset: Offset(0, 12))],
       ),
-      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          IntrinsicHeight(
-            child: Row(
-              children: [
-                Expanded(child: item(Icons.workspace_premium_outlined, 'WABA Number', val(waba), right: true, bottom: true)),
-                Expanded(child: item(Icons.power_settings_new_rounded, 'Status', val(isLive ? 'Live' : 'Offline'), right: false, bottom: true)),
-              ],
-            ),
+          Row(
+            children: [
+              Expanded(child: item(Icons.phone_outlined, 'WABA Number', waba)),
+              const SizedBox(width: 10),
+              Expanded(child: item(Icons.bolt_outlined, 'Status', isLive ? 'Live' : 'Offline')),
+            ],
           ),
-          IntrinsicHeight(
-            child: Row(
-              children: [
-                Expanded(child: item(Icons.flag_rounded, 'Quality Rating', val(qualityLabel, dot: isGreen ? AppColors.evaGreen : AppColors.warning, live: true), right: true, bottom: false)),
-                Expanded(child: item(Icons.forum_rounded, 'Messaging Tier', val(tierText), right: false, bottom: false)),
-              ],
-            ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: item(Icons.outlined_flag_rounded, 'Quality Rating', qualityLabel,
+                    dot: isGreen ? AppColors.evaGreen : AppColors.warning),
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: item(Icons.layers_outlined, 'Messaging Tier', tierText)),
+            ],
           ),
         ],
       ),
@@ -325,43 +331,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   // ---------------- balance / greeting ----------------
   Widget _balance(BuildContext context, String name, AppNav nav) {
+    // `.wallet`: white, radius 24, a soft drop shadow.
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowXs,
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: const [
+          BoxShadow(color: Color(0x1F15231A), blurRadius: 32, offset: Offset(0, 12)),
+          BoxShadow(color: Color(0x0F15231A), blurRadius: 2, offset: Offset(0, 1)),
+        ],
       ),
       child: Row(
         children: [
+          Container(
+            width: 44,
+            height: 44,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(12)),
+            child: const Icon(Icons.account_balance_wallet_outlined, size: 21, color: AppColors.evaGreen),
+          ),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Hello, $name!', style: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink3)),
-                const SizedBox(height: 8),
+                Text('Hello, $name!', maxLines: 1, overflow: TextOverflow.ellipsis, style: _sans(13, w: 600)),
+                const SizedBox(height: 2),
                 _BalanceText(key: ValueKey('bal_$_refreshId')),
               ],
             ),
           ),
+          const SizedBox(width: 12),
           // Add Fund shows on iOS too: see kInAppPayments.
-          Material(
-              color: AppColors.evaGreen,
-              borderRadius: BorderRadius.circular(12),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () => showAddFundSheet(
-                  context,
-                  onCredit: (amt) => kWalletBalance.value = kWalletBalance.value + amt,
-                  toast: nav.toast,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
-                  child: Text('Add Fund', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: Colors.white)),
-                ),
-              ),
+          _GradientButton(
+            label: 'Add Fund',
+            icon: Icons.add_rounded,
+            onTap: () => showAddFundSheet(
+              context,
+              onCredit: (amt) => kWalletBalance.value = kWalletBalance.value + amt,
+              toast: nav.toast,
             ),
+          ),
         ],
       ),
     );
@@ -373,7 +384,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(child: _MessageLimitCard(key: ValueKey('limit_$_refreshId'))),
-          const SizedBox(width: 13),
+          const SizedBox(width: 12),
           Expanded(child: _planCard(context, nav, p)),
         ],
       ),
@@ -442,9 +453,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Current Plan', style: AppText.poppins(size: 13, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.92))),
-          const SizedBox(height: 11),
-          Text(planName, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 19, weight: FontWeight.w700, color: Colors.white, letterSpacing: -0.2)),
+          Text('Current Plan', style: _sans(11.5, w: 600, color: Colors.white.withValues(alpha: 0.85), shadows: _onGreen)),
+          const SizedBox(height: 8),
+          Text(planName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.display(size: 19, weight: FontWeight.w700, color: Colors.white, letterSpacing: 0.3).copyWith(shadows: _onGreen)),
           const SizedBox(height: 8),
           FittedBox(
             fit: BoxFit.scaleDown,
@@ -452,16 +466,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Text(
               validText,
               maxLines: 1,
-              style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.9)),
+              style: _sans(11, color: Colors.white.withValues(alpha: 0.9), shadows: _onGreen),
             ),
           ),
           const Spacer(),
-          if (!isHighestUnlimited) // shown on iOS too: see kInAppPayments
+          if (!isHighestUnlimited) ...[
+            // shown on iOS too: see kInAppPayments
+            const SizedBox(height: 8),
             Material(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(999),
               child: InkWell(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(999),
                 onTap: () async {
                   kProfileInitialTab = ProfileTab.subscription;
                   nav.goTo(AppRoute.profile);
@@ -474,19 +490,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 },
                 child: Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  height: 36,
                   alignment: Alignment.center,
-                  child: Text(
-                    'Renew Now',
-                    style: AppText.poppins(
-                      size: 13,
-                      weight: FontWeight.w700,
-                      color: AppColors.evaGreenDeep,
-                    ),
-                  ),
+                  child: Text('Renew Now', style: _sans(12.5, w: 700, color: AppColors.evaGreenDark)),
                 ),
               ),
             ),
+          ],
         ],
       ),
     );
@@ -494,17 +504,140 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
 }
 
-/// Green gradient surface shared by the Message Limit + Current Plan cards.
+/// Text in the app's text font at the prototype's CSS weight. (AppText.sans
+/// draws every weight one step lighter, so 700 is asked for as w800.)
+TextStyle _sans(double size, {int w = 400, Color color = AppColors.ink, double? height, double? letterSpacing, List<Shadow>? shadows}) =>
+    AppText.sans(
+      size: size,
+      weight: w >= 700 ? FontWeight.w800 : (w == 600 ? FontWeight.w700 : (w == 500 ? FontWeight.w500 : FontWeight.w400)),
+      color: color,
+      height: height,
+      letterSpacing: letterSpacing,
+    ).copyWith(shadows: shadows);
+
+/// The soft shadow under white text on green.
+const List<Shadow> _onGreen = [Shadow(color: Color(0x47235A0C), blurRadius: 2, offset: Offset(0, 1))];
+
+/// `.btn.primary.sm`: the gradient pill with a glow (Add Fund).
+class _GradientButton extends StatelessWidget {
+  final String label;
+  final IconData? icon;
+  final VoidCallback? onTap;
+  const _GradientButton({required this.label, this.icon, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 44,
+      decoration: BoxDecoration(
+        gradient: AppColors.buttonGradient,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: const [BoxShadow(color: Color(0x4D56C221), blurRadius: 18, offset: Offset(0, 8))],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 18, color: Colors.white, shadows: _onGreen),
+                  const SizedBox(width: 6),
+                ],
+                Text(label, style: _sans(12.5, w: 700, color: Colors.white, shadows: _onGreen)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// `.xbtn`: a 40px white square with a hairline (the ⋮ period menus).
+class _MoreBox extends StatelessWidget {
+  const _MoreBox();
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 40,
+      height: 40,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: const Icon(Icons.more_vert_rounded, size: 19, color: AppColors.ink2),
+    );
+  }
+}
+
+/// A `.pmenu` row: the label, and a check on the chosen one.
+PopupMenuItem<T> _menuItem<T>(T value, String label, bool checked) {
+  return PopupMenuItem<T>(
+    value: value,
+    height: 44,
+    padding: const EdgeInsets.symmetric(horizontal: 18),
+    child: Row(
+      children: [
+        Expanded(child: Text(label, style: _sans(13.5, w: 600))),
+        if (checked) const Icon(Icons.check_rounded, size: 17, color: AppColors.evaGreenDeep),
+      ],
+    ),
+  );
+}
+
+/// A ⋮ period menu shaped like the prototype's `.pmenu`.
+Widget _periodMenu<T>({required List<PopupMenuEntry<T>> Function(BuildContext) itemBuilder, required ValueChanged<T> onSelected}) {
+  return PopupMenuButton<T>(
+    tooltip: 'Choose period',
+    position: PopupMenuPosition.under,
+    offset: const Offset(0, 6),
+    color: AppColors.surface,
+    elevation: 10,
+    shadowColor: const Color(0x5509180E),
+    constraints: const BoxConstraints(minWidth: 200),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    onSelected: onSelected,
+    itemBuilder: itemBuilder,
+    child: const _MoreBox(),
+  );
+}
+
+/// Green gradient surface shared by the Message Limit + Current Plan cards
+/// (`.gcard`).
 Widget _greenSurface({required Widget child, EdgeInsetsGeometry? padding}) {
   return Container(
-    constraints: const BoxConstraints(minHeight: 172),
-    padding: padding ?? const EdgeInsets.all(20),
+    constraints: const BoxConstraints(minHeight: 170),
+    clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
       gradient: AppColors.evaGradient,
-      borderRadius: BorderRadius.circular(24),
-      boxShadow: const [BoxShadow(color: Color(0x8C177A36), blurRadius: 24, offset: Offset(0, 10), spreadRadius: -16)],
+      borderRadius: BorderRadius.circular(22),
+      boxShadow: const [BoxShadow(color: Color(0x4056C221), blurRadius: 24, offset: Offset(0, 10))],
     ),
-    child: child,
+    child: Stack(
+      children: [
+        // Lime glow in the top-right corner (--gradBar).
+        const Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(1, -1),
+                radius: 1.1,
+                colors: [Color(0x66D6FF78), Color(0x00D6FF78)],
+                stops: [0, 0.55],
+              ),
+            ),
+          ),
+        ),
+        Padding(padding: padding ?? const EdgeInsets.all(14), child: child),
+      ],
+    ),
   );
 }
 
@@ -628,106 +761,42 @@ class _MessageLimitCardState extends State<_MessageLimitCard> with AutomaticKeep
     final sPct = _percent(sUsed, sLimit);
     final sPctStr = _formatPct(sPct);
 
+    // One gauge column: ring with the percentage, label, used / limit.
+    Widget gauge(String label, double pct, String pctStr, String usage) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircleGauge(percent: pct, label: pctStr, size: 58, strokeWidth: 6),
+          const SizedBox(height: 4),
+          Text(label, style: _sans(9.5, w: 800, color: Colors.white, letterSpacing: 0.4, shadows: _onGreen)),
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(usage, style: _sans(9.5, color: Colors.white.withValues(alpha: 0.85), shadows: _onGreen)),
+          ),
+        ],
+      );
+    }
+
     return _greenSurface(
-      padding: const EdgeInsets.fromLTRB(10, 14, 10, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(Icons.forum_outlined, size: 14.5, color: Colors.white.withValues(alpha: 0.95)),
-              const SizedBox(width: 5),
-              Text(
-                'Message Limit',
-                style: AppText.poppins(size: 13, weight: FontWeight.w600, color: Colors.white.withValues(alpha: 0.95)),
-              ),
+              Expanded(child: Text('Message Limit', style: _sans(13, w: 700, color: Colors.white, shadows: _onGreen))),
+              const Icon(Icons.chat_bubble_outline_rounded, size: 16, color: Colors.white, shadows: _onGreen),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Expanded(
             child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // ── TEMPLATE ──
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        'TEMPLATE',
-                        style: AppText.poppins(
-                          size: 9.5,
-                          weight: FontWeight.w700,
-                          color: Colors.white.withValues(alpha: 0.9),
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      CircleGauge(
-                        percent: tPct,
-                        label: tPctStr,
-                        size: 46,
-                        strokeWidth: 4.5,
-                      ),
-                      const SizedBox(height: 6),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          '$tUsed / $tLimitStr',
-                          style: AppText.poppins(
-                            size: 10.5,
-                            weight: FontWeight.w600,
-                            color: Colors.white.withValues(alpha: 0.92),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // ── VERTICAL DIVIDER ──
-                Container(
-                  width: 1,
-                  height: 66,
-                  margin: const EdgeInsets.symmetric(horizontal: 2),
-                  color: Colors.white.withValues(alpha: 0.28),
-                ),
-
-                // ── SERVICE ──
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        'SERVICE',
-                        style: AppText.poppins(
-                          size: 9.5,
-                          weight: FontWeight.w700,
-                          color: Colors.white.withValues(alpha: 0.9),
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      CircleGauge(
-                        percent: sPct,
-                        label: sPctStr,
-                        size: 46,
-                        strokeWidth: 4.5,
-                      ),
-                      const SizedBox(height: 6),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          '$sUsed / $sLimit',
-                          style: AppText.poppins(
-                            size: 10.5,
-                            weight: FontWeight.w600,
-                            color: Colors.white.withValues(alpha: 0.92),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                Flexible(child: gauge('TEMPLATE', tPct, tPctStr, '$tUsed / $tLimitStr')),
+                const SizedBox(width: 4),
+                Flexible(child: gauge('SERVICE', sPct, sPctStr, '$sUsed / $sLimit')),
               ],
             ),
           ),
@@ -737,27 +806,32 @@ class _MessageLimitCardState extends State<_MessageLimitCard> with AutomaticKeep
   }
 }
 
-/// White card with a header row (title + optional [action]) — `.d2-card .hm-cardhd`.
-Widget _dashCard({required String title, required Widget child, Widget? action}) {
+/// White card with a header row (title + optional [action]) — `.card` with
+/// the title in the heading font.
+Widget _dashCard({required String title, required Widget child, Widget? action, Widget? badge}) {
   return Container(
-    padding: const EdgeInsets.all(22),
+    padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
       color: AppColors.surface,
-      borderRadius: BorderRadius.circular(22),
-      border: Border.all(color: AppColors.line),
-      boxShadow: AppColors.shadowXs,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: const Color(0xFFE9EFE6)),
+      boxShadow: const [BoxShadow(color: Color(0x0A15231A), blurRadius: 2, offset: Offset(0, 1))],
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Expanded(child: Text(title, style: AppText.poppins(size: 16, weight: FontWeight.w600, color: AppColors.ink, height: 1.35, letterSpacing: -0.16))),
-            action ?? const Icon(Icons.more_vert_rounded, size: 18, color: AppColors.ink4),
+            Expanded(
+              child: Text(title, style: AppText.display(size: 16, weight: FontWeight.w600, color: AppColors.ink, height: 1.25)),
+            ),
+            if (badge != null) ...[const SizedBox(width: 8), badge],
+            const SizedBox(width: 8),
+            action ?? const _MoreBox(),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 12),
         child,
       ],
     ),
@@ -887,6 +961,15 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
       initialRange: _range,
       firstDate: DateTime(now.year - 2),
       lastDate: now,
+      // Clear goes back to the Last 7 days report.
+      onClear: () {
+        if (!mounted) return;
+        setState(() {
+          _range = null;
+          _period = 'Last 7 days';
+        });
+        _load();
+      },
     );
     if (r != null) {
       setState(() {
@@ -900,13 +983,10 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
   Widget build(BuildContext context) {
     super.build(context);
     final d = _data;
+    final hasRange = _range != null;
     return _dashCard(
       title: widget.title,
-      action: PopupMenuButton<String>(
-        icon: const Icon(Icons.more_vert_rounded, size: 18, color: AppColors.ink4),
-        position: PopupMenuPosition.under,
-        color: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      action: _periodMenu<String>(
         onSelected: (p) {
           setState(() {
             _period = p;
@@ -915,16 +995,7 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
           _load();
         },
         itemBuilder: (_) => [
-          for (final p in _periods)
-            PopupMenuItem(
-              value: p,
-              child: Row(
-                children: [
-                  Expanded(child: Text(p, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink))),
-                  if (p == _period && _range == null) const Icon(Icons.check_rounded, size: 16, color: AppColors.evaGreenDeep),
-                ],
-              ),
-            ),
+          for (final p in _periods) _menuItem(p, p, p == _period && _range == null),
         ],
       ),
       child: Column(
@@ -932,28 +1003,33 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
         children: [
           Row(
             children: [
-              _pill(Icons.check_rounded, _fmt(d?.sent ?? 0), 'Sent'),
-              _pill(Icons.done_all_rounded, _fmt(d?.delivered ?? 0), 'Delivered'),
-              _pill(Icons.visibility_outlined, _fmt(d?.read ?? 0), 'Read'),
+              Expanded(child: _pill(Icons.check_rounded, _fmt(d?.sent ?? 0), 'Sent')),
+              const SizedBox(width: 8),
+              Expanded(child: _pill(Icons.done_all_rounded, _fmt(d?.delivered ?? 0), 'Delivered')),
+              const SizedBox(width: 8),
+              Expanded(child: _pill(Icons.visibility_outlined, _fmt(d?.read ?? 0), 'Read')),
             ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 12),
           Row(
             children: [
-              Expanded(child: Text(_reportLabel(), style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink))),
+              Expanded(child: Text(_reportLabel(), style: _sans(13, w: 700))),
               // The picked range shows in the label; a ⋮ period clears it.
+              // `.calbtn`: tinted square, gradient when a range is set.
               Tooltip(
                 message: 'Choose dates',
                 child: GestureDetector(
                   onTap: _pickRange,
                   child: Container(
-                    padding: const EdgeInsets.all(9),
+                    width: 38,
+                    height: 38,
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: _range == null ? const Color(0xFFE8F6F2) : const Color(0xFF0E8779),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: _range == null ? const Color(0xFFB5E4D8) : const Color(0xFF0E8779)),
+                      color: hasRange ? null : AppColors.evaGreen50,
+                      gradient: hasRange ? AppColors.buttonGradient : null,
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Icon(Icons.calendar_today_rounded, size: 16, color: _range == null ? const Color(0xFF0E8779) : Colors.white),
+                    child: Icon(Icons.calendar_today_outlined, size: 17, color: hasRange ? Colors.white : AppColors.evaGreenDeep),
                   ),
                 ),
               ),
@@ -962,28 +1038,28 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
           const SizedBox(height: 12),
           Row(
             children: [
-              _legend(const Color(0xFF0E8779), 'Sent'),
-              const SizedBox(width: 15),
-              _legend(const Color(0xFFA4F8CD), 'Delivered'),
-              const SizedBox(width: 15),
-              _legend(const Color(0xFF60F2CA), 'Read'),
+              _legend(kTrendSentColor, 'Sent'),
+              const SizedBox(width: 14),
+              _legend(kTrendDeliveredColor, 'Delivered'),
+              const SizedBox(width: 14),
+              _legend(kTrendReadColor, 'Read'),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           if (_loading && _data == null)
-            const SizedBox(height: 200, child: SkeletonView(children: [SkeletonBox(height: 200, radius: 12)]))
+            const SizedBox(height: 190, child: SkeletonView(children: [SkeletonBox(height: 190, radius: 12)]))
           else if (_data == null && _error != null)
             SizedBox(
-              height: 200,
+              height: 190,
               child: Center(
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Text('Failed to load chart data', style: AppText.poppins(size: 12, color: AppColors.ink4)),
+                    Text('Failed to load chart data', style: _sans(12.5, color: AppColors.ink3)),
                     const SizedBox(height: 8),
                     TextButton(
                       onPressed: _load,
-                      child: Text('Retry', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDeep)),
+                      child: Text('Retry', style: _sans(12.5, w: 700, color: AppColors.evaGreenDark)),
                     ),
                   ],
                 ),
@@ -1002,28 +1078,25 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
     );
   }
 
+  /// `.statpill`: page-coloured tile — round tinted icon, number, label.
   Widget _pill(IconData icon, String n, String k) {
-    return Expanded(
-      child: Row(
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(16)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 33,
-            height: 33,
+            width: 30,
+            height: 30,
             alignment: Alignment.center,
-            decoration: const BoxDecoration(color: AppColors.surface2, shape: BoxShape.circle),
-            child: Icon(icon, size: 17, color: AppColors.ink4),
+            decoration: const BoxDecoration(color: AppColors.evaGreen50, shape: BoxShape.circle),
+            child: Icon(icon, size: 15, color: AppColors.evaGreenDeep),
           ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(n, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 18, weight: FontWeight.w700, color: AppColors.ink, letterSpacing: -0.36)),
-                const SizedBox(height: 2),
-                Text(k, style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink3)),
-              ],
-            ),
-          ),
+          const SizedBox(height: 4),
+          Text(n, maxLines: 1, overflow: TextOverflow.ellipsis, style: _num(17)),
+          const SizedBox(height: 4),
+          Text(k, maxLines: 1, overflow: TextOverflow.ellipsis, style: _sans(11, color: AppColors.ink3)),
         ],
       ),
     );
@@ -1033,13 +1106,17 @@ class _SummaryCardState extends State<_SummaryCard> with AutomaticKeepAliveClien
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(width: 9, height: 9, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+        Container(width: 10, height: 10, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3))),
         const SizedBox(width: 6),
-        Text(label, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
+        Text(label, style: _sans(11, w: 600, color: AppColors.ink2)),
       ],
     );
   }
 }
+
+/// `.num`: the heading font, bold and tight.
+TextStyle _num(double size, {Color color = AppColors.ink}) =>
+    AppText.display(size: size, weight: FontWeight.w700, color: color, letterSpacing: -0.4, height: 1.15);
 
 /// Total Conversation — loads from GET /v1/users/totalConversations/3 (All),
 /// falling back to the design's placeholder figures.
@@ -1126,84 +1203,77 @@ class _TotalConversationCardState extends State<_TotalConversationCard> with Aut
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    // The chosen period, shown as a pill beside the title.
+    final periodLabel = _periods.firstWhere((p) => p.$2 == _filter, orElse: () => _periods.last).$1;
     return _dashCard(
       title: 'Total Conversation',
-      action: PopupMenuButton<String>(
-        icon: const Icon(Icons.more_vert_rounded, size: 18, color: AppColors.ink4),
-        position: PopupMenuPosition.under,
-        color: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      badge: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(999)),
+        child: Text(periodLabel, style: _sans(10.5, w: 800, color: AppColors.ink2)),
+      ),
+      action: _periodMenu<String>(
         onSelected: (f) {
           if (f == _filter) return;
           setState(() => _filter = f);
           _load();
         },
         itemBuilder: (_) => [
-          for (final p in _periods)
-            PopupMenuItem(
-              value: p.$2,
-              child: Row(
-                children: [
-                  Expanded(child: Text(p.$1, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink))),
-                  if (p.$2 == _filter) const Icon(Icons.check_rounded, size: 16, color: AppColors.evaGreenDeep),
-                ],
-              ),
-            ),
+          for (final p in _periods) _menuItem(p.$2, p.$1, p.$2 == _filter),
         ],
       ),
       child: Column(
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: _statItem(_stats[0])),
-              const SizedBox(width: 12),
-              Expanded(child: _statItem(_stats[1])),
-              const SizedBox(width: 12),
-              Expanded(child: _statItem(_stats[2])),
-            ],
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: _statItem(_stats[0])),
+                const SizedBox(width: 8),
+                Expanded(child: _statItem(_stats[1])),
+                const SizedBox(width: 8),
+                Expanded(child: _statItem(_stats[2])),
+              ],
+            ),
           ),
-          const SizedBox(height: 20),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: _statItem(_stats[3])),
-              const SizedBox(width: 12),
-              Expanded(child: _statItem(_stats[4])),
-              const SizedBox(width: 12),
-              Expanded(child: _statItem(_stats[5])),
-            ],
+          const SizedBox(height: 8),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: _statItem(_stats[3])),
+                const SizedBox(width: 8),
+                Expanded(child: _statItem(_stats[4])),
+                const SizedBox(width: 8),
+                Expanded(child: _statItem(_stats[5])),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
+  /// `.cstat`: page-coloured tile, number over label; the Total is tinted.
   Widget _statItem((String, String, bool) s) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          s.$1,
-          style: AppText.poppins(
-            size: 22,
-            weight: FontWeight.w700,
-            color: s.$3 ? AppColors.evaGreenDeep : AppColors.ink,
-            letterSpacing: -0.4,
-            height: 1.1,
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: s.$3 ? AppColors.evaGreen50 : AppColors.surface2,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(s.$1, maxLines: 1, style: _num(18, color: s.$3 ? AppColors.evaGreenDark : AppColors.ink)),
           ),
-        ),
-        const SizedBox(height: 5),
-        Text(
-          s.$2,
-          style: AppText.poppins(
-            size: 11.5,
-            weight: FontWeight.w500,
-            color: AppColors.ink3,
-            height: 1.25,
-          ),
-        ),
-      ],
+          const SizedBox(height: 2),
+          Text(s.$2, style: _sans(10.5, color: AppColors.ink3, height: 1.25)),
+        ],
+      ),
     );
   }
 }
@@ -1234,9 +1304,21 @@ class _BalanceTextState extends State<_BalanceText> {
   Widget build(BuildContext context) {
     return ValueListenableBuilder<double>(
       valueListenable: kWalletBalance,
-      builder: (_, bal, _) => Text('INR ${bal.toStringAsFixed(2)}',
-          style: AppText.poppins(size: 30, weight: FontWeight.w700, color: AppColors.ink, letterSpacing: -0.6)),
+      builder: (_, bal, _) => Text('INR ${_inrAmount(bal)}', style: _num(26)),
     );
+  }
+
+  /// 2421.36 → "2,421.36" (Indian digit grouping, two decimals).
+  static String _inrAmount(double v) {
+    final fixed = v.abs().toStringAsFixed(2);
+    final whole = fixed.substring(0, fixed.length - 3);
+    final b = StringBuffer();
+    for (var i = 0; i < whole.length; i++) {
+      final left = whole.length - i;
+      if (i > 0 && (left == 3 || (left > 3 && (left - 3) % 2 == 0))) b.write(',');
+      b.write(whole[i]);
+    }
+    return '${v < 0 ? '-' : ''}$b${fixed.substring(fixed.length - 3)}';
   }
 }
 
@@ -1292,24 +1374,21 @@ class _DotState extends State<_Dot> with SingleTickerProviderStateMixin {
         decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
       );
     }
+    // `.qdot`: a 9px dot with a soft pulsing ring.
     return AnimatedBuilder(
       animation: _anim,
-      builder: (_, __) => Opacity(
-        opacity: _anim.value,
-        child: Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(
-            color: widget.color,
-            shape: BoxShape.circle,
-            boxShadow: [
-              BoxShadow(
-                color: widget.color.withValues(alpha: _anim.value * 0.6),
-                blurRadius: 8,
-                spreadRadius: 2,
-              ),
-            ],
-          ),
+      builder: (_, __) => Container(
+        width: 9,
+        height: 9,
+        decoration: BoxDecoration(
+          color: widget.color,
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: widget.color.withValues(alpha: (1 - _anim.value) * 0.45),
+              spreadRadius: 4 * _anim.value,
+            ),
+          ],
         ),
       ),
     );
@@ -1325,49 +1404,53 @@ class DashboardProfileAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final session = AppScope.sessionOf(context);
     final profile = session.profile;
-    final imgUrlRaw = (profile?['profile_picture_url'] ?? profile?['whatsAppDisplayImage'])?.toString().trim();
+    // Until the profile loads after login, this user's photo from last time.
+    final imgUrlRaw = (profile?['profile_picture_url'] ?? profile?['whatsAppDisplayImage'] ?? session.rememberedPhotoUrl)?.toString().trim();
     final bool isLogoUrl = imgUrlRaw != null &&
         (imgUrlRaw.toLowerCase().contains('askeva') ||
             imgUrlRaw.toLowerCase().contains('logo') ||
             imgUrlRaw.toLowerCase().contains('brand'));
     final imgUrl = (imgUrlRaw != null && imgUrlRaw.isNotEmpty && imgUrlRaw.startsWith('http')) ? imgUrlRaw : null;
 
+    // No photo: the user's initial in green on a white circle, as in the
+    // new UI's header.
+    final who = (session.username ?? profile?['name'] ?? profile?['username'] ?? '').toString().trim();
+    final initial = who.isEmpty ? '' : who[0].toUpperCase();
+    final Widget fallback = initial.isEmpty
+        ? Transform.scale(
+            scale: 0.9,
+            child: Image.asset(AppAssets.logoWhite, fit: BoxFit.cover, color: AppColors.evaGreen),
+          )
+        : Center(
+            child: Text(initial, style: AppText.display(size: 15, weight: FontWeight.w700, color: AppColors.evaGreen)),
+          );
+
     return Tooltip(
       message: 'Profile',
       child: GestureDetector(
         onTap: () => AppNav.of(context).goTo(AppRoute.profile),
         child: Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
+          width: 44,
+          height: 44,
+          decoration: const BoxDecoration(
             shape: BoxShape.circle,
-            color: AppColors.evaGreenDeep,
-            border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.5),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.12),
-                blurRadius: 4,
-                offset: const Offset(0, 2),
-              ),
-            ],
+            color: Colors.white,
+            boxShadow: [BoxShadow(color: Color(0x2E235A0C), blurRadius: 12, offset: Offset(0, 4))],
           ),
           clipBehavior: Clip.antiAlias,
           child: (imgUrl != null && !isLogoUrl)
               ? Transform.scale(
                   scale: 1.25,
-                  child: Image.network(
-                    imgUrl,
-                    width: 40,
-                    height: 40,
+                  child: ProfilePhoto(
+                    url: imgUrl,
+                    width: 44,
+                    height: 44,
                     fit: BoxFit.cover,
                     alignment: Alignment.center,
-                    errorBuilder: (_, __, ___) => Image.asset(AppAssets.logoWhite, fit: BoxFit.cover),
+                    fallback: fallback,
                   ),
                 )
-              : Transform.scale(
-                  scale: 1.25,
-                  child: Image.asset(AppAssets.logoWhite, fit: BoxFit.cover),
-                ),
+              : fallback,
         ),
       ),
     );
@@ -1411,10 +1494,7 @@ class CircleGauge extends StatelessWidget {
             fit: BoxFit.scaleDown,
             child: Padding(
               padding: const EdgeInsets.all(4),
-              child: Text(
-                label,
-                style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: Colors.white),
-              ),
+              child: Text(label, style: _sans(10, w: 700, color: Colors.white, shadows: _onGreen)),
             ),
           ),
         ],
@@ -1433,9 +1513,9 @@ class _CircleGaugePainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = (size.width - strokeWidth) / 2;
 
-    // Track
+    // Track (`gauge()`: translucent white ring, lime progress).
     final trackPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.28)
+      ..color = Colors.white.withValues(alpha: 0.22)
       ..strokeWidth = strokeWidth
       ..style = PaintingStyle.stroke;
     canvas.drawCircle(center, radius, trackPaint);
@@ -1443,13 +1523,13 @@ class _CircleGaugePainter extends CustomPainter {
     // Progress arc from 12 o'clock (-pi / 2)
     if (percent >= 1.0) {
       final progressPaint = Paint()
-        ..color = Colors.white
+        ..color = AppColors.evaLimeGlow
         ..strokeWidth = strokeWidth
         ..style = PaintingStyle.stroke;
       canvas.drawCircle(center, radius, progressPaint);
     } else if (percent > 0) {
       final progressPaint = Paint()
-        ..color = Colors.white
+        ..color = AppColors.evaLimeGlow
         ..strokeWidth = strokeWidth
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round;

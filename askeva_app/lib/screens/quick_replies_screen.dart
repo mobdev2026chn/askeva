@@ -4,8 +4,8 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../widgets/common.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
-import '../shell/app_nav.dart';
 
 class QuickRepliesScreen extends StatefulWidget {
   const QuickRepliesScreen({super.key});
@@ -54,16 +54,12 @@ class _QuickRepliesScreenState extends State<QuickRepliesScreen> {
     
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Delete Quick Reply', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-        content: Text('Are you sure you want to delete "$title"?', style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2)),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3))),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text('Delete', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.danger)),
-          ),
-        ],
+      builder: (ctx) => _ProtoDialog(
+        title: 'Delete Quick Reply',
+        text: 'Are you sure you want to delete "$title"?',
+        okLabel: 'Delete',
+        onCancel: () => Navigator.of(ctx).pop(false),
+        onOk: () => Navigator.of(ctx).pop(true),
       ),
     );
     if (confirm != true) return;
@@ -88,150 +84,75 @@ class _QuickRepliesScreenState extends State<QuickRepliesScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setSt) {
-        return Container(
-          decoration: BoxDecoration(color: AppColors.surface, borderRadius: const BorderRadius.vertical(top: Radius.circular(24))),
-          padding: EdgeInsets.fromLTRB(20, 10, 20, 20 + MediaQuery.of(ctx).viewInsets.bottom),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(width: 36, height: 4, decoration: BoxDecoration(color: AppColors.line, borderRadius: BorderRadius.circular(2))),
+        return _ProtoSheet(
+          title: reply == null ? 'Add New Quick Reply' : 'Edit Quick Reply',
+          onClose: () => Navigator.of(ctx).pop(),
+          children: [
+            // Title Input
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _fieldLabel('Title', required: true),
+              TextField(
+                controller: titleCtrl,
+                style: _inputText,
+                decoration: _inputDeco('Enter quick reply title'),
               ),
-              const SizedBox(height: 16),
-              Text(
-                reply == null ? 'Add New Quick Reply' : 'Edit Quick Reply',
-                style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-              const SizedBox(height: 16),
+            ]),
 
-              // Title Input
-              RichText(text: TextSpan(children: [
-                TextSpan(text: 'Title', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                TextSpan(text: ' *', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.danger)),
-              ])),
+            // Message Input
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _fieldLabel('Message', required: true),
+              TextField(
+                controller: msgCtrl,
+                maxLines: 4,
+                maxLength: 1000,
+                style: _inputText,
+                decoration: _inputDeco('Enter quick reply message'),
+                onChanged: (_) => setSt(() {}),
+              ),
               const SizedBox(height: 6),
-              Container(
-                height: 40,
-                decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.line)),
-                child: TextField(
-                  controller: titleCtrl,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    hintText: 'Enter quick reply title',
-                    hintStyle: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4),
-                    prefixIcon: const Icon(Icons.local_offer_outlined, size: 16, color: AppColors.ink4),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    border: InputBorder.none,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
+              Text('${msgCtrl.text.length}/1000', style: ProtoText.t3()),
+            ]),
 
-              // Message Input
-              RichText(text: TextSpan(children: [
-                TextSpan(text: 'Message', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                TextSpan(text: ' *', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.danger)),
-              ])),
-              const SizedBox(height: 6),
-              Container(
-                decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.line)),
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      controller: msgCtrl,
-                      maxLines: 4,
-                      maxLength: 1000,
-                      style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: 'Enter quick reply message',
-                        hintStyle: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4),
-                        contentPadding: EdgeInsets.zero,
-                        counterText: '',
-                        border: InputBorder.none,
-                      ),
-                      onChanged: (_) => setSt(() {}),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '${msgCtrl.text.length}/1000',
-                      style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
+            // Actions (OK & Cancel)
+            ProtoButton(
+              'OK',
+              block: true,
+              busy: saving,
+              onTap: saving ? null : () async {
+                final title = titleCtrl.text.trim();
+                final msg = msgCtrl.text.trim();
 
-              // Actions Footer Row (Cancel & OK)
-              Row(children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.ink2,
-                      side: const BorderSide(color: AppColors.line),
-                      minimumSize: const Size.fromHeight(44),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w800)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: SizedBox(
-                    height: 44,
-                    child: ElevatedButton(
-                      onPressed: saving ? null : () async {
-                        final title = titleCtrl.text.trim();
-                        final msg = msgCtrl.text.trim();
+                if (title.isEmpty || msg.isEmpty) {
+                  _snack('Title and Message are required', err: true);
+                  return;
+                }
 
-                        if (title.isEmpty || msg.isEmpty) {
-                          _snack('Title and Message are required', err: true);
-                          return;
-                        }
+                final payload = {
+                  'title': title,
+                  'message': msg,
+                };
 
-                        final payload = {
-                          'title': title,
-                          'message': msg,
-                        };
-
-                        setSt(() => saving = true);
-                        try {
-                          final repo = AppScope.of(context).ticketing;
-                          if (reply == null) {
-                            await repo.createQuickReply(payload);
-                            _snack('Quick reply created successfully');
-                          } else {
-                            final id = reply['id'] ?? reply['_id'] ?? '';
-                            await repo.updateQuickReply(id, payload);
-                            _snack('Quick reply updated successfully');
-                          }
-                          if (ctx.mounted) Navigator.of(ctx).pop();
-                          _loadData();
-                        } catch (e) {
-                          _snack('Failed to save quick reply: $e', err: true);
-                          setSt(() => saving = false);
-                        }
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.evaGreen,
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      child: saving
-                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                          : Text('OK', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white)),
-                    ),
-                  ),
-                ),
-              ]),
-            ],
-          ),
+                setSt(() => saving = true);
+                try {
+                  final repo = AppScope.of(context).ticketing;
+                  if (reply == null) {
+                    await repo.createQuickReply(payload);
+                    _snack('Quick reply created successfully');
+                  } else {
+                    final id = reply['id'] ?? reply['_id'] ?? '';
+                    await repo.updateQuickReply(id, payload);
+                    _snack('Quick reply updated successfully');
+                  }
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  _loadData();
+                } catch (e) {
+                  _snack('Failed to save quick reply: $e', err: true);
+                  setSt(() => saving = false);
+                }
+              },
+            ),
+            ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(ctx).pop()),
+          ],
         );
       }),
     );
@@ -239,190 +160,243 @@ class _QuickRepliesScreenState extends State<QuickRepliesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final nav = AppNav.maybeOf(context);
     final totalReplies = _quickReplies.length;
 
-    return Scaffold(
-      backgroundColor: AppColors.surface2,
-      body: GreenHeaderScaffold(
-        title: 'Ticketing',
-        onMenu: nav?.openDrawer,
-        headerChild: GreenSegmented(
-          items: const ['Dashboard', 'Tickets', 'Settings'],
-          selected: 2, // Settings
-          onChanged: (i) {
-            if (i != 2) {
-              Navigator.of(context).pop(i);
-            }
-          },
-        ),
-        sheet: _loading
-            ? const SkeletonCards(count: 5, lines: 1, chips: false, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
-            : SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Back button row
-                    GestureDetector(
-                      onTap: () => Navigator.of(context).pop(),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                        decoration: BoxDecoration(
-                            color: AppColors.evaGreen,
-                            borderRadius: BorderRadius.circular(10)),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.arrow_back_ios_new_rounded,
-                                size: 14, color: Colors.white),
-                            const SizedBox(width: 6),
-                            Text('Back',
-                                style: AppText.poppins(
-                                    size: 13,
-                                    weight: FontWeight.w700,
-                                    color: Colors.white)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
+    return _SubPage(
+      title: 'Quick Reply Configuration',
+      onBack: () => Navigator.of(context).pop(),
+      onTab: (i) {
+        if (i != 2) {
+          Navigator.of(context).pop(i);
+        }
+      },
+      child: _loading
+          ? const SkeletonCards(count: 5, lines: 1, chips: false, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
+          : SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 30),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Count pill + Add Quick Reply button
+                  Row(children: [
+                    ProtoPill('$totalReplies quick replies', pal: ProtoPal.green),
+                    const Spacer(),
+                    ProtoButton('Add Quick Reply', icon: Icons.add_rounded, small: true, onTap: () => _showFormSheet()),
+                  ]),
+                  const SizedBox(height: 10),
 
-                    // Screen Title
-                    Text('Quick Reply Configuration',
-                        style: AppText.poppins(
-                            size: 20,
-                            weight: FontWeight.w800,
-                            color: AppColors.ink)),
-                    const SizedBox(height: 14),
+                  // List of quick replies
+                  if (totalReplies == 0)
+                    const ProtoEmptyState(icon: Icons.bolt_rounded, title: 'No quick replies configured.')
+                  else
+                    ..._quickReplies.map((reply) {
+                      final title = reply['title']?.toString() ?? 'Quick Reply';
+                      final messageStr = reply['message']?.toString() ?? '';
 
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppColors.line),
-                        boxShadow: AppColors.shadowSm,
-                      ),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        // Card Header Row with title and count badge
-                        Row(children: [
-                          Expanded(
-                            child: Text('Quick Reply Configuration', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(color: const Color(0xFFE8F2FF), borderRadius: BorderRadius.circular(6)),
-                            child: Text(
-                              '$totalReplies quick replies',
-                              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: const Color(0xFF1E3A8A)),
-                            ),
-                          ),
-                        ]),
-                        const SizedBox(height: 16),
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: AppCard(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            // Icon on left
+                            const ProtoTile(Icons.access_time_rounded, size: 38, pal: (Color(0xFFFFF6ED), Color(0xFFE28A37))),
+                            const SizedBox(width: 10),
 
-                        // Add Quick Reply green button
-                        SizedBox(
-                          height: 38,
-                          child: ElevatedButton.icon(
-                            onPressed: () => _showFormSheet(),
-                            icon: const Icon(Icons.add_rounded, size: 16),
-                            label: const Text('Add Quick Reply'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.evaGreen,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        const Divider(height: 1, color: AppColors.line),
-                        const SizedBox(height: 16),
-
-                        // List of quick replies
-                        if (totalReplies == 0)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 40),
-                            child: Center(child: Text('No quick replies configured.', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4))),
-                          )
-                        else
-                          ..._quickReplies.map((reply) {
-                            final title = reply['title']?.toString() ?? 'Quick Reply';
-                            final messageStr = reply['message']?.toString() ?? '';
-
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 12),
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: AppColors.surface,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: AppColors.line),
-                              ),
-                              child: Row(children: [
-                                // Icon on left
-                                Container(
-                                  width: 38,
-                                  height: 38,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFFFF7ED), // light orange
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: const Icon(Icons.access_time_rounded, color: Color(0xFFD97706), size: 18),
-                                ),
-                                const SizedBox(width: 12),
-
-                                // Text in middle
-                                Expanded(
-                                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                    Text(title, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      messageStr,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink4, height: 1.3),
-                                    ),
-                                  ]),
-                                ),
-
-                                // Actions
-                                Container(
-                                  width: 34,
-                                  height: 34,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(color: AppColors.line),
-                                  ),
-                                  child: IconButton(
-                                    padding: EdgeInsets.zero,
-                                    onPressed: () => _showFormSheet(reply),
-                                    icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.ink3),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  width: 34,
-                                  height: 34,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(color: const Color(0xFFFEE2E2)),
-                                  ),
-                                  child: IconButton(
-                                    padding: EdgeInsets.zero,
-                                    onPressed: () => _deleteReply(reply),
-                                    icon: const Icon(Icons.delete_outline_rounded, size: 16, color: AppColors.danger),
-                                  ),
+                            // Text in middle
+                            Expanded(
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                Text(title, style: AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
+                                const SizedBox(height: 3),
+                                Text(
+                                  messageStr,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink2, height: 1.3),
                                 ),
                               ]),
-                            );
-                          }),
-                      ]),
-                    ),
-                  ],
+                            ),
+
+                            // Actions
+                            const SizedBox(width: 4),
+                            _IconBtn(Icons.edit_outlined, onTap: () => _showFormSheet(reply), tooltip: 'Edit'),
+                            _IconBtn(Icons.delete_outline_rounded, onTap: () => _deleteReply(reply), color: AppColors.danger, tooltip: 'Delete'),
+                          ]),
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+/// `.ibtn`: a 36px round, borderless icon button (muted by default).
+class _IconBtn extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback? onTap;
+  final Color? color;
+  final String? tooltip;
+  const _IconBtn(this.icon, {this.onTap, this.color, this.tooltip});
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      onPressed: onTap,
+      tooltip: tooltip,
+      constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+      padding: EdgeInsets.zero,
+      splashRadius: 18,
+      icon: Icon(icon, size: 18, color: color ?? AppColors.ink3),
+    );
+  }
+}
+
+// ── Prototype sub-page kit (private copy per file; presentation only) ──────
+
+/// The new UI's settings sub-page: a back-arrow header with the page title,
+/// then the page-coloured sheet with the Ticketing tabs (Settings selected).
+class _SubPage extends StatelessWidget {
+  final String title;
+  final VoidCallback onBack;
+  final ValueChanged<int> onTab;
+  final Widget child;
+  const _SubPage({required this.title, required this.onBack, required this.onTab, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return Scaffold(
+      backgroundColor: AppColors.surface2,
+      body: Column(children: [
+        GreenHeaderBar(
+          // Where this page sits, above its name.
+          eyebrow: 'Ticketing › Settings',
+          title: title,
+          leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: onBack),
+        ),
+        Expanded(
+          child: Transform.translate(
+            offset: const Offset(0, -22),
+            child: Container(
+              decoration: const BoxDecoration(
+                color: AppColors.surface2,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: MediaQuery(
+                data: mq.copyWith(padding: mq.padding.copyWith(top: 0)),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 18),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    AppTabBar(tabs: const ['Dashboard', 'Tickets', 'Settings'], selected: 2, onChanged: onTab),
+                    Expanded(child: child),
+                  ]),
                 ),
               ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// `.field>span`: 12px bold label with a red asterisk when required.
+Widget _fieldLabel(String text, {bool required = false}) => Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text.rich(TextSpan(children: [
+        TextSpan(text: text, style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
+        if (required) TextSpan(text: ' *', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.danger)),
+      ])),
+    );
+
+/// `.input`: white, 14 radius, 1.5px hairline, green when focused.
+InputDecoration _inputDeco(String hint, {Widget? prefixIcon, bool dense = false}) {
+  OutlineInputBorder b(Color c) => OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c, width: 1.5));
+  return InputDecoration(
+    isDense: true,
+    hintText: hint,
+    hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
+    prefixIcon: prefixIcon,
+    filled: true,
+    fillColor: Colors.white,
+    counterText: '',
+    contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: dense ? 11 : 14),
+    border: b(AppColors.line),
+    enabledBorder: b(AppColors.line),
+    disabledBorder: b(AppColors.line),
+    focusedBorder: b(AppColors.evaGreen),
+  );
+}
+
+TextStyle get _inputText => AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink);
+
+/// `.bsheet`: white sheet, 28 top radius, grab handle, title + close square.
+class _ProtoSheet extends StatelessWidget {
+  final String title;
+  final List<Widget> children;
+  final VoidCallback? onClose;
+  const _ProtoSheet({required this.title, required this.children, this.onClose});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return Container(
+      constraints: BoxConstraints(maxHeight: mq.size.height * 0.88),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        boxShadow: [BoxShadow(color: Color(0x3309180E), blurRadius: 40, offset: Offset(0, -12))],
+      ),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const ProtoSheetHandle(),
+        ProtoSheetHeader(title, onClose: onClose),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(20, 12, 20, 28 + mq.viewInsets.bottom + mq.padding.bottom),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (var i = 0; i < children.length; i++) ...[if (i > 0) const SizedBox(height: 14), children[i]],
+            ]),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// `confirmBox()`: a centred card — title, text, soft Cancel + OK on the right.
+class _ProtoDialog extends StatelessWidget {
+  final String title;
+  final String text;
+  final String okLabel;
+  final VoidCallback onCancel;
+  final VoidCallback onOk;
+  const _ProtoDialog({required this.title, required this.text, required this.okLabel, required this.onCancel, required this.onOk});
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+            const SizedBox(height: 12),
+            Text(text, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5)),
+            const SizedBox(height: 18),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              ProtoButton.soft('Cancel', small: true, onTap: onCancel),
+              const SizedBox(width: 8),
+              ProtoButton.danger(okLabel, small: true, onTap: onOk),
+            ]),
+          ]),
+        ),
       ),
     );
   }

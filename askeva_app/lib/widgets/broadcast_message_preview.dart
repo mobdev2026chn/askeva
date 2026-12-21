@@ -18,14 +18,14 @@ class BroadcastMessagePreview extends StatelessWidget {
   /// Shown only when the record has nothing the preview can draw.
   final String? fallbackText;
 
-  static const _bodyColor = Color(0xFF808080); // web: color "gray"
+  // The new UI's chat bubble (`.msg`, `.tpbtn`, `.tphead`).
+  static const _bodyColor = Color(0xFF1A2314);
   static const _btnText = Color(0xFF0077E6);
-  static const _btnIcon = Color(0xFF2B58BF);
-  static const _btnBg = Color(0xFFD7EFD7);
-  static const _replyIcon = Color(0xFF1DA1F2);
+  static const _btnIcon = Color(0xFF0077E6);
+  static const _replyIcon = Color(0xFF0077E6);
+  static const _btnLine = Color(0x1A15231A);
   static const _listBlue = Color(0xFF60BAFF);
   static const _payGreen = Color(0xFF1EA443);
-  static const _line = Color(0xFFE0E0E0);
 
   @override
   Widget build(BuildContext context) {
@@ -72,7 +72,7 @@ class BroadcastMessagePreview extends StatelessWidget {
     if (footer.isNotEmpty) {
       out.add(Padding(
         padding: const EdgeInsets.only(top: 4),
-        child: Text(footer, style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: _bodyColor)),
+        child: Text(footer, style: AppText.sans(size: 11, weight: FontWeight.w500, color: AppColors.ink3)),
       ));
     }
 
@@ -218,11 +218,11 @@ class BroadcastMessagePreview extends StatelessWidget {
 
   // ── Pieces ───────────────────────────────────────────────────────────────
 
-  static TextStyle get _body => AppText.poppins(size: 11.5, weight: FontWeight.w400, color: _bodyColor, height: 1.45);
+  static TextStyle get _body => AppText.sans(size: 13, weight: FontWeight.w500, color: _bodyColor, height: 1.45);
 
   Widget _heading(String text) => Padding(
         padding: const EdgeInsets.only(bottom: 4),
-        child: Text(text, style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink)),
+        child: Text(text, style: AppText.sans(size: 13, weight: FontWeight.w700, color: _bodyColor)),
       );
 
   Widget _image(BuildContext context, String url) => Padding(
@@ -238,7 +238,17 @@ class BroadcastMessagePreview extends StatelessWidget {
               loadingBuilder: (_, child, progress) => progress == null
                   ? child
                   : _mediaBox(const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
-              errorBuilder: (_, _, _) => _mediaBox(const Icon(Icons.broken_image_outlined, color: AppColors.ink4)),
+              // `.tphead.img`: a warm gradient with an image glyph.
+              errorBuilder: (_, _, _) => Container(
+                height: 120,
+                width: double.infinity,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFFFDF1DD), Color(0xFFF9D9A8)]),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.image_outlined, size: 28, color: Color(0xFF8A5A00)),
+              ),
             ),
           ),
         ),
@@ -251,8 +261,8 @@ class BroadcastMessagePreview extends StatelessWidget {
           child: Container(
             height: 120,
             width: double.infinity,
-            decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(8)),
-            child: const Icon(Icons.play_circle_fill_rounded, size: 40, color: Colors.white),
+            decoration: BoxDecoration(color: AppColors.ink, borderRadius: BorderRadius.circular(10)),
+            child: const Icon(Icons.play_arrow_rounded, size: 34, color: Colors.white),
           ),
         ),
       );
@@ -261,14 +271,16 @@ class BroadcastMessagePreview extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 8),
         child: GestureDetector(
           onTap: url.isEmpty ? null : () => openMedia(context, url, kind: MediaKind.document, fileName: name == 'Document' ? '' : name),
+          // `.tphead.doc`: a peach strip with the file icon and name.
           child: Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(color: const Color(0xFFF3F3F3), borderRadius: BorderRadius.circular(8)),
+            constraints: const BoxConstraints(minHeight: 52),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(color: AppColors.dangerBg, borderRadius: BorderRadius.circular(10)),
             child: Row(children: [
-              const Icon(Icons.description_outlined, size: 22, color: Colors.red),
+              const Icon(Icons.description_outlined, size: 22, color: Color(0xFFC2410C)),
               const SizedBox(width: 8),
-              Expanded(child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, color: AppColors.ink))),
+              Expanded(child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 12, weight: FontWeight.w700, color: const Color(0xFFC2410C)))),
             ]),
           ),
         ),
@@ -346,21 +358,17 @@ class BroadcastMessagePreview extends StatelessWidget {
         ]),
       );
 
-  /// Template buttons: the web draws them as light-green pills.
-  Widget _filledButton(IconData icon, Color iconColor, String text) => Container(
-        width: double.infinity,
-        margin: const EdgeInsets.only(top: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-        decoration: BoxDecoration(color: _btnBg, borderRadius: BorderRadius.circular(8)),
-        child: _buttonLabel(icon, iconColor, text),
-      );
+  /// Template buttons (`.tpbtn`): a bold blue label under a hairline.
+  Widget _filledButton(IconData icon, Color iconColor, String text) => _tpButton(icon, iconColor, text);
 
-  /// Interactive-message buttons: the web draws them outlined.
-  Widget _outlinedButton(IconData? icon, Color? iconColor, String text) => Container(
+  /// Interactive-message buttons, drawn the same way.
+  Widget _outlinedButton(IconData? icon, Color? iconColor, String text) => _tpButton(icon, iconColor, text);
+
+  Widget _tpButton(IconData? icon, Color? iconColor, String text) => Container(
         width: double.infinity,
         margin: const EdgeInsets.only(top: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        decoration: BoxDecoration(border: Border.all(color: _line), borderRadius: BorderRadius.circular(8)),
+        padding: const EdgeInsets.fromLTRB(4, 9, 4, 3),
+        decoration: const BoxDecoration(border: Border(top: BorderSide(color: _btnLine))),
         child: _buttonLabel(icon, iconColor, text),
       );
 
@@ -368,7 +376,7 @@ class BroadcastMessagePreview extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           if (icon != null) ...[Icon(icon, size: 14, color: iconColor), const SizedBox(width: 5)],
-          Flexible(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w400, color: _btnText))),
+          Flexible(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 13, weight: FontWeight.w700, color: _btnText))),
         ],
       );
 }

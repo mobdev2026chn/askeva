@@ -4,114 +4,115 @@ import '../data/models.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
+import '../widgets/proto_ui.dart';
 
-/// Company profile detail (`.cp-*`). Centered avatar header with info cards.
+/// Company profile detail: the new UI's green header bar (back, title, more)
+/// with the company's avatar and name, then info cards on the page.
 class CompanyProfileScreen extends StatelessWidget {
   final Company company;
   const CompanyProfileScreen({super.key, required this.company});
 
   @override
   Widget build(BuildContext context) {
-    final topPad = MediaQuery.of(context).padding.top;
+    final mq = MediaQuery.of(context);
     return Scaffold(
       backgroundColor: AppColors.surface2,
       body: Column(
         children: [
-          // Green centered header
-          Container(
-            width: double.infinity,
-            padding: EdgeInsets.fromLTRB(18, topPad + 8, 18, 56),
-            decoration: const BoxDecoration(gradient: AppColors.evaGradient),
-            child: Column(
+          GreenHeaderBar(
+            title: 'Company',
+            leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: () => Navigator.of(context).pop()),
+            actions: const [GlassIconButton(icon: Icons.more_horiz_rounded, tooltip: 'More')],
+            bottom: Row(
               children: [
-                SizedBox(
-                  height: 46,
-                  child: Row(
-                    children: [
-                      GlassIconButton(icon: Icons.arrow_back_rounded, onTap: () => Navigator.of(context).pop()),
-                      Expanded(
-                        child: Text('Company', textAlign: TextAlign.center, style: AppText.screenTitle.copyWith(color: Colors.white)),
-                      ),
-                      const GlassIconButton(icon: Icons.more_horiz_rounded),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
                 Container(
-                  width: 96,
-                  height: 96,
+                  width: 64,
+                  height: 64,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
+                    color: Colors.white,
                     shape: BoxShape.circle,
-                    gradient: const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.white, Color(0xFFEEF5EC)]),
-                    boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.3), blurRadius: 28, offset: const Offset(0, 12))],
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.5), width: 3),
                   ),
-                  child: Container(
-                    width: 78,
-                    height: 78,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: company.color, shape: BoxShape.circle),
-                    child: Text(company.shortName, style: AppText.poppins(size: 22, weight: FontWeight.w800, color: Colors.white)),
-                  ),
+                  child: Text(company.shortName, style: AppText.display(size: 22, weight: FontWeight.w700, color: AppColors.ink)),
                 ),
-                const SizedBox(height: 12),
-                Text(company.name, style: AppText.poppins(size: 23, weight: FontWeight.w800, color: Colors.white, letterSpacing: -0.4)),
-                const SizedBox(height: 3),
-                Text(company.email, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: Colors.white.withValues(alpha: 0.9))),
-                const SizedBox(height: 13),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    _chip(Icons.people_alt_rounded, '${company.leadCount} leads'),
-                    _chip(Icons.verified_rounded, 'Verified'),
-                  ],
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(company.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.display(size: 20, weight: FontWeight.w700, color: Colors.white, letterSpacing: -0.4)
+                              .copyWith(shadows: GlassIconButton.onGreenShadow)),
+                      const SizedBox(height: 2),
+                      Text(company.email,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.sans(size: 12, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.88))),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          _chip(Icons.people_alt_outlined, '${company.leadCount} leads'),
+                          _chip(Icons.verified_outlined, 'Verified'),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
           Expanded(
             child: Transform.translate(
-              offset: const Offset(0, -36),
+              offset: const Offset(0, -22),
               child: Container(
                 decoration: const BoxDecoration(
                   color: AppColors.surface2,
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 22, 16, 30),
-                  children: [
-                    AppCard(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const TintIcon(icon: Icons.info_outline_rounded),
-                              const SizedBox(width: 11),
-                              Text('ABOUT', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink4, letterSpacing: 0.9)),
-                            ],
-                          ),
-                          const SizedBox(height: 11),
-                          Text(
-                            '${company.name} is an active organisation on AskEva with ${company.leadCount} associated leads. Conversations are handled by the Sales team and synced in real-time.',
-                            style: AppText.poppins(size: 14.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.55),
-                          ),
-                        ],
+                child: MediaQuery(
+                  data: mq.copyWith(padding: mq.padding.copyWith(top: 0)),
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 18, 16, 30),
+                    children: [
+                      AppCard(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const ProtoTile(Icons.info_outline_rounded, size: 38, pal: (AppColors.evaGreen50, AppColors.evaGreen)),
+                                const SizedBox(width: 10),
+                                Text('About', style: AppText.display(size: 15, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              '${company.name} is an active organisation on AskEva with ${company.leadCount} associated leads. Conversations are handled by the Sales team and synced in real-time.',
+                              style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink2, height: 1.55),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 13),
-                    AppCard(
-                      child: Column(
-                        children: [
-                          _infoRow(Icons.phone_rounded, 'PHONE', '+91 90011 22890', first: true),
-                          _infoRow(Icons.mail_outline_rounded, 'EMAIL', company.email),
-                          _infoRow(Icons.language_rounded, 'WEBSITE', 'www.${company.shortName.toLowerCase()}.com', link: true),
-                          _infoRow(Icons.location_on_outlined, 'ADDRESS', 'Koregaon Park, Pune, MH 411001'),
-                        ],
+                      const SizedBox(height: 12),
+                      AppCard(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        child: Column(
+                          children: [
+                            _infoRow(Icons.phone_outlined, 'Phone', '+91 90011 22890'),
+                            _infoRow(Icons.mail_outline_rounded, 'Email', company.email),
+                            _infoRow(Icons.language_rounded, 'Website', 'www.${company.shortName.toLowerCase()}.com', link: true),
+                            _infoRow(Icons.location_on_outlined, 'Address', 'Koregaon Park, Pune, MH 411001', last: true),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -123,43 +124,42 @@ class CompanyProfileScreen extends StatelessWidget {
 
   Widget _chip(IconData icon, String label) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.18),
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: Colors.white),
-          const SizedBox(width: 6),
-          Text(label, style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white)),
+          Icon(icon, size: 13, color: Colors.white),
+          const SizedBox(width: 5),
+          Text(label, style: AppText.sans(size: 11, weight: FontWeight.w700, color: Colors.white)),
         ],
       ),
     );
   }
 
-  Widget _infoRow(IconData icon, String k, String v, {bool first = false, bool link = false}) {
+  /// `rowLink()`-style row: paper icon tile, muted label over the value.
+  Widget _infoRow(IconData icon, String k, String v, {bool last = false, bool link = false}) {
     return Container(
       decoration: BoxDecoration(
-        border: first ? null : const Border(top: BorderSide(color: AppColors.surface3)),
+        border: last ? null : const Border(bottom: BorderSide(color: AppColors.line2)),
       ),
-      padding: EdgeInsets.only(top: first ? 0 : 13, bottom: 13),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          TintIcon(icon: icon),
+          ProtoTile(icon, size: 38, pal: (AppColors.surface3, AppColors.ink)),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(k, style: AppText.poppins(size: 11, weight: FontWeight.w800, color: AppColors.ink4, letterSpacing: 0.7)),
-                const SizedBox(height: 4),
+                Text(k, style: ProtoText.t3()),
+                const SizedBox(height: 2),
                 Text(v,
-                    style: AppText.poppins(
-                        size: 14.5, weight: link ? FontWeight.w700 : FontWeight.w600, color: link ? AppColors.evaGreenDeep : AppColors.ink, height: 1.45)),
+                    style: AppText.sans(size: 14, weight: FontWeight.w600, color: link ? AppColors.evaGreenDark : AppColors.ink, height: 1.4)),
               ],
             ),
           ),

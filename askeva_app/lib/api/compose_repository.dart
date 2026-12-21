@@ -85,7 +85,9 @@ class ComposeRepository {
 
   /// POST /v1/templates/checkIfCampaignExists — guards against duplicate
   /// campaign names. Throws [ApiException] (non-2xx) when the name is taken.
-  Future<void> checkCampaign({
+  /// Returns the server's reply (for a group/CSV send it carries
+  /// `estimatedCost` and `walletBalance`).
+  Future<dynamic> checkCampaign({
     required String campaignId,
     required String templateId,
     String? filename,
@@ -94,7 +96,7 @@ class ComposeRepository {
     List<String> groups = const [],
     bool trigger = false,
   }) async {
-    await client.post('/templates/checkIfCampaignExists', body: {
+    return client.post('/templates/checkIfCampaignExists', body: {
       'campaignId': campaignId,
       'templateId': templateId,
       'filename': filename ?? '',

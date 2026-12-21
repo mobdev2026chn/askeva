@@ -5,12 +5,16 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/app_scope.dart';
+import '../api/chat_lead.dart';
 import '../api/commerce_repository.dart';
 import '../api/dto.dart';
+import '../api/lead_phone_match.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
-import 'common.dart';
+import '../theme/chat_style.dart';
 import 'dashboard_sheets.dart' show appToast;
+import 'leads_extra.dart' show protoConfirmDialog;
+import 'proto_ui.dart';
 import 'skeleton.dart';
 
 bool _profileSheetOpen = false;
@@ -23,15 +27,18 @@ Future<void> showConversationProfile(BuildContext context, {required String name
     context: context,
     barrierDismissible: true,
     barrierLabel: 'ConversationProfile',
-    barrierColor: Colors.black.withValues(alpha: 0.4),
-    transitionDuration: const Duration(milliseconds: 250),
+    barrierColor: const Color(0x7309180E),
+    transitionDuration: const Duration(milliseconds: 320),
     pageBuilder: (context, animation, secondaryAnimation) {
+      // The prototype's side panel (`.rpanel`): 88% wide from the right.
       return Align(
         alignment: Alignment.centerRight,
         child: SizedBox(
-          width: MediaQuery.of(context).size.width * 0.86,
+          width: MediaQuery.of(context).size.width * 0.88,
           height: double.infinity,
-          child: _ConversationProfileSheet(name: name, number: number, sessionClosed: sessionClosed),
+          child: ChatTypeTheme(
+            child: _ConversationProfileSheet(name: name, number: number, sessionClosed: sessionClosed),
+          ),
         ),
       );
     },
@@ -40,7 +47,7 @@ Future<void> showConversationProfile(BuildContext context, {required String name
         position: Tween<Offset>(
           begin: const Offset(1.0, 0.0),
           end: Offset.zero,
-        ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOut)),
+        ).animate(CurvedAnimation(parent: animation, curve: const Cubic(0.2, 0.9, 0.2, 1))),
         child: child,
       );
     },
@@ -76,16 +83,26 @@ class ChipsWithAddButton extends StatelessWidget {
   Widget build(BuildContext context) => Wrap(
         alignment: WrapAlignment.end,
         crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 6,
-        runSpacing: 6,
+        spacing: 8,
+        runSpacing: 8,
         children: [
           ...chips,
-          IconButton(
-            icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen, size: 22),
-            tooltip: addTooltip,
-            onPressed: onAdd,
-            padding: const EdgeInsets.all(2),
-            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+          // The prototype's round add button (`.addc`).
+          Tooltip(
+            message: addTooltip,
+            child: Material(
+              color: Colors.white,
+              shape: const CircleBorder(side: BorderSide(color: ChatColors.border, width: 1.5)),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onAdd,
+                child: const SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: Icon(Icons.add_rounded, size: 17, color: ChatColors.greenDeep),
+                ),
+              ),
+            ),
           ),
         ],
       );
@@ -114,6 +131,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
   bool _isLeadConverted = false;
   bool _leadExists = false;
   String? _leadStatusName;
+  bool _addingLead = false;
 
   // Track expanded state for accordion sections
   final Map<String, bool> _expanded = {
@@ -728,18 +746,10 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
     // blindly trusting its (older) status here was overwriting the correct
     // "Customer" badge with something like "Active Lead".
     if (!isLeadConverted) try {
-      final cleanDigits = number.replaceAll(RegExp(r'\D'), '');
-      final last10 = cleanDigits.length >= 10 ? cleanDigits.substring(cleanDigits.length - 10) : cleanDigits;
-      final leadsPage = await scope.leads.fetchLeads(q: last10, scoped: false);
+      // Same lookup as the chat's ⋮ "Add to Leads" check, so the two agree.
+      final leadsPage = await scope.leads.fetchLeads(q: leadSearchDigits(number), scoped: false);
       for (final lead in leadsPage.leads) {
-        final leadDigits = lead.mobile.replaceAll(RegExp(r'\D'), '');
-        final leadCountry = lead.countryCode.replaceAll(RegExp(r'\D'), '');
-        final leadFull = '$leadCountry$leadDigits';
-        final matches = leadDigits == cleanDigits ||
-            leadFull == cleanDigits ||
-            (cleanDigits.length >= 10 && leadDigits.endsWith(last10)) ||
-            (cleanDigits.length >= 10 && leadFull.endsWith(last10));
-        if (matches) {
+        if (leadMatchesPhone(lead, number)) {
           leadExists = true;
           final json = lead.rawJson ?? {};
           final converted = json['isConverted'] == true ||
@@ -897,46 +907,40 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
         return true;
       }).toList();
       if (!mounted) return;
-      showDialog(
+      // The prototype's choose sheet: one row per free agent.
+      showModalBottomSheet(
         context: context,
-        builder: (ctx) => SimpleDialog(
-          title: const Text('Assign Agent'),
+        backgroundColor: Colors.transparent,
+        isScrollControlled: true,
+        builder: (ctx) => ChatSheet(
+          title: 'Assign Agent',
           children: [
             if (unassigned.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('All agents are already assigned.'),
-              )
+              Text('All agents are already assigned.', style: ProtoText.t2(color: AppColors.ink3))
             else
-              ...unassigned.map((agent) {
-                final name = (agent['username'] ?? agent['name'] ?? 'Agent').toString();
-                final id = (agent['_id'] ?? '').toString();
-                final email = (agent['email'] ?? '').toString();
-                return SimpleDialogOption(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    setState(() => _loading = true);
-                    // Add this agent to the existing assigned list (not replace)
-                    final currentIds = _assignedAgents
-                        .map((a) => (a['_id'] ?? a['id'] ?? '').toString())
-                        .where((s) => s.isNotEmpty)
-                        .toList();
-                    await chatService.assignAgents(number, [...currentIds, id]);
-                    await _loadAll();
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4.0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(name, style: AppText.poppins(size: 14.5, weight: FontWeight.w700)),
-                        if (email.isNotEmpty)
-                          Text(email, style: AppText.poppins(size: 12, color: AppColors.ink3)),
-                      ],
-                    ),
-                  ),
-                );
-              }),
+              ChatSheetList(children: [
+                ...unassigned.map((agent) {
+                  final name = (agent['username'] ?? agent['name'] ?? 'Agent').toString();
+                  final id = (agent['_id'] ?? '').toString();
+                  final email = (agent['email'] ?? '').toString();
+                  return ChatChooseRow(
+                    icon: Icons.person_outline_rounded,
+                    label: name,
+                    sub: email,
+                    onTap: () async {
+                      Navigator.of(ctx).pop();
+                      setState(() => _loading = true);
+                      // Add this agent to the existing assigned list (not replace)
+                      final currentIds = _assignedAgents
+                          .map((a) => (a['_id'] ?? a['id'] ?? '').toString())
+                          .where((s) => s.isNotEmpty)
+                          .toList();
+                      await chatService.assignAgents(number, [...currentIds, id]);
+                      await _loadAll();
+                    },
+                  );
+                }),
+              ]),
           ],
         ),
       );
@@ -959,64 +963,60 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
           .toList();
 
       if (!mounted) return;
-      showDialog(
+      // The prototype's "Add to Groups" sheet.
+      showModalBottomSheet(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Add to Groups'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
+        backgroundColor: Colors.transparent,
+        isScrollControlled: true,
+        builder: (ctx) => ChatSheet(
+          title: 'Add to Groups',
+          children: [
+            ChatField(
+              'New Group Name',
+              child: TextField(
                 controller: textCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'New Group Name',
-                  hintText: 'Type to create new group...',
+                style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                decoration: chatInputDecoration('Type to create new group...'),
+              ),
+            ),
+            if (groupNames.isNotEmpty) ...[
+              Text('Or select existing:', style: AppText.sans(size: 11, weight: FontWeight.w800, color: ChatColors.muted)),
+              ChatSheetList(children: [
+                for (final gName in groupNames)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () async {
+                      Navigator.of(ctx).pop();
+                      await _updateGroups([...groupsList, gName]);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Row(children: [
+                        const Icon(Icons.people_outline_rounded, size: 19, color: ChatColors.ink),
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(gName, style: AppText.sans(size: 14, weight: FontWeight.w700, color: ChatColors.ink))),
+                      ]),
+                    ),
+                  ),
+              ]),
+            ],
+            Row(children: [
+              Expanded(child: ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(ctx).pop())),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ProtoButton(
+                  'Create & Add',
+                  block: true,
+                  onTap: () async {
+                    final newName = textCtrl.text.trim();
+                    Navigator.of(ctx).pop();
+                    if (newName.isNotEmpty) {
+                      await _updateGroups([...groupsList, newName]);
+                    }
+                  },
                 ),
               ),
-              if (groupNames.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                const Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text('Or select existing:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                ),
-                const SizedBox(height: 6),
-                Container(
-                  constraints: const BoxConstraints(maxHeight: 180),
-                  width: double.maxFinite,
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: groupNames.length,
-                    itemBuilder: (c, idx) {
-                      final gName = groupNames[idx];
-                      return ListTile(
-                        title: Text(gName),
-                        dense: true,
-                        onTap: () async {
-                          Navigator.of(ctx).pop();
-                          await _updateGroups([...groupsList, gName]);
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () async {
-                final newName = textCtrl.text.trim();
-                Navigator.of(ctx).pop();
-                if (newName.isNotEmpty) {
-                  await _updateGroups([...groupsList, newName]);
-                }
-              },
-              child: const Text('Create & Add'),
-            ),
+            ]),
           ],
         ),
       );
@@ -1089,8 +1089,13 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       context: context,
       builder: (dctx) => StatefulBuilder(
         builder: (dctx, setDlg) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text('Custom Color', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          titlePadding: const EdgeInsets.fromLTRB(22, 22, 22, 0),
+          contentPadding: const EdgeInsets.fromLTRB(22, 14, 22, 0),
+          actionsPadding: const EdgeInsets.fromLTRB(22, 14, 22, 22),
+          title: Text('Custom Color', style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4)),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1192,17 +1197,8 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                         controller: hexCtrl,
                         maxLength: 6,
                         textCapitalization: TextCapitalization.characters,
-                        style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                        decoration: InputDecoration(
-                          prefixText: '#',
-                          hintText: 'RRGGBB',
-                          hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                          counterText: '',
-                          filled: true,
-                          fillColor: AppColors.surface2,
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        ),
+                        style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                        decoration: chatInputDecoration('RRGGBB').copyWith(prefixText: '#'),
                         onChanged: (v) {
                           final parsed = _parseHexColor('#$v');
                           if (parsed != null) setDlg(() => hsv = HSVColor.fromColor(parsed));
@@ -1215,12 +1211,11 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dctx).pop(),
-              child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
-            ),
-            ElevatedButton(
-              onPressed: () {
+            ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(dctx).pop()),
+            ProtoButton(
+              'Use Color',
+              small: true,
+              onTap: () {
                 final hex = hexCtrl.text.trim();
                 if (_parseHexColor('#$hex') == null) {
                   appToast(dctx, 'Enter a valid 6-digit hex color', isError: true);
@@ -1228,13 +1223,6 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                 }
                 Navigator.of(dctx).pop('#${hex.toUpperCase()}');
               },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              child: Text('Use Color', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
             ),
           ],
         ),
@@ -1258,12 +1246,17 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
   Future<void> _deleteLabelFromRegistry(BuildContext dctx, ChatLabelDto label) async {
     final confirmed = await showDialog<bool>(
       context: dctx,
-      builder: (ctx) => AlertDialog(
-        title: Text('Delete Label', style: AppText.poppins(size: 16, weight: FontWeight.bold, color: AppColors.ink)),
-        content: Text('Delete "${label.name}" for the whole account? This removes it from every contact it\'s assigned to.', style: AppText.poppins(size: 13.5, color: AppColors.ink2)),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text('Cancel', style: AppText.poppins(size: 14, color: AppColors.ink3))),
-          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text('Delete', style: AppText.poppins(size: 14, weight: FontWeight.bold, color: AppColors.danger))),
+      // The prototype's confirm box: title, text, Cancel / Delete.
+      builder: (ctx) => ChatDialog(
+        title: 'Delete Label',
+        children: [
+          Text('Delete "${label.name}" for the whole account? This removes it from every contact it\'s assigned to.',
+              style: ProtoText.t2().copyWith(height: 1.5)),
+          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop(false)),
+            const SizedBox(width: 8),
+            ProtoButton.danger('Delete', small: true, onTap: () => Navigator.of(ctx).pop(true)),
+          ]),
         ],
       ),
     );
@@ -1284,77 +1277,63 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
     }
 
     if (!mounted) return;
-    await showDialog<void>(
+    // The prototype's "Add Label" sheet: the free labels (tap to add, bin
+    // to delete from the account), then "Create new label".
+    await showModalBottomSheet<void>(
       context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
       builder: (dctx) => StatefulBuilder(
         builder: (dctx, setDlg) {
           final assignedIds = assigned.map((l) => l.id).where((id) => id.isNotEmpty).toSet();
           final assignedNames = assigned.map((l) => l.name.toLowerCase()).toSet();
           final available = _chatLabels.where((l) => !assignedIds.contains(l.id) && !assignedNames.contains(l.name.toLowerCase())).toList();
-          return AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Text('Add Label', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Contact: $name', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                  const SizedBox(height: 12),
-                  if (available.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8.0),
-                      child: Text(
-                        _chatLabels.isEmpty
-                            ? 'No labels created yet. Create one below first.'
-                            : 'All available labels are already assigned to this contact.',
-                        style: AppText.poppins(size: 13, color: AppColors.ink4),
-                      ),
-                    )
-                  else
-                    Flexible(
-                      child: ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: available.length,
-                        itemBuilder: (_, i) {
-                          final label = available[i];
-                          final dotColor = _parseHexColor(label.color) ?? AppColors.evaGreen;
-                          return ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: Container(width: 10, height: 10, decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle)),
-                            title: Text(label.name, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.delete_outline_rounded, size: 20, color: AppColors.ink4),
-                              onPressed: () async {
-                                await _deleteLabelFromRegistry(dctx, label);
-                                setDlg(() {});
-                              },
-                            ),
+          return ChatSheet(
+            title: 'Add Label',
+            subtitle: 'Contact: $name',
+            children: [
+              if (available.isEmpty)
+                Text(
+                  _chatLabels.isEmpty
+                      ? 'No labels created yet. Create one below first.'
+                      : 'All available labels are already assigned to this contact.',
+                  style: ProtoText.t3(),
+                )
+              else
+                ChatSheetList(children: [
+                  for (final label in available)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () async {
+                        Navigator.of(dctx).pop();
+                        await _assignLabel(label.name);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                        child: Row(children: [
+                          ChatLabelDot(color: _parseHexColor(label.color) ?? AppColors.evaGreen, size: 12),
+                          const SizedBox(width: 12),
+                          Expanded(child: Text(label.name, style: AppText.sans(size: 14, weight: FontWeight.w700, color: ChatColors.ink))),
+                          _RoundIconButton(
+                            icon: Icons.delete_outline_rounded,
+                            tooltip: 'Delete ${label.name}',
                             onTap: () async {
-                              Navigator.of(dctx).pop();
-                              await _assignLabel(label.name);
+                              await _deleteLabelFromRegistry(dctx, label);
+                              setDlg(() {});
                             },
-                          );
-                        },
+                          ),
+                        ]),
                       ),
                     ),
-                  const Divider(height: 24),
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.of(dctx).pop();
-                      _showCreateLabelDialog();
-                    },
-                    icon: const Icon(Icons.add_rounded, size: 18, color: AppColors.evaGreenDeep),
-                    label: Text('Create new label', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dctx).pop(),
-                child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+                ]),
+              ProtoButton.outline(
+                'Create new label',
+                icon: Icons.add_rounded,
+                block: true,
+                onTap: () {
+                  Navigator.of(dctx).pop();
+                  _showCreateLabelDialog();
+                },
               ),
             ],
           );
@@ -1374,92 +1353,66 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
     Color? customColor;
 
     if (!mounted) return;
-    await showDialog<void>(
+    // The prototype's "New Label" form sheet: name, colour swatches, Create.
+    await showModalBottomSheet<void>(
       context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
       builder: (dctx) => StatefulBuilder(
-        builder: (dctx, setDlg) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text('New Label', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
+        builder: (dctx, setDlg) => ChatSheet(
+          title: 'New Label',
+          children: [
+            ChatField(
+              'Label name',
+              required: true,
+              child: TextField(
                 controller: nameCtrl,
                 autofocus: true,
                 maxLength: 30,
-                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                decoration: InputDecoration(
-                  hintText: 'Label name',
-                  hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                  counterText: '',
-                  filled: true,
-                  fillColor: AppColors.surface2,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                ),
+                style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                decoration: chatInputDecoration('Label name'),
               ),
-              const SizedBox(height: 14),
-              Text('Color', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
+            ),
+            ChatField(
+              'Color',
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: <Widget>[
                   ..._labelColorPalette.map((c) {
-                  final isSel = selectedColor == c.$1;
-                  return GestureDetector(
-                    onTap: () => setDlg(() => selectedColor = c.$1),
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: c.$2,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: isSel ? AppColors.ink : Colors.transparent, width: 2.5),
-                      ),
-                      child: isSel ? const Icon(Icons.check_rounded, size: 16, color: Colors.white) : null,
-                    ),
-                  );
+                    final isSel = selectedColor == c.$1;
+                    return GestureDetector(
+                      onTap: () => setDlg(() => selectedColor = c.$1),
+                      child: ChatSwatch(color: c.$2, selected: isSel),
+                    );
                   }),
                   // "Custom" swatch — opens a hex-code picker for any color.
                   Builder(builder: (_) {
-                      final isCustomSel = customColor != null && !_labelColorPalette.any((c) => c.$1 == selectedColor);
-                      return GestureDetector(
-                        onTap: () async {
-                          final picked = await _pickCustomColor(dctx, customColor != null ? selectedColor : '#FFFFFF');
-                          if (picked != null) {
-                            setDlg(() {
-                              selectedColor = picked;
-                              customColor = _parseHexColor(picked);
-                            });
-                          }
-                        },
-                        child: Container(
-                          width: 30,
-                          height: 30,
-                          decoration: BoxDecoration(
-                            color: isCustomSel ? customColor : AppColors.surface2,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: isCustomSel ? AppColors.ink : AppColors.line, width: isCustomSel ? 2.5 : 1.5),
-                          ),
-                          child: isCustomSel
-                              ? const Icon(Icons.check_rounded, size: 16, color: Colors.white)
-                              : const Icon(Icons.colorize_rounded, size: 15, color: AppColors.ink3),
-                        ),
-                      );
+                    final isCustomSel = customColor != null && !_labelColorPalette.any((c) => c.$1 == selectedColor);
+                    return GestureDetector(
+                      onTap: () async {
+                        final picked = await _pickCustomColor(dctx, customColor != null ? selectedColor : '#FFFFFF');
+                        if (picked != null) {
+                          setDlg(() {
+                            selectedColor = picked;
+                            customColor = _parseHexColor(picked);
+                          });
+                        }
+                      },
+                      child: ChatSwatch(
+                        color: isCustomSel ? customColor! : AppColors.surface2,
+                        selected: isCustomSel,
+                        child: isCustomSel ? null : const Icon(Icons.colorize_rounded, size: 14, color: AppColors.ink3),
+                      ),
+                    );
                   }),
                 ],
               ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dctx).pop(),
-              child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
             ),
-            ElevatedButton(
-              onPressed: () async {
+            ProtoButton(
+              'Create',
+              block: true,
+              onTap: () async {
                 final name = nameCtrl.text.trim();
                 if (name.isEmpty) {
                   appToast(dctx, 'Please enter a label name');
@@ -1472,13 +1425,6 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                 Navigator.of(dctx).pop();
                 await _addLabelWithColor(name, selectedColor, tagsList);
               },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              child: Text('Create', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
             ),
           ],
         ),
@@ -1565,12 +1511,15 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
 
   bool _isExpanded(String title) => _expanded[title] ?? false;
 
-  Widget _section(IconData icon, String title, {required Widget child, Widget? trailing}) {
+  /// One collapsible section, as the prototype's accordion (`.acc`): a
+  /// hairline above, a paper icon tile (green tint when open), the title
+  /// with a one-line [subtitle] summary under it, and a turning chevron.
+  Widget _section(IconData icon, String title, {required Widget child, Widget? trailing, String? subtitle}) {
     final isExpanded = _isExpanded(title);
-    return Padding(
-      padding: const EdgeInsets.only(top: 22),
+    return Container(
+      decoration: const BoxDecoration(border: Border(top: BorderSide(color: ChatColors.border))),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
             onTap: () {
@@ -1578,53 +1527,89 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                 _expanded[title] = !isExpanded;
               });
             },
-            child: Row(
-              children: [
-                Container(
-                  width: 28,
-                  height: 28,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: AppColors.evaGreen50,
-                    borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Row(
+                children: [
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: isExpanded ? ChatColors.greenTint : ChatColors.paper,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(icon, size: 18, color: isExpanded ? ChatColors.green : ChatColors.ink),
                   ),
-                  child: Icon(icon, size: 15, color: AppColors.evaGreenDeep),
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: AppText.poppins(
-                      size: 14.5,
-                      weight: FontWeight.w800,
-                      color: AppColors.ink,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: AppText.sans(size: 13.5, weight: FontWeight.w700, color: ChatColors.ink),
+                        ),
+                        if (subtitle != null && subtitle.isNotEmpty) ...[
+                          const SizedBox(height: 1),
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.sans(size: 11.5, weight: FontWeight.w500, color: ChatColors.muted),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                ),
-                if (trailing != null) ...[
-                  trailing,
-                  const SizedBox(width: 8),
+                  if (trailing != null) ...[
+                    trailing,
+                    const SizedBox(width: 8),
+                  ],
+                  AnimatedRotation(
+                    turns: isExpanded ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 200),
+                    child: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: ChatColors.muted),
+                  ),
                 ],
-                Icon(
-                  isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                  size: 20,
-                  color: AppColors.ink3,
-                ),
-              ],
+              ),
             ),
           ),
-          if (isExpanded) ...[
-            const SizedBox(height: 12),
-            child,
-          ],
+          if (isExpanded)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: child,
+            ),
         ],
       ),
     );
   }
 
+  /// Summary under "Active Sessions": the same window the section counts
+  /// down, as "Open · 14h 12m left".
+  String _sessionSubtitle() {
+    bool running(Map<String, String> t) => t['hours'] != '00' || t['mins'] != '00' || t['secs'] != '00';
+    final sessionObj = _contactDetails?['session'] as Map?;
+    Map<String, String>? left;
+    if ((sessionObj?['service'] ?? sessionObj?['utility']) != null) {
+      final t = _sessionCountdown(sessionObj?['service'] != null ? 'service' : 'utility');
+      if (running(t)) left = t;
+    }
+    if (left == null && _lastIncomingMessageAt != null) {
+      final expiry = _lastIncomingMessageAt!.toLocal().add(const Duration(hours: 24));
+      if (!expiry.difference(DateTime.now()).isNegative) left = _sessionCountdown('service');
+    }
+    if (left == null) return 'No active session';
+    final h = int.tryParse(left['hours'] ?? '') ?? 0;
+    final m = int.tryParse(left['mins'] ?? '') ?? 0;
+    return 'Open · ${h}h ${m}m left';
+  }
+
+  static String _count(int n, String one) => n == 1 ? '1 $one' : '$n ${one}s';
+
   @override
   Widget build(BuildContext context) {
-    final color = avatarColorFor(name);
     final assignedLabels = _currentAssignedLabelObjects;
     final freeTagsList = _currentFreeTagsList;
     final groupsList = _currentGroupsList;
@@ -1639,9 +1624,13 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
         onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
         child: Container(
         height: double.infinity,
+        clipBehavior: Clip.antiAlias,
+        // The prototype's side panel: white, 28px corners on the left, a soft
+        // shadow cast to the left.
         decoration: const BoxDecoration(
           color: AppColors.surface,
-          borderRadius: BorderRadius.horizontal(left: Radius.circular(24)),
+          borderRadius: BorderRadius.horizontal(left: Radius.circular(28)),
+          boxShadow: [BoxShadow(color: Color(0x4009180E), blurRadius: 40, offset: Offset(-12, 0))],
         ),
         // A dialog has no Scaffold to make room for the keyboard, so the
         // panel ends at its top; otherwise the list ran on underneath and
@@ -1653,100 +1642,82 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 16, 8),
+                padding: const EdgeInsets.fromLTRB(20, 2, 16, 10),
                 child: Row(
                   children: [
-                    Text('Profile Details', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
+                    Text('Profile Details', style: AppText.display(size: 18, weight: FontWeight.w600, letterSpacing: -0.2)),
                     const Spacer(),
-                    InkWell(onTap: () => Navigator.of(context).pop(), child: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink2)),
+                    ProtoIconButton(Icons.close_rounded, tooltip: 'Close', color: ChatColors.body, onTap: () => Navigator.of(context).pop()),
                   ],
                 ),
               ),
-              const Divider(height: 1, color: AppColors.line),
           Expanded(
             child: _loading
-                // Avatar, name and number, the Call / Mute pills, then the sections.
-                ? SkeletonView(
-                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 30),
-                    children: [
-                      const Center(child: SkeletonBox.circle(76)),
-                      const SizedBox(height: 12),
-                      const Center(child: SkeletonBox(width: 150, height: 16)),
-                      const SizedBox(height: 8),
-                      const Center(child: SkeletonBox(width: 110, height: 12)),
-                      const SizedBox(height: 16),
-                      const Row(children: [
-                        Expanded(child: SkeletonBox(height: 46, radius: 13)),
-                        SizedBox(width: 12),
-                        Expanded(child: SkeletonBox(height: 46, radius: 13)),
-                      ]),
-                      for (var i = 0; i < 5; i++) ...[
-                        const SizedBox(height: 22),
-                        const Row(children: [
-                          SkeletonBox(width: 28, height: 28, radius: 8),
-                          SizedBox(width: 9),
-                          SkeletonBox(width: 130, height: 14),
-                        ]),
-                        const SizedBox(height: 12),
-                        const Row(children: [
-                          SkeletonBox(width: 96, height: 28, radius: 14),
-                          SizedBox(width: 8),
-                          SkeletonBox(width: 72, height: 28, radius: 14),
-                        ]),
-                      ],
-                    ],
+                // The prototype's loading rows.
+                ? const SkeletonList(
+                    itemCount: 4,
+                    avatarSize: 46,
+                    dividers: false,
+                    trailing: false,
+                    padding: EdgeInsets.fromLTRB(20, 14, 20, 30),
                   )
                 : ListView(
-                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 30),
+                    padding: const EdgeInsets.fromLTRB(20, 6, 20, 30),
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
-                      Center(
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 8, 0, 14),
                         child: Column(
                           children: [
                             Stack(
+                              clipBehavior: Clip.none,
                               children: [
-                                InitialsAvatar(initials: _initials(name), color: color, size: 76, radius: 38),
+                                ChatAvatar(initials: _initials(name), size: 76),
                                 Positioned(
-                                  right: 0,
-                                  bottom: 0,
+                                  right: 2,
+                                  bottom: 2,
                                   child: Container(
-                                    width: 18,
-                                    height: 18,
+                                    width: 16,
+                                    height: 16,
                                     decoration: BoxDecoration(
                                       color: AppColors.evaGreen,
                                       shape: BoxShape.circle,
-                                      border: Border.all(color: Colors.white, width: 2),
+                                      border: Border.all(color: Colors.white, width: 3),
                                     ),
                                   ),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 12),
-                            Text(name, style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-                            const SizedBox(height: 4),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Text(
-                                  number,
-                                  style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3),
-                                ),
-                                const SizedBox(width: 8),
-                                InkWell(
-                                  onTap: () {
-                                    Clipboard.setData(ClipboardData(text: number));
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(content: Text('Phone number copied!')),
-                                    );
-                                  },
-                                  child: const Icon(Icons.copy_rounded, size: 14, color: AppColors.ink4),
-                                ),
-                              ],
+                            const SizedBox(height: 6),
+                            Text(chatPhoneLabel(name),
+                                textAlign: TextAlign.center,
+                                style: AppText.display(size: 20, weight: FontWeight.w600, letterSpacing: -0.2)),
+                            const SizedBox(height: 6),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () {
+                                Clipboard.setData(ClipboardData(text: number));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Phone number copied!')),
+                                );
+                              },
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.phone_outlined, size: 14, color: ChatColors.muted),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    chatPhoneLabel(number),
+                                    style: AppText.sans(size: 13, weight: FontWeight.w600, color: ChatColors.ink),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  const Icon(Icons.copy_rounded, size: 14, color: ChatColors.muted),
+                                ],
+                              ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(height: 16),
                       Row(
                         children: [
                           Expanded(
@@ -1767,7 +1738,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                           const SizedBox(width: 12),
                           Expanded(
                             child: _pillBtn(
-                              _isMuted ? Icons.notifications_off_rounded : Icons.notifications_none_rounded,
+                              _isMuted ? Icons.volume_off_outlined : Icons.notifications_none_rounded,
                               _isMuted ? 'Muted' : 'Mute',
                               _toggleMute,
                               isActive: _isMuted,
@@ -1775,16 +1746,21 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 12),
                       
                       // 1. Assigned Agent Section
-                      _section(Icons.person_outline_rounded, 'Assigned Agent', child: Column(
+                      _section(Icons.person_outline_rounded, 'Assigned Agent',
+                          subtitle: _assignedAgents.isEmpty
+                              ? 'Unassigned'
+                              : _assignedAgents.map((a) => '${a['username'] ?? a['name'] ?? 'Agent'}').join(', '),
+                          child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Conversation owner', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-                          const SizedBox(height: 8),
+                          Text('Conversation owner', style: ProtoText.t3()),
+                          const SizedBox(height: 10),
                           if (_assignedAgents.isEmpty) ...[
-                            Text('No agents assigned yet.', style: AppText.poppins(size: 13, color: AppColors.ink4)),
-                            const SizedBox(height: 8),
+                            Text('No agents assigned yet.', style: ProtoText.t3()),
+                            const SizedBox(height: 10),
                           ],
                           Wrap(
                             spacing: 8,
@@ -1794,70 +1770,33 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                               ..._assignedAgents.map((agent) {
                                 final username = agent['username'] ?? agent['name'] ?? 'Agent';
                                 final initials = username.substring(0, 1).toUpperCase();
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.evaGreen50,
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(color: AppColors.evaGreen200),
+                                return _RemovableChip(
+                                  label: username,
+                                  green: true,
+                                  leading: Container(
+                                    width: 18,
+                                    height: 18,
+                                    alignment: Alignment.center,
+                                    decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
+                                    child: Text(initials, style: AppText.sans(size: 9, weight: FontWeight.w800, color: Colors.white)),
                                   ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Container(
-                                        width: 18,
-                                        height: 18,
-                                        alignment: Alignment.center,
-                                        decoration: const BoxDecoration(
-                                          color: AppColors.evaGreen,
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: Text(
-                                          initials,
-                                          style: AppText.poppins(size: 10, weight: FontWeight.w800, color: Colors.white),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        username,
-                                        style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      InkWell(
-                                        onTap: () async {
-                                          final agentId = (agent['_id'] ?? agent['id'] ?? '').toString();
-                                          setState(() => _loading = true);
-                                          // Remove this specific agent — send remaining IDs
-                                          final remainingIds = _assignedAgents
-                                              .map((a) => (a['_id'] ?? a['id'] ?? '').toString())
-                                              .where((id) => id.isNotEmpty && id != agentId)
-                                              .toList();
-                                          await AppScope.of(context).chat.assignAgents(number, remainingIds);
-                                          await _loadAll();
-                                        },
-                                        child: const Icon(Icons.close_rounded, size: 13, color: AppColors.evaGreenDeep),
-                                      ),
-                                    ],
-                                  ),
+                                  onRemove: () async {
+                                    final agentId = (agent['_id'] ?? agent['id'] ?? '').toString();
+                                    setState(() => _loading = true);
+                                    // Remove this specific agent — send remaining IDs
+                                    final remainingIds = _assignedAgents
+                                        .map((a) => (a['_id'] ?? a['id'] ?? '').toString())
+                                        .where((id) => id.isNotEmpty && id != agentId)
+                                        .toList();
+                                    await AppScope.of(context).chat.assignAgents(number, remainingIds);
+                                    await _loadAll();
+                                  },
                                 );
                               }),
-                              InkWell(
+                              ProtoChip(
+                                label: 'Add agent',
+                                icon: Icons.add_rounded,
                                 onTap: _showAddAgentDialog,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(color: AppColors.line),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(Icons.add_rounded, size: 14, color: AppColors.ink2),
-                                      const SizedBox(width: 4),
-                                      Text('Add agent', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                                    ],
-                                  ),
-                                ),
                               ),
                             ],
                           ),
@@ -1865,7 +1804,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                       )),
 
                       // 2. Status Details Section
-                      _section(Icons.show_chart_rounded, 'Status Details', child: Column(
+                      _section(Icons.show_chart_rounded, 'Status Details', subtitle: activityStatus, child: Column(
                         children: [
                           _kv('User Active Status', activityStatus),
                           _kv('Last Conversation', readableTimestamp),
@@ -1884,7 +1823,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                             onAdd: _showAddGroupDialog,
                             addTooltip: 'Add to group',
                           )),
-                          _kv('Labels', '', trailing: _chipsWithAdd(
+                          _kv('Labels', '', last: true, trailing: _chipsWithAdd(
                             chips: [
                               for (final label in assignedLabels)
                                 _removableChip(
@@ -1901,7 +1840,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
 
                       // 3. Active Sessions Section — matches React/Web CountdownTimer
                       // Uses last incoming customer message timestamp + 24h (matches web logic)
-                      _section(Icons.access_time_rounded, 'Active Sessions', child: Builder(
+                      _section(Icons.timer_outlined, 'Active Sessions', subtitle: _sessionSubtitle(), child: Builder(
                         builder: (context) {
                           final sessionObj = _contactDetails?['session'] as Map?;
                           // Show ONLY Utility session timer alone (hide Marketing & Authentication)
@@ -1928,26 +1867,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                           }
 
                           if (activeSessions.isEmpty) {
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8.0),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    width: 8,
-                                    height: 8,
-                                    decoration: const BoxDecoration(
-                                      color: AppColors.ink4,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'No active sessions',
-                                    style: AppText.poppins(size: 12, color: AppColors.ink4),
-                                  ),
-                                ],
-                              ),
-                            );
+                            return Text('No active sessions', style: ProtoText.t3());
                           }
 
                           return Column(
@@ -1960,49 +1880,41 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                               final m = int.tryParse(timeLeft['mins']!) ?? 0;
                               // Amber = expiring within 30 minutes (matches web .amber class)
                               final isAmber = isActive && h == 0 && m < 30;
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 16.0),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    // Label row — matches web .session-lbl
-                                    Row(
-                                      children: [
-                                        Container(
-                                          width: 8,
-                                          height: 8,
-                                          decoration: BoxDecoration(
-                                            color: isActive
-                                                ? (isAmber ? const Color(0xFFB47608) : AppColors.evaGreen)
-                                                : AppColors.ink4,
-                                            shape: BoxShape.circle,
-                                          ),
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  // The prototype's label row: a dot and the window name.
+                                  Row(
+                                    children: [
+                                      Container(
+                                        width: 8,
+                                        height: 8,
+                                        decoration: BoxDecoration(
+                                          color: isActive
+                                              ? (isAmber ? const Color(0xFFB47608) : AppColors.evaGreen)
+                                              : AppColors.ink4,
+                                          shape: BoxShape.circle,
                                         ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          label,
-                                          style: AppText.poppins(
-                                            size: 12,
-                                            weight: FontWeight.w800,
-                                            color: AppColors.ink3,
-                                            letterSpacing: 0.04,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 10),
-                                    // 3-column timer grid — matches web .timer-grid
-                                    Row(
-                                      children: [
-                                        _countdown(timeLeft['hours']!, 'HOURS', amber: isAmber),
-                                        const SizedBox(width: 10),
-                                        _countdown(timeLeft['mins']!, 'MINS', amber: isAmber),
-                                        const SizedBox(width: 10),
-                                        _countdown(timeLeft['secs']!, 'SECS', amber: isAmber),
-                                      ],
-                                    ),
-                                  ],
-                                ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        label,
+                                        style: AppText.sans(size: 11, weight: FontWeight.w700, color: ChatColors.muted, letterSpacing: 0.4),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  // The three timer boxes (`.timer`).
+                                  Row(
+                                    children: [
+                                      _countdown(timeLeft['hours']!, 'HOURS', amber: isAmber),
+                                      const SizedBox(width: 8),
+                                      _countdown(timeLeft['mins']!, 'MINS', amber: isAmber),
+                                      const SizedBox(width: 8),
+                                      _countdown(timeLeft['secs']!, 'SECS', amber: isAmber),
+                                    ],
+                                  ),
+                                ],
                               );
                             }).toList(),
                           );
@@ -2010,86 +1922,60 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                       )),
 
                       // 4. Payments Section
-                      _section(Icons.payment_rounded, 'Payments', child: _paymentsForm()),
+                      _section(Icons.currency_rupee_rounded, 'Payments',
+                          subtitle: 'Create a payment request', child: _paymentsForm()),
 
                       // 5. Catalogs Section
-                      _section(Icons.storefront_outlined, 'Catalogs', child: Column(
+                      _section(Icons.shopping_bag_outlined, 'Catalogs',
+                          subtitle: _catalogs.isEmpty
+                              ? 'No catalogs connected'
+                              : _catalogs.map((c) => '${c['name'] ?? 'Catalog'}').join(', '),
+                          child: Column(
                         children: [
                           if (_catalogs.isEmpty)
-                            Text('No catalogs connected yet.', style: AppText.poppins(size: 13, color: AppColors.ink4)),
+                            Text('No catalogs connected yet.', style: ProtoText.t3()),
                           ..._catalogs.map((catalog) => _catalogSection(catalog)),
                         ],
                       )),
 
                       // 6. Customer Journey Section
-                      _section(Icons.route_rounded, 'Customer Journey', child: _journey()),
+                      _section(Icons.route_rounded, 'Customer Journey',
+                          subtitle: _events.isEmpty ? 'No events yet' : _count(_events.length, 'event'),
+                          child: _journey()),
 
                       // 7. Tags Section — plain free-text tags, distinct from
                       // the managed Labels shown above in Status Details.
                       _section(
                         Icons.sell_outlined,
                         'Tags',
-                        trailing: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
-                          child: Text(
-                            '${freeTagsList.length}',
-                            style: AppText.poppins(size: 10, weight: FontWeight.w800, color: Colors.white),
-                          ),
-                        ),
+                        subtitle: freeTagsList.isEmpty ? 'No tags yet' : _count(freeTagsList.length, 'tag'),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             if (freeTagsList.isEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8.0),
-                                child: Text('No tags added yet.', style: AppText.poppins(size: 13, color: AppColors.ink4)),
-                              ),
-                            if (freeTagsList.isNotEmpty)
+                              Text('No tags added yet.', style: ProtoText.t3())
+                            else
                               Wrap(
                                 spacing: 8,
                                 runSpacing: 8,
-                                children: freeTagsList.map((tag) => Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFDCFCE7),
-                                    borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(color: const Color(0xFFBBF7D0)),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(tag, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: const Color(0xFF15803D))),
-                                      const SizedBox(width: 6),
-                                      InkWell(
-                                        onTap: () async {
-                                          await _removeFreeTag(tag);
-                                        },
-                                        child: const Icon(Icons.close_rounded, size: 14, color: Color(0xFF15803D)),
-                                      ),
-                                    ],
-                                  ),
-                                )).toList(),
+                                children: freeTagsList
+                                    .map((tag) => _RemovableChip(
+                                          label: tag,
+                                          green: true,
+                                          onRemove: () async {
+                                            await _removeFreeTag(tag);
+                                          },
+                                        ))
+                                    .toList(),
                               ),
-                            const SizedBox(height: 12),
+                            const SizedBox(height: 10),
                             Row(
                               children: [
                                 Expanded(
                                   child: TextField(
                                     controller: _tagController,
-                                    style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                                    decoration: InputDecoration(
-                                      hintText: 'Add a tag...',
-                                      hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                                      isDense: true,
-                                      filled: true,
-                                      fillColor: AppColors.surface2,
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                        borderSide: BorderSide.none,
-                                      ),
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                                    ),
+                                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                                    decoration: chatInputDecoration('Add a tag...', padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13)),
                                     onSubmitted: (val) async {
                                       final tag = val.trim();
                                       if (tag.isNotEmpty) {
@@ -2099,22 +1985,14 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                     },
                                   ),
                                 ),
-                                const SizedBox(width: 10),
-                                InkWell(
+                                const SizedBox(width: 8),
+                                _SendCircle(
+                                  tooltip: 'Add tag',
                                   onTap: () async {
                                     final tag = _tagController.text.trim();
                                     _tagController.clear();
                                     await _addFreeTag(tag);
                                   },
-                                  child: Container(
-                                    width: 44,
-                                    height: 44,
-                                    decoration: const BoxDecoration(
-                                      color: AppColors.evaGreen,
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: const Icon(Icons.add_rounded, color: Colors.white, size: 22),
-                                  ),
                                 ),
                               ],
                             ),
@@ -2124,21 +2002,14 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
 
                       // 8. Notes Section
                       _section(
-                        Icons.description_outlined,
+                        Icons.sticky_note_2_outlined,
                         'Notes',
+                        subtitle: _notes.isEmpty ? 'Visible to your team only' : _count(_notes.length, 'note'),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             if (_notes.isEmpty)
-                              Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 20.0),
-                                  child: Text(
-                                    'No notes yet',
-                                    style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink4).copyWith(fontStyle: FontStyle.italic),
-                                  ),
-                                ),
-                              ),
+                              Text('No notes yet', style: ProtoText.t3().copyWith(fontStyle: FontStyle.italic)),
                             if (_notes.isNotEmpty)
                               ..._notes.map((noteObj) {
                                 final noteText = (noteObj['note'] ?? noteObj['text'] ?? noteObj['content'] ?? noteObj['description'] ?? '').toString();
@@ -2158,58 +2029,59 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                   if (timeStr.isNotEmpty) timeStr,
                                 ].join(' · ');
 
+                              // The prototype's note card: text, who/when, edit and delete.
                               return Container(
-                                margin: const EdgeInsets.only(bottom: 8),
-                                padding: const EdgeInsets.all(12),
+                                margin: const EdgeInsets.only(bottom: 10),
+                                padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
                                 decoration: BoxDecoration(
                                   color: AppColors.surface2,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: AppColors.line),
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(color: const Color(0xFFE9EFE6)),
                                 ),
                                 child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  crossAxisAlignment: CrossAxisAlignment.center,
                                   children: [
                                     Expanded(
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
-                                          Text(noteText, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
+                                          Text(noteText, style: AppText.sans(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
                                           if (subtitle.isNotEmpty) ...[
                                             const SizedBox(height: 3),
-                                            Text(subtitle, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
+                                            Text(subtitle, style: ProtoText.t3()),
                                           ],
                                         ],
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
-                                    InkWell(
+                                    const SizedBox(width: 4),
+                                    _RoundIconButton(
+                                      icon: Icons.edit_outlined,
+                                      tooltip: 'Edit note',
                                       onTap: () {
                                         final editController = TextEditingController(text: noteText);
-                                        showDialog(
+                                        // The prototype's "Edit Note" form sheet.
+                                        showModalBottomSheet(
                                           context: context,
-                                          builder: (ctx) => AlertDialog(
-                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                            title: Text('Edit Note', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
-                                            content: TextField(
-                                              controller: editController,
-                                              maxLines: 3,
-                                              maxLength: 500,
-                                              style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                                              decoration: InputDecoration(
-                                                hintText: 'Edit your note here...',
-                                                hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                                                filled: true,
-                                                fillColor: AppColors.surface2,
-                                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                                          backgroundColor: Colors.transparent,
+                                          isScrollControlled: true,
+                                          builder: (ctx) => ChatSheet(
+                                            title: 'Edit Note',
+                                            children: [
+                                              ChatField(
+                                                'Note',
+                                                required: true,
+                                                child: TextField(
+                                                  controller: editController,
+                                                  maxLines: 3,
+                                                  maxLength: 500,
+                                                  style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                                                  decoration: chatInputDecoration('Edit your note here...', padding: const EdgeInsets.all(14)),
+                                                ),
                                               ),
-                                            ),
-                                            actions: [
-                                              TextButton(
-                                                onPressed: () => Navigator.of(ctx).pop(),
-                                                child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink3)),
-                                              ),
-                                              TextButton(
-                                                onPressed: () async {
+                                              ProtoButton(
+                                                'Save',
+                                                block: true,
+                                                onTap: () async {
                                                   final newVal = editController.text.trim();
                                                   if (newVal.isEmpty) return;
                                                   final chatRepo = AppScope.of(context).chat;
@@ -2224,28 +2096,45 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                                     await _loadAll();
                                                   }
                                                 },
-                                                child: Text('Save', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
                                               ),
                                             ],
                                           ),
                                         );
                                       },
-                                      child: const Icon(Icons.edit_outlined, size: 18, color: AppColors.ink2),
                                     ),
-                                    const SizedBox(width: 8),
-                                    InkWell(
+                                    _RoundIconButton(
+                                      icon: Icons.delete_outline_rounded,
+                                      tooltip: 'Delete note',
                                       onTap: () async {
+                                        // Ask first, as the web does; delete only on "Yes, Delete".
+                                        final ok = await showDialog<bool>(
+                                          context: context,
+                                          builder: (ctx) => protoConfirmDialog(
+                                            title: 'Delete Note?',
+                                            text: 'Are you sure you want to delete this note?',
+                                            cancelLabel: 'Cancel',
+                                            onCancel: () => Navigator.of(ctx).pop(false),
+                                            okLabel: 'Yes, Delete',
+                                            onOk: () => Navigator.of(ctx).pop(true),
+                                            danger: true,
+                                          ),
+                                        );
+                                        if (ok != true || !mounted) return;
                                         setState(() => _loading = true);
-                                        await AppScope.of(context).chat.deleteNote(number, noteText);
-                                        await _loadAll();
+                                        try {
+                                          await AppScope.of(context).chat.deleteNote(number, noteText);
+                                        } catch (e) {
+                                          if (mounted) appToast(context, 'Failed to delete note', isError: true);
+                                        } finally {
+                                          await _loadAll();
+                                        }
                                       },
-                                      child: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.danger),
                                     ),
                                   ],
                                 ),
                               );
                             }),
-                            const SizedBox(height: 12),
+                            if (_notes.isEmpty) const SizedBox(height: 10),
                             Row(
                               children: [
                                 Expanded(
@@ -2253,24 +2142,13 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                     controller: _noteController,
                                     maxLines: 1,
                                     maxLength: 500,
-                                    style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                                    decoration: InputDecoration(
-                                      hintText: 'Type a note...',
-                                      hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                                      isDense: true,
-                                      filled: true,
-                                      fillColor: AppColors.surface2,
-                                      counterText: '',
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                        borderSide: BorderSide.none,
-                                      ),
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                                    ),
+                                    style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                                    decoration: chatInputDecoration('Type a note...', padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13)),
                                   ),
                                 ),
-                                const SizedBox(width: 10),
-                                InkWell(
+                                const SizedBox(width: 8),
+                                _SendCircle(
+                                  tooltip: 'Add note',
                                   onTap: () async {
                                     final note = _noteController.text.trim();
                                     if (note.isNotEmpty) {
@@ -2280,25 +2158,13 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                                       await _loadAll();
                                     }
                                   },
-                                  child: Container(
-                                    width: 44,
-                                    height: 44,
-                                    decoration: const BoxDecoration(
-                                      color: AppColors.evaGreen,
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: const Icon(Icons.add_rounded, color: Colors.white, size: 22),
-                                  ),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 10),
                             Align(
                               alignment: Alignment.centerRight,
-                              child: Text(
-                                '${_noteController.text.length}/500',
-                                style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4),
-                              ),
+                              child: Text('${_noteController.text.length}/500', style: ProtoText.t3()),
                             ),
                           ],
                         ),
@@ -2315,23 +2181,10 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
 );
 }
 
-  Widget _pillBtn(IconData icon, String label, VoidCallback onTap, {bool isActive = false}) => InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(13),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 13),
-          decoration: BoxDecoration(
-            color: isActive ? AppColors.evaGreen.withValues(alpha: 0.12) : AppColors.surface2,
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(color: isActive ? AppColors.evaGreen : AppColors.line),
-          ),
-          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, size: 17, color: isActive ? AppColors.evaGreen : AppColors.ink2),
-            const SizedBox(width: 8),
-            Text(label, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: isActive ? AppColors.evaGreen : AppColors.ink)),
-          ]),
-        ),
-      );
+  /// Call / Mute: the prototype's small soft buttons; Mute turns green once on.
+  Widget _pillBtn(IconData icon, String label, VoidCallback onTap, {bool isActive = false}) => isActive
+      ? ProtoButton(label, icon: icon, small: true, block: true, onTap: onTap)
+      : ProtoButton.soft(label, icon: icon, small: true, block: true, onTap: onTap);
 
   Widget _buildLeadStatusPill() {
     final isConverted = _isLeadConverted ||
@@ -2351,144 +2204,122 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
 
     final lower = leadStatusRaw.toLowerCase();
 
-    // 1. If converted, display Customer matching webapp (green badge + checkmark icon)
+    // 1. If converted, display Customer matching webapp (green pill with a tick)
     if (isConverted || lower == 'customer' || lower == 'converted') {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1EA443),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.check_circle_outline, size: 14, color: Colors.white),
-            const SizedBox(width: 4),
-            Text(
-              'Customer',
-              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: Colors.white),
-            ),
-          ],
-        ),
-      );
+      return const ProtoPill('Customer', icon: Icons.check_rounded);
     }
 
     // 2. If existing lead
     if (_leadExists || leadStatusRaw.isNotEmpty) {
       final label = leadStatusRaw.isNotEmpty ? leadStatusRaw : 'Active Lead';
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1EA443),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.check_circle_outline, size: 14, color: Colors.white),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: Colors.white),
-            ),
-          ],
-        ),
-      );
+      return ProtoPill(label);
     }
 
-    // 3. If not in leads, allow adding to leads
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: const Color(0xFFE3F2FD),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: const Color(0xFF90CAF9)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.person_add_alt_1_outlined, size: 13, color: Color(0xFF1976D2)),
-          const SizedBox(width: 4),
-          Text(
-            'Add to Leads',
-            style: AppText.poppins(size: 11, weight: FontWeight.w700, color: const Color(0xFF1976D2)),
+    // 3. If not in leads, allow adding to leads (the prototype's outlined blue pill)
+    return Semantics(
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _addingLead ? null : _addToLeads,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: const Color(0xFF3B82F6), width: 1.5),
           ),
-        ],
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (_addingLead) ...[
+              const SizedBox(width: 9, height: 9, child: CircularProgressIndicator(strokeWidth: 1.5, color: Color(0xFF1D4FB8))),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              'Add to Leads',
+              style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: const Color(0xFF1D4FB8)),
+            ),
+          ]),
+        ),
       ),
     );
+  }
+
+  /// Lead Status › "Add to Leads": saves this chat as a lead the way the
+  /// web's Live Chat does (source "Chat-Sync", contact's email/company/tags).
+  Future<void> _addToLeads() async {
+    setState(() => _addingLead = true);
+    try {
+      final contact = _contactDetails?['contact'];
+      await createLeadFromChat(
+        AppScope.of(context),
+        name: name,
+        number: number,
+        contact: contact is Map ? contact.cast<String, dynamic>() : null,
+      );
+      if (!mounted) return;
+      setState(() {
+        _leadExists = true;
+        _leadStatusName = 'New Lead';
+      });
+      appToast(context, 'Lead created successfully!');
+    } catch (e) {
+      if (mounted) appToast(context, '$e'.replaceFirst('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => _addingLead = false);
+    }
   }
 
   Widget _chipsWithAdd({required List<Widget> chips, required VoidCallback onAdd, required String addTooltip}) =>
       Flexible(flex: 2, child: ChipsWithAddButton(chips: chips, onAdd: onAdd, addTooltip: addTooltip));
 
-  Widget _removableChip({required String label, Color? dot, required Future<void> Function() onRemove}) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: AppColors.surface2,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: AppColors.line),
-        ),
+  Widget _removableChip({required String label, Color? dot, required Future<void> Function() onRemove}) => _RemovableChip(
+        label: label,
+        leading: dot == null ? null : ChatLabelDot(color: dot, size: 11),
+        onRemove: onRemove,
+      );
+
+  /// A row of the prototype's key–value list (`.kv`): muted key, bold value
+  /// on the right, a hairline under every row but the [last].
+  Widget _kv(String k, String v, {Widget? trailing, bool last = false}) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(border: last ? null : const Border(bottom: BorderSide(color: ChatColors.line2))),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: trailing != null ? CrossAxisAlignment.center : CrossAxisAlignment.start,
           children: [
-            if (dot != null) ...[
-              Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
-              const SizedBox(width: 5),
-            ],
-            Flexible(
-              child: Text(label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2)),
-            ),
-            const SizedBox(width: 4),
-            GestureDetector(
-              onTap: onRemove,
-              child: const Icon(Icons.close_rounded, size: 12, color: AppColors.ink3),
-            ),
+            Flexible(child: Text(k, style: AppText.sans(size: 13, weight: FontWeight.w500, color: ChatColors.muted))),
+            const SizedBox(width: 12),
+            if (trailing != null)
+              trailing
+            else
+              Flexible(
+                child: Text(v, textAlign: TextAlign.right, style: AppText.sans(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
+              ),
           ],
         ),
       );
 
-  Widget _kv(String k, String v, {Widget? trailing}) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 7),
-        child: Row(
-          children: [
-            Expanded(child: Text(k, style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3))),
-            if (trailing != null) trailing else Text(v, style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-          ],
-        ),
-      );
-
-  // Countdown cell — matches web .timer-cell: equal width, centered, 30px number, unit below
+  /// One box of the session timer (`.timer div`): the number in the heading
+  /// font over its unit, on a green tint (amber in the last half hour).
   Widget _countdown(String value, String label, {bool amber = false}) => Expanded(
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
           decoration: BoxDecoration(
-            color: amber ? const Color(0xFFFEF6E6) : AppColors.evaGreen50,
-            border: Border.all(color: amber ? const Color(0xFFF8E3B0) : AppColors.evaGreen200),
-            borderRadius: BorderRadius.circular(10),
+            color: amber ? const Color(0xFFFEF6E6) : ChatColors.greenTint,
+            border: Border.all(color: amber ? const Color(0xFFF8E3B0) : ChatColors.tintBorder),
+            borderRadius: BorderRadius.circular(12),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
                 value,
-                style: AppText.poppins(
-                  size: 30,
-                  weight: FontWeight.w800,
-                  color: amber ? const Color(0xFFB47608) : AppColors.evaGreenDeep,
-                ),
+                style: AppText.display(size: 23, weight: FontWeight.w600, color: AppColors.ink)
+                    .copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 2),
               Text(
                 label,
-                style: AppText.poppins(
-                  size: 11,
-                  weight: FontWeight.w700,
-                  color: AppColors.ink4,
-                  letterSpacing: 0.05,
-                ),
+                style: AppText.sans(size: 10, weight: FontWeight.w700, color: ChatColors.muted, letterSpacing: 0.5),
               ),
             ],
           ),
@@ -2496,113 +2327,67 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       );
 
   Widget _paymentsForm() {
+    TextField input(TextEditingController c, {String? hint, TextInputType? type, int maxLines = 1}) => TextField(
+          controller: c,
+          keyboardType: type,
+          maxLines: maxLines,
+          minLines: maxLines > 1 ? maxLines : null,
+          style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+          decoration: chatInputDecoration(hint, padding: maxLines > 1 ? const EdgeInsets.all(14) : null),
+        );
+    const decimal = TextInputType.numberWithOptions(decimal: true);
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ..._paymentProducts.asMap().entries.map((entry) {
           final index = entry.key;
           final item = entry.value;
-          
+
           final price = double.tryParse(item.priceCtrl.text) ?? 0.0;
           final qty = double.tryParse(item.qtyCtrl.text) ?? 0.0;
           final itemTotal = price * qty;
 
+          // The prototype's item card: page-coloured, 20px corners.
           return Container(
             key: ValueKey(item),
-            margin: const EdgeInsets.only(bottom: 16),
-            padding: const EdgeInsets.all(14),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: AppColors.surface2,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.line),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0xFFE9EFE6)),
             ),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(
                   children: [
-                    Text('Item #${index + 1}', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                    const Spacer(),
+                    Expanded(child: Text('Item #${index + 1}', style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink))),
                     if (_paymentProducts.length > 1)
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline_rounded, color: AppColors.danger, size: 20),
-                        onPressed: () => _removePaymentProduct(index),
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
+                      _RoundIconButton(
+                        icon: Icons.delete_outline_rounded,
+                        tooltip: 'Remove item',
+                        onTap: () => _removePaymentProduct(index),
                       ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                Text('Product name', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: item.nameCtrl,
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                  decoration: InputDecoration(
-                    hintText: 'Enter product name',
-                    hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                    isDense: true,
-                    filled: true,
-                    fillColor: Colors.white,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
-                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.evaGreen)),
-                  ),
-                ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
+                ChatField('Product name', child: input(item.nameCtrl, hint: 'Enter product name')),
+                const SizedBox(height: 8),
                 Row(
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Price (₹)', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                          const SizedBox(height: 6),
-                          TextField(
-                            controller: item.priceCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                            decoration: InputDecoration(
-                              isDense: true,
-                              filled: true,
-                              fillColor: Colors.white,
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
-                              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.evaGreen)),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Qty', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                          const SizedBox(height: 6),
-                          TextField(
-                            controller: item.qtyCtrl,
-                            keyboardType: TextInputType.number,
-                            style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                            decoration: InputDecoration(
-                              isDense: true,
-                              filled: true,
-                              fillColor: Colors.white,
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
-                              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.evaGreen)),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    Expanded(child: ChatField('Price (₹)', child: input(item.priceCtrl, type: decimal))),
+                    const SizedBox(width: 8),
+                    Expanded(child: ChatField('Qty', child: input(item.qtyCtrl, type: TextInputType.number))),
                   ],
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Text('Item total', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                    const Spacer(),
-                    Text('₹${itemTotal.toStringAsFixed(2)}', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                  ],
+                const SizedBox(height: 8),
+                Text.rich(
+                  TextSpan(children: [
+                    const TextSpan(text: 'Item total '),
+                    TextSpan(text: '₹${itemTotal.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.ink2)),
+                  ]),
+                  style: ProtoText.t3(),
                 ),
               ],
             ),
@@ -2610,164 +2395,57 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
         }),
         Row(
           children: [
-            InkWell(
-              onTap: _addPaymentProduct,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: AppColors.evaGreen50,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.evaGreen200),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.add_rounded, size: 16, color: AppColors.evaGreenDeep),
-                    const SizedBox(width: 6),
-                    Text('Add Item', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                  ],
-                ),
-              ),
-            ),
+            ProtoButton.outline('Add Item', icon: Icons.add_rounded, small: true, onTap: _addPaymentProduct),
             const Spacer(),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text('Subtotal', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                Text('₹${_subtotal.toStringAsFixed(2)}', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-              ],
-            ),
+            Text.rich(TextSpan(children: [
+              const TextSpan(text: 'Subtotal '),
+              TextSpan(text: '₹${_subtotal.toStringAsFixed(2)}', style: AppText.display(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
+            ]), style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink)),
           ],
         ),
-        const SizedBox(height: 14),
-        Text('Description (optional)', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 6),
-        TextField(
-          controller: _descriptionCtrl,
-          maxLines: 2,
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-          decoration: InputDecoration(
-            hintText: 'Add some details...',
-            hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.evaGreen)),
-          ),
-        ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
+        ChatField('Description (optional)', child: input(_descriptionCtrl, hint: 'Add some details...', maxLines: 2)),
+        const SizedBox(height: 10),
         Row(
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Discount (₹)', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _discountCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
-                      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.evaGreen)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Shipping (₹)', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _shippingCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
-                      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.evaGreen)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            Expanded(child: ChatField('Discount (₹)', child: input(_discountCtrl, type: decimal))),
+            const SizedBox(width: 8),
+            Expanded(child: ChatField('Shipping (₹)', child: input(_shippingCtrl, type: decimal))),
           ],
         ),
-        const SizedBox(height: 12),
-        Text('Tax Rate (%)', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 6),
-        TextField(
-          controller: _taxRateCtrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-          decoration: InputDecoration(
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.evaGreen)),
-          ),
-        ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
+        ChatField('Tax Rate (%)', child: input(_taxRateCtrl, type: decimal)),
+        const SizedBox(height: 10),
+        // The totals card (tint, `.kv` rows, the Total in bold).
         Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           decoration: BoxDecoration(
-            color: const Color(0xFFE8F5E9),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0xFFC8E6C9)),
+            color: ChatColors.greenTint,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: ChatColors.tintBorder),
           ),
           child: Column(
             children: [
               _summaryRow('Subtotal', '₹${_subtotal.toStringAsFixed(2)}'),
-              const SizedBox(height: 6),
               _summaryRow('Discount', '-₹${_discount.toStringAsFixed(2)}'),
-              const SizedBox(height: 6),
               _summaryRow('Shipping', '₹${_shipping.toStringAsFixed(2)}'),
-              const SizedBox(height: 6),
               _summaryRow('Tax', '₹${_taxAmount.toStringAsFixed(2)}'),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8.0),
-                child: Divider(color: Color(0xFFA5D6A7), height: 1, thickness: 1),
-              ),
-              Row(
-                children: [
-                  Text('Total', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: const Color(0xFF2E7D32))),
-                  const Spacer(),
-                  Text('₹${_totalAmount.toStringAsFixed(2)}', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: const Color(0xFF2E7D32))),
-                ],
-              ),
+              _summaryRow('Total', '₹${_totalAmount.toStringAsFixed(2)}', total: true),
             ],
           ),
         ),
-        const SizedBox(height: 16),
-        SizedBox(
-          width: double.infinity,
-          child: ElevatedButton.icon(
-            onPressed: _sendPaymentNotification,
-            icon: const Icon(Icons.send_rounded, color: Colors.white, size: 18),
-            label: Text(
-              'Send Payment Link',
-              style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: Colors.white),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.evaGreen,
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-          ),
+        const SizedBox(height: 10),
+        ProtoButton(
+          'Send Payment Link',
+          icon: Icons.link_rounded,
+          block: true,
+          onTap: _sendPaymentNotification,
         ),
       ],
     );
   }
 
-  Widget _summaryRow(String label, String value) {
-    return Row(
-      children: [
-        Text(label, style: AppText.poppins(size: 13, weight: FontWeight.w600, color: const Color(0xFF2E7D32))),
-        const Spacer(),
-        Text(value, style: AppText.poppins(size: 13, weight: FontWeight.w600, color: const Color(0xFF2E7D32))),
-      ],
-    );
-  }
+  Widget _summaryRow(String label, String value, {bool total = false}) => ProtoKV(label, value: value, last: total, total: total);
 
   Widget _catalogSection(Map<String, dynamic> catalog) {
     final mongoId = (catalog['_id'] ?? catalog['id'] ?? '').toString();
@@ -2779,138 +2457,110 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
     final products = _catalogProducts[id] ?? const [];
     final count = products.isNotEmpty ? products.length : (catalog['productCount'] ?? 0);
 
-    return Column(
+    // The prototype's catalog card: shop tile, name and count, then a row
+    // per product with the round send button.
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE9EFE6)),
+        boxShadow: const [BoxShadow(color: Color(0x0A15231A), blurRadius: 2, offset: Offset(0, 1))],
+      ),
+      child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         InkWell(
+          borderRadius: BorderRadius.circular(12),
           onTap: () {
             setState(() {
               _expandedCatalogs[id] = !isExpanded;
             });
           },
-          child: Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.surface2,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.line),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFD98A3D),
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: const Icon(Icons.storefront_rounded, color: Colors.white, size: 20),
+          child: Row(
+            children: [
+              const ProtoTile(Icons.shopping_bag_outlined, size: 38, pal: ProtoPal.orange),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name, style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
+                    Text('$count products · synced recently', style: ProtoText.t3()),
+                  ],
                 ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(name, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                      Text(
-                        '$count products · synced recently',
-                        style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(
-                  isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                  size: 20,
-                  color: AppColors.ink3,
-                ),
-              ],
-            ),
+              ),
+              AnimatedRotation(
+                turns: isExpanded ? 0.5 : 0,
+                duration: const Duration(milliseconds: 200),
+                child: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: ChatColors.muted),
+              ),
+            ],
           ),
         ),
         if (isExpanded) ...[
           if (products.isEmpty)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8.0),
-              child: Text(
-                'No products in this catalog.',
-                style: AppText.poppins(size: 12.5, color: AppColors.ink4),
-              ),
+              padding: const EdgeInsets.only(top: 10),
+              child: Text('No products in this catalog.', style: ProtoText.t3()),
             ),
-          ...products.map((product) => Container(
-            margin: const EdgeInsets.only(left: 16, right: 4, bottom: 8),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppColors.line),
-            ),
+          ...products.asMap().entries.map((e) => Padding(
+            padding: const EdgeInsets.only(top: 10),
             child: Row(
               children: [
-                if (product.image.isNotEmpty) ...[
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
+                Builder(builder: (_) {
+                  final product = e.value;
+                  const tiles = [ProtoPal.amber, ProtoPal.red, ProtoPal.sky, ProtoPal.green, ProtoPal.purple];
+                  final tile = ProtoTile(Icons.inventory_2_outlined, size: 38, pal: tiles[e.key % tiles.length]);
+                  if (product.image.isEmpty) return tile;
+                  return ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
                     child: Image.network(
                       product.image,
-                      width: 40,
-                      height: 40,
+                      width: 38,
+                      height: 38,
                       fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) => Container(
-                        width: 40,
-                        height: 40,
-                        color: AppColors.surface2,
-                        child: const Icon(Icons.image_not_supported_outlined, size: 18, color: AppColors.ink4),
-                      ),
+                      errorBuilder: (context, error, stackTrace) => tile,
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                ],
+                  );
+                }),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        product.name,
-                        style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
+                        e.value.name,
+                        style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink),
                       ),
-                      const SizedBox(height: 2),
                       Text(
-                        '${product.price.toStringAsFixed(2)} ${product.currency}',
-                        style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                        '${e.value.price.toStringAsFixed(2)} ${e.value.currency}',
+                        style: ProtoText.t3(),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(width: 8),
-                IconButton(
-                  icon: Icon(
-                    Icons.send_rounded,
-                    color: widget.sessionClosed ? AppColors.ink4 : AppColors.evaGreen,
-                    size: 18,
-                  ),
-                  onPressed: () async {
+                Builder(builder: (_) {
+                  final product = e.value;
+                  return _SendProductButton(
+                  disabled: widget.sessionClosed,
+                  tooltip: 'Send ${product.name}',
+                  onTap: () async {
                     // Guard: 24-hour session must be open to send catalog products via WhatsApp
                     if (widget.sessionClosed) {
                       await showDialog(
                         context: context,
-                        builder: (ctx) => AlertDialog(
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                          title: Row(
-                            children: [
-                              const Icon(Icons.access_time_rounded, color: Color(0xFFFF8C00), size: 22),
-                              const SizedBox(width: 10),
-                              Text('Session Expired', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-                            ],
-                          ),
-                          content: Text(
-                            'The 24-hour WhatsApp conversation window is closed.\n\nPlease go back and send a Template message to re-open the session before sending catalog products.',
-                            style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2),
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.of(ctx).pop(),
-                              child: Text('OK', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                        builder: (ctx) => ChatDialog(
+                          title: 'Session Expired',
+                          leading: const Icon(Icons.access_time_rounded, color: Color(0xFFB47608), size: 22),
+                          children: [
+                            Text(
+                              'The 24-hour WhatsApp conversation window is closed.\n\nPlease go back and send a Template message to re-open the session before sending catalog products.',
+                              style: ProtoText.t2().copyWith(height: 1.5),
                             ),
+                            ProtoButton('OK', block: true, onTap: () => Navigator.of(ctx).pop()),
                           ],
                         ),
                       );
@@ -2948,24 +2598,15 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                         if (isSessionErr) {
                           await showDialog(
                             context: context,
-                            builder: (ctx) => AlertDialog(
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                              title: Row(
-                                children: [
-                                  const Icon(Icons.access_time_rounded, color: Color(0xFFFF8C00), size: 22),
-                                  const SizedBox(width: 10),
-                                  Text('Session Expired', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-                                ],
-                              ),
-                              content: Text(
-                                'The 24-hour WhatsApp conversation window is closed.\n\nPlease go back and send a Template message to re-open the session, then try sending the product again.',
-                                style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2),
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.of(ctx).pop(),
-                                  child: Text('OK', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                            builder: (ctx) => ChatDialog(
+                              title: 'Session Expired',
+                              leading: const Icon(Icons.access_time_rounded, color: Color(0xFFB47608), size: 22),
+                              children: [
+                                Text(
+                                  'The 24-hour WhatsApp conversation window is closed.\n\nPlease go back and send a Template message to re-open the session, then try sending the product again.',
+                                  style: ProtoText.t2().copyWith(height: 1.5),
                                 ),
+                                ProtoButton('OK', block: true, onTap: () => Navigator.of(ctx).pop()),
                               ],
                             ),
                           );
@@ -2984,15 +2625,14 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
                       await _loadAll();
                     }
                   },
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
-                ),
+                  );
+                }),
               ],
             ),
           )),
-          const SizedBox(height: 8),
         ],
       ],
+      ),
     );
   }
 
@@ -3004,7 +2644,7 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
           children: [
             const Icon(Icons.route_outlined, size: 18, color: AppColors.ink4),
             const SizedBox(width: 8),
-            Text('No customer journey data available.', style: AppText.poppins(size: 13, color: AppColors.ink4)),
+            Text('No customer journey data available.', style: ProtoText.t3()),
           ],
         ),
       );
@@ -3140,44 +2780,61 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       return tb.compareTo(ta); // newest first
     });
 
+    // The prototype's timeline (`.tl`): a dot (green when active) on a thin
+    // rail, and a small card with the event and its time.
     return Column(
-      children: sortedEvents.map((e) {
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: sortedEvents.asMap().entries.map((entry) {
+        final e = entry.value;
+        final isLast = entry.key == sortedEvents.length - 1;
         final label = actionLabel(e);
         final active = isActiveAction(e);
         final when = formatTime(e);
         return IntrinsicHeight(
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Column(
-                children: [
-                  Container(width: 14, height: 14, decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: active ? AppColors.evaGreen : AppColors.ink4, width: 2.5))),
-                  Expanded(child: Container(width: 2, color: AppColors.line)),
-                ],
+              SizedBox(
+                width: 10,
+                child: Column(
+                  children: [
+                    const SizedBox(height: 5),
+                    Container(width: 10, height: 10, decoration: BoxDecoration(shape: BoxShape.circle, color: active ? AppColors.evaGreen : const Color(0xFFC9C4B5))),
+                    if (!isLast)
+                      Expanded(
+                        child: Container(width: 2, margin: const EdgeInsets.symmetric(vertical: 4), color: ChatColors.border),
+                      ),
+                  ],
+                ),
               ),
               const SizedBox(width: 12),
-              Expanded(
-                child: Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(11)),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(children: [
-                        Container(width: 7, height: 7, decoration: BoxDecoration(color: active ? AppColors.evaGreen : AppColors.ink3, shape: BoxShape.circle)),
-                        const SizedBox(width: 7),
-                        Expanded(child: Text(label, style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink))),
-                      ]),
-                      if (when.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Row(children: [
-                          const Icon(Icons.schedule_rounded, size: 11, color: AppColors.ink4),
-                          const SizedBox(width: 5),
-                          Text(when, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4)),
-                        ]),
+              Flexible(
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: const Color(0xFFE9EFE6)),
+                      boxShadow: const [BoxShadow(color: Color(0x0A15231A), blurRadius: 2, offset: Offset(0, 1))],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(label, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
+                        if (when.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Row(mainAxisSize: MainAxisSize.min, children: [
+                            const Icon(Icons.schedule_rounded, size: 12, color: ChatColors.muted),
+                            const SizedBox(width: 5),
+                            Flexible(child: Text(when, style: ProtoText.t3())),
+                          ]),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -3187,6 +2844,125 @@ class _ConversationProfileSheetState extends State<_ConversationProfileSheet> {
       }).toList(),
     );
   }
+}
+
+/// A removable chip (`.rchip`): page-coloured (or green) pill with an
+/// optional dot / mini avatar in front and a small ✕.
+class _RemovableChip extends StatelessWidget {
+  final String label;
+  final Widget? leading;
+  final bool green;
+  final Future<void> Function() onRemove;
+  const _RemovableChip({required this.label, this.leading, this.green = false, required this.onRemove});
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = green ? ChatColors.greenDeep : ChatColors.ink;
+    return Container(
+      height: 28,
+      padding: EdgeInsets.only(left: leading != null && green ? 5 : 10, right: 4),
+      decoration: BoxDecoration(
+        color: green ? ChatColors.greenTint : ChatColors.paperSoft,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: green ? ChatColors.tintBorder : ChatColors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (leading != null) ...[leading!, const SizedBox(width: 5)],
+          Flexible(
+            child: Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.sans(size: 11.5, weight: FontWeight.w600, color: fg)),
+          ),
+          const SizedBox(width: 3),
+          GestureDetector(
+            onTap: onRemove,
+            behavior: HitTestBehavior.opaque,
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Opacity(opacity: 0.7, child: Icon(Icons.close_rounded, size: 14, color: fg)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A 36px round icon button (`.ibtn`): muted icon, no background.
+class _RoundIconButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  const _RoundIconButton({required this.icon, required this.tooltip, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: SizedBox(width: 36, height: 36, child: Icon(icon, size: 17, color: ChatColors.muted)),
+          ),
+        ),
+      );
+}
+
+/// The 44px round green "+" beside the tag and note inputs (`.sendbtn`).
+class _SendCircle extends StatelessWidget {
+  final String tooltip;
+  final VoidCallback onTap;
+  const _SendCircle({required this.tooltip, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: tooltip,
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            boxShadow: [BoxShadow(color: Color(0x5956C221), blurRadius: 14, offset: Offset(0, 6))],
+          ),
+          child: Material(
+            color: AppColors.evaGreen,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onTap,
+              child: const Icon(Icons.add_rounded, size: 21, color: Colors.white),
+            ),
+          ),
+        ),
+      );
+}
+
+/// The round send button of a catalog product: green, or grey while the
+/// 24-hour window is closed (it still opens the explanation).
+class _SendProductButton extends StatelessWidget {
+  final bool disabled;
+  final String tooltip;
+  final VoidCallback onTap;
+  const _SendProductButton({required this.disabled, required this.tooltip, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: tooltip,
+        child: Material(
+          color: disabled ? const Color(0xFFC9D2C6) : AppColors.evaGreen,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: const SizedBox(width: 34, height: 34, child: Icon(Icons.send_rounded, size: 15, color: Colors.white)),
+          ),
+        ),
+      );
 }
 
 String _initials(String name) {

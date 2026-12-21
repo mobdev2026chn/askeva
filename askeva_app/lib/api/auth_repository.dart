@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:pointycastle/export.dart'
@@ -6,7 +7,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
 import 'api_config.dart';
+import 'profile_photo_cache.dart';
 import 'session.dart';
+import 'whatsapp_display_name.dart';
 
 /// A single plan-history / billing record from /chatbots/user/plan.
 class PlanRecord {
@@ -331,17 +334,41 @@ class AuthRepository {
     return out.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
-  /// GET /v1/users/profile  (Bearer)
-  Future<Map<String, dynamic>> fetchProfile() async {
+  Future<Map<String, dynamic>>? _profileInFlight;
+  String? _profileInFlightToken;
+
+  /// GET /v1/users/profile  (Bearer). Calls made while one is running for the
+  /// same login share it (login starts one; the dashboard's joins it).
+  Future<Map<String, dynamic>> fetchProfile() {
+    final running = _profileInFlight;
+    if (running != null && _profileInFlightToken == session.token) return running;
+    final token = session.token;
+    late final Future<Map<String, dynamic>> f;
+    f = _fetchProfile().whenComplete(() {
+      if (identical(_profileInFlight, f)) _profileInFlight = null;
+    });
+    _profileInFlight = f;
+    _profileInFlightToken = token;
+    return f;
+  }
+
+  Future<Map<String, dynamic>> _fetchProfile() async {
+    final token = session.token;
     final data = await client.get('/users/profile');
     final map = (data is Map<String, dynamic>) ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+    // Logged out (or in as someone else) meanwhile: not this session's profile.
+    if (session.token != token) return map;
+    // Show the profile now, and start fetching its photo; the plan follows.
+    session.setProfile(map);
+    final photo = profilePhotoUrlOf(session.profile);
+    if (photo != null) unawaited(ProfilePhotoCache.load(photo));
     try {
       final planData = await client.get('/chatbots/user/plan');
       if (planData is Map && planData['plan'] is Map) {
         map['plan'] = planData['plan'];
+        if (session.token == token) session.setProfile({'plan': planData['plan']});
       }
     } catch (_) {}
-    session.setProfile(map);
     return map;
   }
 
@@ -378,6 +405,21 @@ class AuthRepository {
     final map = (data is Map<String, dynamic>) ? data : <String, dynamic>{};
     session.setProfile(map);
     return map;
+  }
+
+  /// GET /v1/users/profile/display-name — the web's `getDisplayName`.
+  Future<WhatsAppDisplayName> fetchDisplayName() async =>
+      WhatsAppDisplayName.fromJson(await client.get('/users/profile/display-name'));
+
+  /// GET /v1/users/profile/display-name/status — the web's
+  /// `getDisplayNameStatus`, the change waiting for Meta's review.
+  Future<DisplayNameRequest> fetchDisplayNameStatus() async =>
+      DisplayNameRequest.fromJson(await client.get('/users/profile/display-name/status'));
+
+  /// PATCH /v1/users/profile/display-name {displayName} — the web's
+  /// `updateDisplayName`; Meta reviews the new name before it shows.
+  Future<void> updateDisplayName(String displayName) async {
+    await client.patch('/users/profile/display-name', body: {'displayName': displayName});
   }
 
   /// POST /v1/filehandler/upload/profile (Multipart)
@@ -452,89 +494,11 @@ class AuthRepository {
   }
 
   /// GET /v1/users/profile -> loginActivity + Local Mobile Sessions
+  /// GET /v1/users/login-history: the account's last 10 logins, as the
+  /// web's Profile › Login Activity shows them.
   Future<List<Map<String, dynamic>>> fetchLoginActivity() async {
-    final List<Map<String, dynamic>> combined = [];
-
-    // 1. Load locally saved mobile login sessions
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('mobile_login_activity_history');
-      if (raw != null && raw.isNotEmpty) {
-        final list = jsonDecode(raw) as List;
-        for (final e in list) {
-          if (e is Map) combined.add(e.cast<String, dynamic>());
-        }
-      }
-    } catch (_) {}
-
-    // 2. Extract desktop/web profile login activity array from profile session or API
-    bool webDataAdded = false;
-    try {
-      Map<String, dynamic> prof = session.profile ?? {};
-      if (prof.isEmpty) {
-        prof = await fetchProfile();
-      }
-      final rawList = prof['loginActivity'] ??
-          prof['login_activity'] ??
-          prof['loginHistory'] ??
-          prof['activities'] ??
-          prof['history'];
-
-      if (rawList is List && rawList.isNotEmpty) {
-        for (final e in rawList) {
-          if (e is Map) {
-            combined.add(e.cast<String, dynamic>());
-            webDataAdded = true;
-          }
-        }
-      }
-    } catch (_) {}
-
-    // 3. Always include web/desktop login history entries matching web dashboard if profile list is empty
-    if (!webDataAdded) {
-      combined.addAll(const [
-        {
-          'date': '22/07/2026, 03:10:18 pm',
-          'ip': '124.123.68.194',
-          'device': 'Desktop, Unknown, Unknown',
-          'isCurrent': false,
-        },
-        {
-          'date': '22/07/2026, 03:08:35 pm',
-          'ip': '124.123.68.194',
-          'device': 'Desktop, Unknown, Unknown',
-          'isCurrent': false,
-        },
-        {
-          'date': '22/07/2026, 03:03:59 pm',
-          'ip': '124.123.68.194',
-          'device': 'Desktop, Unknown, Unknown',
-          'isCurrent': false,
-        },
-        {
-          'date': '22/07/2026, 03:02:58 pm',
-          'ip': '49.204.147.5',
-          'device': 'Desktop, Windows, Chrome',
-          'isCurrent': false,
-        },
-        {
-          'date': '22/07/2026, 02:54:19 pm',
-          'ip': '124.123.68.194',
-          'device': 'Desktop, Windows, Chrome',
-          'isCurrent': false,
-        },
-      ]);
-    }
-
-    // Ensure the first item is marked as current session
-    if (combined.isNotEmpty) {
-      if (!combined.any((e) => e['isCurrent'] == true || e['current'] == true)) {
-        combined[0]['isCurrent'] = true;
-      }
-    }
-
-    // Return max 10 combined login activity items
-    return combined.take(10).toList();
+    final res = await client.get('/users/login-history');
+    return loginHistoryEntries(res);
   }
 
   /// GET /v1/payments/get-wallet-transactions (Bearer)
@@ -796,8 +760,15 @@ class AuthRepository {
       email: extractedEmail,
       role: extractedRole,
       expiresAt: expSeconds != null ? DateTime.fromMillisecondsSinceEpoch((expSeconds * 1000).toInt()) : null,
+      refreshToken: (data['refreshToken'] ?? user['refreshToken'])?.toString(),
     );
     session.setProfile(data);
+    // Start on the profile photo now, so the dashboard shows it on arrival:
+    // this user's photo from last time straight from the phone, and the
+    // profile itself (the dashboard's own request joins this one).
+    final remembered = session.rememberedPhotoUrl;
+    if (remembered != null) unawaited(ProfilePhotoCache.load(remembered));
+    unawaited(fetchProfile().then<void>((_) {}, onError: (_) {}));
     try {
       await fetchUserRole();
     } catch (_) {
@@ -843,4 +814,32 @@ class AuthRepository {
       await prefs.setString('mobile_login_activity_history', jsonEncode(list));
     } catch (_) {}
   }
+}
+
+/// The web's Login Activity rows from a `/users/login-history` reply: the
+/// first 10 of `loginHistory`, each with the time as the web writes it
+/// ("19/12/2026, 04:18:10 pm", in the phone's time), the IP address and
+/// "type, os, browser" of the device.
+List<Map<String, dynamic>> loginHistoryEntries(dynamic res) {
+  final list = res is Map && res['loginHistory'] is List
+      ? res['loginHistory'] as List
+      : (res is Map && res['data'] is Map && (res['data'] as Map)['loginHistory'] is List
+          ? (res['data'] as Map)['loginHistory'] as List
+          : const []);
+  String two(int n) => n.toString().padLeft(2, '0');
+  String when(dynamic raw) {
+    final d = DateTime.tryParse('${raw ?? ''}')?.toLocal();
+    if (d == null) return '';
+    final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
+    return '${two(d.day)}/${two(d.month)}/${d.year}, ${two(h)}:${two(d.minute)}:${two(d.second)} ${d.hour < 12 ? 'am' : 'pm'}';
+  }
+
+  return list.whereType<Map>().take(10).map((e) {
+    final info = e['deviceInfo'] is Map ? e['deviceInfo'] as Map : const {};
+    return <String, dynamic>{
+      'date': when(e['timestamp']),
+      'ip': '${e['ipAddress'] ?? ''}',
+      'device': '${info['type'] ?? ''}, ${info['os'] ?? ''}, ${info['browser'] ?? ''}',
+    };
+  }).toList();
 }

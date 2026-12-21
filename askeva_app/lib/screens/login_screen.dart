@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,6 +9,7 @@ import '../api/app_scope.dart';
 import '../api/auth_repository.dart' show LoginResult;
 import '../api/global_notification_poller.dart';
 import '../shell/app_shell.dart';
+import '../theme/app_assets.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
@@ -472,51 +476,42 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) {
+    // The prototype's "login design B": a green top (30% of the screen) with
+    // the logo, Eva's greeting bubble and the mascot, the sign-in card under
+    // it, and the provider line at the bottom.
+    final topHeight = math.max(190.0, MediaQuery.sizeOf(context).height * 0.30);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
-        backgroundColor: Colors.white,
-        body: DecoratedBox(
-          decoration: const BoxDecoration(gradient: kEvaBackdrop),
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: RepaintBoundary(
-                  child: CustomPaint(painter: EvaAmbientPainter(loop: _ambient)),
+        backgroundColor: AppColors.surface2,
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            return SingleChildScrollView(
+              // On iOS a page's main scroll view bounces even when
+              // everything fits, so the login page dragged around
+              // for nothing. Clamping scrolls only when the content
+              // is taller than the screen (e.g. keyboard open).
+              physics: const ClampingScrollPhysics(),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: constraints.maxHeight,
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      children: [
+                        _buildTopHeader(topHeight),
+                        const SizedBox(height: 40),
+                        _buildCardContainer(),
+                      ],
+                    ),
+                    _buildFooter(),
+                  ],
                 ),
               ),
-              SafeArea(
-                bottom: false,
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    return SingleChildScrollView(
-                      // On iOS a page's main scroll view bounces even when
-                      // everything fits, so the login page dragged around
-                      // for nothing. Clamping scrolls only when the content
-                      // is taller than the screen (e.g. keyboard open).
-                      physics: const ClampingScrollPhysics(),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: constraints.maxHeight,
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            // Empty first child: spaceBetween then centres the
-                            // welcome header in the green space above the card.
-                            const SizedBox.shrink(),
-                            _buildTopHeader(),
-                            // Bottom White Card Container
-                            _buildCardContainer(),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -526,52 +521,91 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   (String, String) get _welcomeCopy {
     if (_show2faGate) return ('Almost there!', "Confirm it's you to finish signing in.");
     return switch (_currentView) {
-      AuthView.signIn => ('Welcome to AskEva 👋', 'Sign in to pick up your conversations.'),
+      AuthView.signIn => ("Hi, I'm EVA 👋", 'Sign in to pick up your conversations.'),
       AuthView.signUp => ('New to AskEva? 👋', "Let's create your account."),
       AuthView.resetPassword => ('Forgot your password?', "No worries, let's reset it."),
     };
   }
 
-  /// Logo, then Eva greeting the user in a chat bubble — where the splash
-  /// leaves off.
-  Widget _buildTopHeader() {
+  /// The green top (`.lgB-top`): logo, Eva's chat bubble, and the mascot
+  /// standing on the bottom edge.
+  Widget _buildTopHeader(double height) {
     final (title, subtitle) = _welcomeCopy;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 28, 24, 30),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+    final topPad = MediaQuery.paddingOf(context).top;
+    return SizedBox(
+      width: double.infinity,
+      height: height,
+      child: Stack(
+        clipBehavior: Clip.none,
         children: [
-          const EvaLogo(height: 92, onGreen: true),
-          const SizedBox(height: 22),
-          TweenAnimationBuilder<double>(
-            tween: Tween(begin: 0, end: 1),
-            duration: const Duration(milliseconds: 650),
-            curve: const Interval(0.3, 1, curve: Curves.easeOutBack),
-            builder: (context, p, child) => Opacity(
-              opacity: p.clamp(0.0, 1.0),
-              child: Transform.translate(offset: Offset(0, 14 * (1 - p)), child: child),
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 340),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
+          Positioned.fill(
+            child: Container(
+              clipBehavior: Clip.antiAlias,
+              decoration: const BoxDecoration(
+                gradient: AppColors.evaGradient,
+                borderRadius: BorderRadius.vertical(bottom: Radius.circular(42)),
+                boxShadow: [BoxShadow(color: Color(0x3856C221), blurRadius: 30, offset: Offset(0, 12))],
+              ),
+              child: const Stack(
                 children: [
-                  const EvaAvatar(size: 40),
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 13),
+                  // Lime glow top-right, soft white bottom-left (--gradBar).
+                  Positioned.fill(
+                    child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(4),
-                          topRight: Radius.circular(18),
-                          bottomLeft: Radius.circular(18),
-                          bottomRight: Radius.circular(18),
+                        gradient: RadialGradient(
+                          center: Alignment(1, -1),
+                          radius: 1.15,
+                          colors: [Color(0x80D6FF78), Color(0x00D6FF78)],
+                          stops: [0, 0.55],
                         ),
-                        boxShadow: [
-                          BoxShadow(color: Colors.black.withValues(alpha: 0.12), blurRadius: 16, offset: const Offset(0, 6)),
-                        ],
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          center: Alignment(-1, 1),
+                          radius: 1.2,
+                          colors: [Color(0x1AFFFFFF), Color(0x00FFFFFF)],
+                          stops: [0, 0.6],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(20, topPad + 2, 20, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const EvaLogo(height: 42, onGreen: true),
+                const SizedBox(height: 12),
+                TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0, end: 1),
+                  duration: const Duration(milliseconds: 550),
+                  curve: Curves.easeOutCubic,
+                  builder: (context, p, child) => Opacity(
+                    opacity: p.clamp(0.0, 1.0),
+                    child: Transform.translate(offset: Offset(0, 14 * (1 - p)), child: child),
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 205),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+                      decoration: const BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.only(
+                          topLeft: Radius.circular(18),
+                          topRight: Radius.circular(18),
+                          bottomRight: Radius.circular(18),
+                          bottomLeft: Radius.circular(6),
+                        ),
+                        boxShadow: [BoxShadow(color: Color(0x33235A0C), blurRadius: 18, offset: Offset(0, 8))],
                       ),
                       // Grows/shrinks and cross-fades as the step changes.
                       child: AnimatedSize(
@@ -589,20 +623,30 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             crossAxisAlignment: CrossAxisAlignment.start,
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(title, style: AppText.poppins(size: 16.5, weight: FontWeight.w800, color: AppColors.ink)),
-                              const SizedBox(height: 3),
-                              Text(
-                                subtitle,
-                                style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.35),
-                              ),
+                              Text(title, style: _sans(14, w: 800)),
+                              const SizedBox(height: 2),
+                              Text(subtitle, style: _sans(12, color: AppColors.ink3, height: 1.4)),
                             ],
                           ),
                         ),
                       ),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
+            ),
+          ),
+          // The mascot, bobbing gently, half over the edge.
+          Positioned(
+            right: 14,
+            bottom: -32,
+            child: AnimatedBuilder(
+              animation: _ambient,
+              builder: (context, child) {
+                final bob = 0.5 - 0.5 * math.cos(_ambient.value * 2 * math.pi * 4);
+                return Transform.translate(offset: Offset(0, -6 * bob), child: child);
+              },
+              child: const _Mascot(size: 118),
             ),
           ),
         ],
@@ -610,16 +654,19 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     );
   }
 
+  /// The sign-in card (`.lgB-card`): white, radius 24, 18px padding.
   Widget _buildCardContainer() {
     return Container(
       width: double.infinity,
-      decoration: const BoxDecoration(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: const [BoxShadow(color: Color(0x1415231A), blurRadius: 26, offset: Offset(0, 10))],
       ),
-      padding: const EdgeInsets.fromLTRB(26, 28, 26, 20),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
           if (_show2faGate)
@@ -629,67 +676,84 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
             AuthView.resetPassword => _buildResetPasswordContent(),
             AuthView.signUp => _buildSignUpContent(),
           },
-
-          if (_error != null) ...[
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                const Icon(Icons.error_outline_rounded, size: 17, color: AppColors.danger),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _error!,
-                    style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.danger),
-                  ),
-                ),
-              ],
-            ),
-          ],
-
-          const SizedBox(height: 24),
-          _buildFooterLinkAndBranding(),
-          // Only the home-indicator inset: the Scaffold already resizes the
-          // body above the keyboard, so adding viewInsets here left a
-          // keyboard-height blank area to scroll into.
-          SizedBox(height: MediaQuery.of(context).padding.bottom),
         ],
       ),
     );
   }
 
-  // Section Header (Title + Accent Line)
+  /// `.autherr`: the step's error, in a red-tinted box above the button.
+  List<Widget> _errorLine() {
+    if (_error == null) return const [];
+    return [
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(color: AppColors.dangerBg, borderRadius: BorderRadius.circular(12)),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 1),
+              child: Icon(Icons.error_outline_rounded, size: 16, color: AppColors.danger),
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: Text(_error!, style: _sans(12.5, w: 600, color: AppColors.danger))),
+          ],
+        ),
+      ),
+      _gap,
+    ];
+  }
+
+  static const Widget _gap = SizedBox(height: 12);
+
+  // Section Header (`.authcard h2`): heading font, gradient bar under it.
   Widget _buildTitleHeader(String title, double barWidth) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          title,
-          style: AppText.poppins(size: 27, weight: FontWeight.w800, color: AppColors.ink),
-        ),
-        const SizedBox(height: 6),
+        Text(title, style: AppText.display(size: 25, weight: FontWeight.w700, letterSpacing: -0.6, height: 1.15)),
+        const SizedBox(height: 8),
         Container(
-          width: barWidth,
-          height: 3.5,
+          width: 44,
+          height: 4,
           decoration: BoxDecoration(
-            color: const Color(0xFF38C82D),
-            borderRadius: BorderRadius.circular(2),
+            gradient: const LinearGradient(colors: [Color(0xFF56C221), Color(0xFF67CB1D), Color(0xFF95E10F)], stops: [0, 0.55, 1]),
+            borderRadius: BorderRadius.circular(4),
           ),
         ),
       ],
     );
   }
 
+  /// `.t2` paragraph under a step's heading.
+  Widget _para(String text) => Text(text, style: _sans(12.5, color: AppColors.ink2, height: 1.5));
+
+  /// `.linkbtn`: green bold text button (null [onTap] dims it).
+  Widget _link(String label, VoidCallback? onTap, {double size = 12.5, Alignment align = Alignment.center}) {
+    return Align(
+      alignment: align,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Text(label,
+              textAlign: TextAlign.center,
+              style: _sans(size, w: 700, color: onTap == null ? AppColors.ink4 : AppColors.evaGreenDark)),
+        ),
+      ),
+    );
+  }
+
   // --- SIGN IN VIEW ---
   Widget _buildSignInContent() {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildTitleHeader('Sign in', 40),
-        const SizedBox(height: 22),
         if (!_otpMode) ...[
           AutofillGroup(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _buildLabel('Email'),
                 const SizedBox(height: 6),
@@ -700,7 +764,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                   keyboard: TextInputType.emailAddress,
                   autofillHints: const [AutofillHints.username, AutofillHints.email],
                 ),
-                const SizedBox(height: 20),
+                _gap,
                 _buildLabel('Password'),
                 const SizedBox(height: 6),
                 _buildIconUnderlineField(
@@ -714,7 +778,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
               ],
             ),
           ),
-          const SizedBox(height: 16),
+          _gap,
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -726,37 +790,38 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                 child: Row(
                   children: [
                     SizedBox(
-                      width: 20,
-                      height: 20,
+                      width: 18,
+                      height: 18,
                       child: Checkbox(
                         value: _rememberMe,
                         onChanged: (v) {
                           setState(() => _rememberMe = v ?? true);
                           _saveRememberedCredentials();
                         },
-                        activeColor: const Color(0xFF38C82D),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-                        side: const BorderSide(color: AppColors.line, width: 1.5),
+                        activeColor: AppColors.evaGreen,
+                        checkColor: AppColors.ink,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
+                        side: const BorderSide(color: AppColors.ink3, width: 1.5),
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text('Remember Me', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
+                    Text('Remember Me', style: _sans(12.5, w: 600, color: AppColors.ink2)),
                   ],
                 ),
               ),
               GestureDetector(
                 onTap: () => _switchView(AuthView.resetPassword),
-                child: Text(
-                  'Forgot Password?',
-                  style: AppText.poppins(size: 13, weight: FontWeight.w800, color: const Color(0xFF1E9C3B)),
-                ),
+                child: Text('Forgot Password?', style: _sans(12.5, w: 700, color: AppColors.evaGreenDark)),
               ),
             ],
           ),
-          const SizedBox(height: 26),
+          _gap,
+          ..._errorLine(),
           _buildGreenButton('Login', _passwordSignIn, isLoading: _loading),
-          const SizedBox(height: 12),
-          _buildGreenButton('Login with OTP', () {
+          _gap,
+          _buildOutlineButton('Login with OTP', Icons.phone_outlined, () {
             setState(() {
               _otpMode = true;
               _otpSent = false;
@@ -767,38 +832,28 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           if (!_otpSent) ...[
             _buildLabel('Registered Email'),
             const SizedBox(height: 6),
-            _buildIconUnderlineField(
+            _buildStandardUnderlineField(
               controller: _email,
               hint: 'Enter registered email address',
-              icon: Icons.mail_outline_rounded,
               keyboard: TextInputType.emailAddress,
               onSubmit: (_) => _sendOtp(),
             ),
-            const SizedBox(height: 24),
+            _gap,
+            ..._errorLine(),
             _buildGreenButton('Send OTP', _sendOtp, isLoading: _loading),
-            const SizedBox(height: 12),
-            Center(
-              child: TextButton(
-                onPressed: () => setState(() => _otpMode = false),
-                child: Text('Use password instead', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: const Color(0xFF1E9C3B))),
-              ),
-            ),
+            _gap,
+            _link('Use password instead', () => setState(() => _otpMode = false)),
           ] else ...[
-            Text('Enter 6-digit code', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
-            const SizedBox(height: 4),
-            Text('Sent to the mobile number linked to ${_email.text.trim()}',
-                style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
-            const SizedBox(height: 16),
+            _buildTitleHeader('Enter 6-digit code', 44),
+            _gap,
+            _para('Sent to the mobile number linked to ${_email.text.trim()}'),
+            _gap,
             _buildOtpRow(_otpControllers, _otpNodes),
-            const SizedBox(height: 24),
+            _gap,
+            ..._errorLine(),
             _buildGreenButton('Verify & continue', _verifyOtp, isLoading: _loading),
-            const SizedBox(height: 12),
-            Center(
-              child: TextButton(
-                onPressed: () => setState(() => _otpSent = false),
-                child: Text('Resend OTP / Change Email', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
-              ),
-            ),
+            _gap,
+            _link('Resend OTP / Change Email', () => setState(() => _otpSent = false)),
           ],
         ],
       ],
@@ -809,68 +864,91 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   Widget _buildResetPasswordContent() {
     final masked = _resetMobile.replaceAllMapped(RegExp(r'\d(?=\d{4})'), (_) => '*');
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildTitleHeader('Reset password', 46),
-        const SizedBox(height: 14),
-        Text(
-          switch (_resetStep) {
-            0 => 'Enter your registered email — we\'ll send an OTP to the mobile number linked to it.',
-            1 => 'Your registered phone number is: $masked',
-            _ => 'Enter the 6-digit OTP sent to $masked. You\'ll set a new password right after.',
-          },
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink3, height: 1.45),
-        ),
-        const SizedBox(height: 22),
+        _buildTitleHeader('Reset password', 44),
+        _gap,
         if (_resetStep == 0) ...[
+          _para('Enter your registered email — we\'ll send an OTP to the mobile number linked to it.'),
+          _gap,
           _buildLabel('Email'),
           const SizedBox(height: 6),
-          _buildIconUnderlineField(
+          _buildStandardUnderlineField(
             controller: _resetEmail,
             hint: 'Enter your email address',
-            icon: Icons.mail_outline_rounded,
             keyboard: TextInputType.emailAddress,
             onSubmit: (_) => _handleResetPassword(),
           ),
-          const SizedBox(height: 28),
+          _gap,
+          ..._errorLine(),
           _buildGreenButton('Verify', _handleResetPassword, isLoading: _loading),
         ] else if (_resetStep == 1) ...[
-          _buildGreenButton('Send OTP', _handleResetPassword, isLoading: _loading),
-          const SizedBox(height: 12),
-          Center(
-            child: TextButton(
-              onPressed: _loading
-                  ? null
-                  : () => setState(() {
-                        _resetStep = 0;
-                        _error = null;
-                      }),
-              child: Text('Change Email', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
+          // The registered number on a page-coloured card.
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppColors.surface2,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0xFFE9EFE6)),
             ),
+            child: Text.rich(
+              TextSpan(children: [
+                const TextSpan(text: 'Your registered phone number is: '),
+                TextSpan(text: masked, style: _sans(12.5, w: 700, color: AppColors.ink)),
+              ]),
+              style: _sans(12.5, color: AppColors.ink2, height: 1.4),
+            ),
+          ),
+          _gap,
+          ..._errorLine(),
+          _buildGreenButton('Send OTP', _handleResetPassword, isLoading: _loading),
+          _gap,
+          _link(
+            'Change Email',
+            _loading
+                ? null
+                : () => setState(() {
+                      _resetStep = 0;
+                      _error = null;
+                    }),
           ),
         ] else ...[
-          _buildLabel('6-digit OTP Code'),
-          const SizedBox(height: 10),
+          _para('Enter the 6-digit OTP sent to $masked. You\'ll set a new password right after.'),
+          _gap,
+          Text('6-digit OTP Code', style: _sans(11, w: 700, color: AppColors.ink3)),
+          _gap,
           _buildOtpRow(_resetOtpControllers, _resetOtpNodes),
-          const SizedBox(height: 24),
+          _gap,
+          ..._errorLine(),
           _buildGreenButton('Verify OTP', _handleResetPassword, isLoading: _loading),
-          const SizedBox(height: 10),
-          Center(
-            child: Text(
-              'Not received OTP? Please contact Support!',
-              style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
-            ),
+          _gap,
+          Text(
+            'Not received OTP? Please contact Support!',
+            textAlign: TextAlign.center,
+            style: _sans(11, color: AppColors.ink3),
           ),
-          const SizedBox(height: 4),
+          _gap,
+          _link(
+            'Resend OTP / Change Email',
+            () => setState(() {
+              _resetStep = 0;
+              _error = null;
+            }),
+          ),
+        ],
+        if (!_show2faGate) ...[
+          _gap,
           Center(
-            child: TextButton(
-              onPressed: () => setState(() {
-                _resetStep = 0;
-                _error = null;
-              }),
-              child: Text(
-                'Resend OTP / Change Email',
-                style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3),
+            child: GestureDetector(
+              onTap: () => _switchView(AuthView.signIn),
+              child: Text.rich(
+                TextSpan(
+                  text: 'Remembered it? ',
+                  style: _sans(12.5, color: AppColors.ink3),
+                  children: [
+                    TextSpan(text: 'Back to login', style: _sans(12.5, w: 700, color: AppColors.evaGreenDark)),
+                  ],
+                ),
               ),
             ),
           ),
@@ -883,32 +961,25 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   Widget _buildSignUpContent() {
     if (_signupOtpSent) {
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildTitleHeader('Verify your phone', 46),
-          const SizedBox(height: 14),
-          Text(
-            'Enter the 6-digit OTP sent to +$_dialCode ${_phone.text.trim()}.',
-            style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink3, height: 1.45),
-          ),
-          const SizedBox(height: 22),
+          _buildTitleHeader('Verify your phone', 44),
+          _gap,
+          _para('Enter the 6-digit OTP sent to +$_dialCode ${_phone.text.trim()}.'),
+          _gap,
           _buildOtpRow(_signupOtpControllers, _signupOtpNodes),
-          const SizedBox(height: 26),
+          _gap,
+          ..._errorLine(),
           _buildGreenButton('Verify OTP', _handleSignUp, isLoading: _loading),
-          const SizedBox(height: 12),
-          Center(
-            child: TextButton(
-              onPressed: _loading
-                  ? null
-                  : () => setState(() {
-                        _signupOtpSent = false;
-                        _error = null;
-                      }),
-              child: Text(
-                'Resend OTP / Change Details',
-                style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3),
-              ),
-            ),
+          _gap,
+          _link(
+            'Resend OTP / Change Details',
+            _loading
+                ? null
+                : () => setState(() {
+                      _signupOtpSent = false;
+                      _error = null;
+                    }),
           ),
         ],
       );
@@ -916,10 +987,10 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
 
     final maxDigits = _phoneDigits[int.tryParse(_dialCode.replaceAll('+', ''))];
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildTitleHeader('Welcome', 42),
-        const SizedBox(height: 20),
+        _buildTitleHeader('Welcome', 44),
+        _gap,
 
         _buildLabel('Company Name'),
         const SizedBox(height: 6),
@@ -927,7 +998,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           controller: _companyName,
           hint: 'Enter company name',
         ),
-        const SizedBox(height: 18),
+        _gap,
 
         _buildLabel('Primary Contact Name'),
         const SizedBox(height: 6),
@@ -935,7 +1006,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           controller: _primaryContactName,
           hint: 'Enter primary contact name',
         ),
-        const SizedBox(height: 18),
+        _gap,
 
         _buildLabel('Phone Number'),
         const SizedBox(height: 6),
@@ -945,11 +1016,12 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
             GestureDetector(
               onTap: _loading ? null : _pickCountry,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                height: 48,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.line, width: 1.4),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.line, width: 1.5),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -959,7 +1031,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                       child: Text(
                         '+$_dialCode $_countryName',
                         overflow: TextOverflow.ellipsis,
-                        style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+                        style: _sans(13.5, w: 600),
                       ),
                     ),
                     const SizedBox(width: 4),
@@ -968,7 +1040,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                 ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Expanded(
               child: TextField(
                 controller: _phone,
@@ -977,21 +1049,14 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                   FilteringTextInputFormatter.digitsOnly,
                   if (maxDigits != null) LengthLimitingTextInputFormatter(maxDigits),
                 ],
-                cursorColor: const Color(0xFF38C82D),
-                style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
-                decoration: InputDecoration(
-                  hintText: 'Enter WhatsApp number',
-                  hintStyle: AppText.poppins(size: 14.5, weight: FontWeight.w500, color: AppColors.ink4),
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                  enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: AppColors.line, width: 1.4)),
-                  focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Color(0xFF38C82D), width: 1.8)),
-                ),
+                cursorColor: AppColors.evaGreen,
+                style: _sans(14),
+                decoration: _inputDecoration(hint: 'Enter WhatsApp number'),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 18),
+        _gap,
 
         _buildLabel('Email'),
         const SizedBox(height: 6),
@@ -1001,7 +1066,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           icon: Icons.mail_outline_rounded,
           keyboard: TextInputType.emailAddress,
         ),
-        const SizedBox(height: 18),
+        _gap,
 
         _buildLabel('Password'),
         const SizedBox(height: 6),
@@ -1012,7 +1077,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           obscure: _signupObscure,
           suffix: _obscureToggle(_signupObscure, () => setState(() => _signupObscure = !_signupObscure)),
         ),
-        const SizedBox(height: 18),
+        _gap,
 
         _buildLabel('Confirm Password'),
         const SizedBox(height: 6),
@@ -1023,8 +1088,9 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           obscure: _signupConfirmObscure,
           suffix: _obscureToggle(_signupConfirmObscure, () => setState(() => _signupConfirmObscure = !_signupConfirmObscure)),
         ),
-        const SizedBox(height: 26),
+        _gap,
 
+        ..._errorLine(),
         _buildGreenButton('Sign up', _handleSignUp, isLoading: _loading),
       ],
     );
@@ -1033,15 +1099,14 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   // --- 2FA GATE CONTENT ---
   List<Widget> _build2faContent() {
     return [
-      _buildTitleHeader("Verify it's you", 50),
-      const SizedBox(height: 14),
-      Text(
+      _buildTitleHeader("Verify it's you", 44),
+      _gap,
+      _para(
         _use2faBackup
             ? "Two-factor authentication is enabled. Enter one of your 12-character backup codes."
             : "Two-factor authentication is enabled. Enter the 6-digit code shown in your authenticator app for $_pendingEmail.",
-        style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink3, height: 1.45),
       ),
-      const SizedBox(height: 22),
+      _gap,
       if (!_use2faBackup)
         _buildOtpRow(_twofaCodeControllers, _twofaCodeNodes, onCompleted: _verify2fa)
       else
@@ -1050,109 +1115,93 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           hint: 'e.g. CA9A-FB74-96BD',
           onSubmit: (_) => _verify2fa(),
         ),
-      const SizedBox(height: 26),
+      _gap,
+      ..._errorLine(),
       _buildGreenButton('Verify & continue', _verify2fa, isLoading: _loading),
-      const SizedBox(height: 12),
-      Center(
-        child: TextButton(
-          onPressed: _loading
-              ? null
-              : () => setState(() {
-                    _use2faBackup = !_use2faBackup;
-                    _error = null;
-                    _twofaBackupController.clear();
-                    for (var c in _twofaCodeControllers) {
-                      c.clear();
-                    }
-                  }),
-          child: Text(
-            _use2faBackup ? 'Use authenticator app code' : 'Use backup code instead',
-            style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: const Color(0xFF1E9C3B)),
+      _gap,
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: _link(
+              _use2faBackup ? 'Use authenticator app code' : 'Use backup code instead',
+              align: Alignment.centerLeft,
+              _loading
+                  ? null
+                  : () => setState(() {
+                        _use2faBackup = !_use2faBackup;
+                        _error = null;
+                        _twofaBackupController.clear();
+                        for (var c in _twofaCodeControllers) {
+                          c.clear();
+                        }
+                      }),
+            ),
           ),
-        ),
-      ),
-      Center(
-        child: TextButton(
-          onPressed: _loading
-              ? null
-              : () {
-                  setState(() {
-                    _show2faGate = false;
-                    _pendingEmail = '';
-                    _pendingPassword = '';
-                    _password.clear();
-                    _error = null;
-                  });
-                  appToast(context, 'Please enter your login credentials');
-                },
-          child: Text(
-            'Back to sign in',
-            style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3),
+          const SizedBox(width: 8),
+          SizedBox(
+            child: _link(
+              'Back to sign in',
+              align: Alignment.centerRight,
+              _loading
+                  ? null
+                  : () {
+                      setState(() {
+                        _show2faGate = false;
+                        _pendingEmail = '';
+                        _pendingPassword = '';
+                        _password.clear();
+                        _error = null;
+                      });
+                      appToast(context, 'Please enter your login credentials');
+                    },
+            ),
           ),
-        ),
+        ],
       ),
     ];
   }
 
-  // --- FOOTER LINK & BRANDING ---
-  Widget _buildFooterLinkAndBranding() {
-    Widget navigationLink = const SizedBox.shrink();
-    if (_show2faGate) {
-      navigationLink = const SizedBox.shrink();
-    } else {
-      switch (_currentView) {
-        case AuthView.resetPassword:
-          navigationLink = GestureDetector(
-            onTap: () => _switchView(AuthView.signIn),
-            child: RichText(
-              text: TextSpan(
-                text: "Remembered it? ",
-                style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3),
-                children: [
-                  TextSpan(
-                    text: 'Back to login',
-                    style: AppText.poppins(size: 13, weight: FontWeight.w800, color: const Color(0xFF1E9C3B)),
-                  ),
-                ],
-              ),
+  // --- FOOTER (`.lgB-foot`) ---
+  Widget _buildFooter() {
+    return Padding(
+      // Only the home-indicator inset: the Scaffold already resizes the
+      // body above the keyboard.
+      padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + MediaQuery.of(context).padding.bottom),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(Icons.shield_outlined, size: 14, color: AppColors.ink3),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              'Official WhatsApp Business Solution Provider',
+              textAlign: TextAlign.center,
+              style: _sans(11, w: 600, color: AppColors.ink3),
             ),
-          );
-          break;
-        default:
-          break;
-      }
-    }
-
-    return Column(
-      children: [
-        Center(child: navigationLink),
-        const SizedBox(height: 16),
-        Center(
-          child: Text(
-            'powered by askeva',
-            style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink4, letterSpacing: 0.3),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
   // --- REUSABLE FIELD BUILDERS ---
+  /// `.field > span`.
   Widget _buildLabel(String text) {
-    return Text(
-      text,
-      style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-    );
+    return Text(text, style: _sans(12, w: 700, color: AppColors.ink2));
   }
 
+  /// The eye shows the password's state, as on my.askeva.io: slashed while
+  /// it's hidden, open while it's visible.
   Widget _obscureToggle(bool obscured, VoidCallback onTap) {
     return GestureDetector(
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.only(left: 8),
+      child: SizedBox(
+        width: 40,
         child: Icon(
           obscured ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-          size: 20,
+          semanticLabel: obscured ? 'Show password' : 'Hide password',
+          size: 19,
           color: AppColors.ink3,
         ),
       ),
@@ -1160,46 +1209,72 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   }
 
   /// Six single-digit boxes that advance/retreat focus as digits are typed.
-  /// [onCompleted] fires when the last box is filled.
+  /// [onCompleted] fires when the last box is filled. (`.otps`)
   Widget _buildOtpRow(List<TextEditingController> controllers, List<FocusNode> nodes, {VoidCallback? onCompleted}) {
     return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: List.generate(6, (i) {
-        return SizedBox(
-          width: 44,
-          height: 52,
-          child: TextField(
-            controller: controllers[i],
-            focusNode: nodes[i],
-            textAlign: TextAlign.center,
-            keyboardType: TextInputType.number,
-            maxLength: 1,
-            style: AppText.poppins(size: 20, weight: FontWeight.w800, color: AppColors.ink),
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: InputDecoration(
-              counterText: '',
-              filled: true,
-              fillColor: AppColors.surface2,
-              contentPadding: EdgeInsets.zero,
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF38C82D), width: 1.6)),
-            ),
-            onChanged: (v) {
-              if (v.isNotEmpty) {
-                if (i < 5) {
-                  nodes[i + 1].requestFocus();
-                } else {
-                  onCompleted?.call();
+      children: List.generate(11, (k) {
+        if (k.isOdd) return const SizedBox(width: 8);
+        final i = k ~/ 2;
+        return Expanded(
+          child: SizedBox(
+            height: 52,
+            child: TextField(
+              controller: controllers[i],
+              focusNode: nodes[i],
+              textAlign: TextAlign.center,
+              textAlignVertical: TextAlignVertical.center,
+              keyboardType: TextInputType.number,
+              maxLength: 1,
+              cursorColor: AppColors.evaGreen,
+              style: AppText.display(size: 21, weight: FontWeight.w700),
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: InputDecoration(
+                counterText: '',
+                filled: true,
+                fillColor: Colors.white,
+                contentPadding: EdgeInsets.zero,
+                enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.line, width: 1.5)),
+                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+              ),
+              onChanged: (v) {
+                if (v.isNotEmpty) {
+                  if (i < 5) {
+                    nodes[i + 1].requestFocus();
+                  } else {
+                    onCompleted?.call();
+                  }
                 }
-              }
-              if (v.isEmpty && i > 0) nodes[i - 1].requestFocus();
-            },
+                if (v.isEmpty && i > 0) nodes[i - 1].requestFocus();
+              },
+            ),
           ),
         );
       }),
     );
   }
 
+  /// `.input` (48px, 14 radius, 1.5px hairline; green when focused).
+  InputDecoration _inputDecoration({String? hint, Widget? prefix, Widget? suffix}) {
+    OutlineInputBorder border(Color c) =>
+        OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c, width: 1.5));
+    return InputDecoration(
+      hintText: hint,
+      hintStyle: _sans(14, color: AppColors.ink3),
+      isDense: true,
+      filled: true,
+      fillColor: Colors.white,
+      prefixIcon: prefix,
+      prefixIconConstraints: const BoxConstraints(minWidth: 42, minHeight: 44),
+      suffixIcon: suffix,
+      suffixIconConstraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+      border: border(AppColors.line),
+      enabledBorder: border(AppColors.line),
+      focusedBorder: border(AppColors.evaGreen),
+    );
+  }
+
+  /// `.iconput`: an input with its icon inside on the left.
   Widget _buildIconUnderlineField({
     required TextEditingController controller,
     required String hint,
@@ -1210,41 +1285,26 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     ValueChanged<String>? onSubmit,
     List<String>? autofillHints,
   }) {
-    return Container(
-      padding: const EdgeInsets.only(bottom: 2),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppColors.line, width: 1.4)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: AppColors.ink3),
-          const SizedBox(width: 10),
-          Container(width: 1, height: 16, color: AppColors.line),
-          const SizedBox(width: 10),
-          Expanded(
-            child: TextField(
-              controller: controller,
-              obscureText: obscure,
-              keyboardType: keyboard,
-              onSubmitted: onSubmit,
-              autofillHints: autofillHints,
-              cursorColor: const Color(0xFF38C82D),
-              style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
-              decoration: InputDecoration(
-                hintText: hint,
-                hintStyle: AppText.poppins(size: 14.5, weight: FontWeight.w500, color: AppColors.ink4),
-                isDense: true,
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 6),
-              ),
-            ),
-          ),
-          ?suffix,
-        ],
+    return TextField(
+      controller: controller,
+      obscureText: obscure,
+      keyboardType: keyboard,
+      onSubmitted: onSubmit,
+      autofillHints: autofillHints,
+      cursorColor: AppColors.evaGreen,
+      style: _sans(14),
+      decoration: _inputDecoration(
+        hint: hint,
+        prefix: Padding(
+          padding: const EdgeInsets.only(left: 14, right: 10),
+          child: Icon(icon, size: 19, color: AppColors.ink3),
+        ),
+        suffix: suffix,
       ),
     );
   }
 
+  /// A plain `.input`.
   Widget _buildStandardUnderlineField({
     required TextEditingController controller,
     required String hint,
@@ -1255,34 +1315,110 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       controller: controller,
       keyboardType: keyboard,
       onSubmitted: onSubmit,
-      cursorColor: const Color(0xFF38C82D),
-      style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
-      decoration: InputDecoration(
-        hintText: hint,
-        hintStyle: AppText.poppins(size: 14.5, weight: FontWeight.w500, color: AppColors.ink4),
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(vertical: 8),
-        enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: AppColors.line, width: 1.4)),
-        focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Color(0xFF38C82D), width: 1.8)),
+      cursorColor: AppColors.evaGreen,
+      style: _sans(14),
+      decoration: _inputDecoration(hint: hint),
+    );
+  }
+
+  /// `.btn.primary.block`: gradient pill with a glow; a spinner while busy.
+  Widget _buildGreenButton(String label, VoidCallback? onTap, {bool isLoading = false}) {
+    final enabled = !isLoading && onTap != null;
+    return Opacity(
+      opacity: isLoading ? 0.6 : 1,
+      child: Container(
+        height: 48,
+        decoration: BoxDecoration(
+          gradient: AppColors.buttonGradient,
+          borderRadius: BorderRadius.circular(999),
+          boxShadow: const [BoxShadow(color: Color(0x4D56C221), blurRadius: 18, offset: Offset(0, 8))],
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: enabled ? onTap : null,
+            child: Center(
+              child: isLoading
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
+                  : Text(label, style: _sans(14, w: 700, color: Colors.white, shadows: _onGreen)),
+            ),
+          ),
+        ),
       ),
     );
   }
 
-  Widget _buildGreenButton(String label, VoidCallback? onTap, {bool isLoading = false}) {
-    return SizedBox(
-      width: double.infinity,
-      height: 50,
-      child: ElevatedButton(
-        onPressed: isLoading ? null : onTap,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: const Color(0xFF38C82D),
-          disabledBackgroundColor: const Color(0xFF38C82D).withValues(alpha: 0.5),
-          elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+  /// `.btn.outline.block`: white pill with a green outline and icon.
+  Widget _buildOutlineButton(String label, IconData icon, VoidCallback onTap) {
+    return Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(999),
+        side: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: SizedBox(
+          height: 45,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 18, color: AppColors.evaGreenDark),
+              const SizedBox(width: 8),
+              Text(label, style: _sans(14, w: 700, color: AppColors.evaGreenDark)),
+            ],
+          ),
         ),
-        child: isLoading
-            ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-            : Text(label, style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: Colors.white)),
+      ),
+    );
+  }
+}
+
+/// Text in the app's text font at the prototype's CSS weight. (AppText.sans
+/// draws every weight one step lighter, so 700 is asked for as w800.)
+TextStyle _sans(double size, {int w = 400, Color color = AppColors.ink, double? height, List<Shadow>? shadows}) => AppText.sans(
+      size: size,
+      weight: w >= 700 ? FontWeight.w800 : (w == 600 ? FontWeight.w700 : (w == 500 ? FontWeight.w500 : FontWeight.w400)),
+      color: color,
+      height: height,
+    ).copyWith(shadows: shadows);
+
+/// The soft shadow under white text on green.
+const List<Shadow> _onGreen = [Shadow(color: Color(0x40235A0C), blurRadius: 1, offset: Offset(0, 1))];
+
+/// The Eva mascot with a soft green drop shadow under it.
+class _Mascot extends StatelessWidget {
+  final double size;
+  const _Mascot({required this.size});
+
+  @override
+  Widget build(BuildContext context) {
+    // The source is 4500 px; decode it at display size.
+    final cache = (size * MediaQuery.devicePixelRatioOf(context)).round();
+    final img = Image.asset(AppAssets.mascot, width: size, height: size, fit: BoxFit.contain, cacheWidth: cache);
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 12,
+            height: size,
+            child: ImageFiltered(
+              imageFilter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+              child: ColorFiltered(
+                colorFilter: const ColorFilter.mode(Color(0x4D235A0C), BlendMode.srcIn),
+                child: img,
+              ),
+            ),
+          ),
+          img,
+        ],
       ),
     );
   }

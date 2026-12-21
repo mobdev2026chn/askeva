@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../api/app_scope.dart';
 import '../shell/app_nav.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../data/models.dart';
+import 'header_art.dart';
 
 export '../utils/text_sanitize.dart' show safeText;
+export 'header_art.dart' show HeaderArtKind;
 
 /// Translucent glass icon button used inside the green header chrome.
 class GlassIconButton extends StatelessWidget {
@@ -16,30 +19,44 @@ class GlassIconButton extends StatelessWidget {
 
   const GlassIconButton({super.key, required this.icon, this.onTap, this.tooltip});
 
+  /// The soft shadow the new UI gives white text and icons on green.
+  static const List<Shadow> onGreenShadow = [Shadow(color: Color(0x47235A0C), blurRadius: 2, offset: Offset(0, 1))];
+
   @override
   Widget build(BuildContext context) {
-    final btn = InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.16),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.24)),
+    // The new UI's `.hbtn`: icon only, no card — a 44px round tap area with
+    // a 23px white icon and press feedback.
+    final btn = Material(
+      color: Colors.transparent,
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        splashColor: Colors.white.withValues(alpha: 0.24),
+        highlightColor: Colors.white.withValues(alpha: 0.14),
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Icon(icon, color: Colors.white, size: 23, shadows: onGreenShadow),
         ),
-        child: Icon(icon, color: Colors.white, size: 21),
       ),
     );
     return tooltip == null ? btn : Tooltip(message: tooltip!, child: btn);
   }
 }
 
-/// The signature green gradient header. The white content sheet curves up
-/// over it (radius 24, -18 overlap) — matching `.lp-head` / `.lp-sheet`.
+/// The header bar of the new UI (`.hdr`): a green-to-lime gradient with a
+/// lime glow and rounded bottom corners. The content
+/// sheet curves up over it (radius 26, 22px overlap).
 class GreenHeaderScaffold extends StatelessWidget {
   final String title;
+
+  /// Optional small line under the title (`.hsub`).
+  final String? subtitle;
+
+  /// Optional small line above the title (`.heyebrow.soft`), e.g. a greeting.
+  final String? eyebrow;
   final VoidCallback? onMenu;
   final List<Widget> actions;
 
@@ -52,70 +69,300 @@ class GreenHeaderScaffold extends StatelessWidget {
 
   final Color? sheetColor;
 
+  /// Font of the title; the app's screen-title style when left out.
+  final TextStyle? titleStyle;
+
+  /// No sheet: the content overlaps the bottom of the header by 38px on the
+  /// page background (the prototype's dashboard layout).
+  final bool tuck;
+
+  /// Optional decorative header illustration; inferred from [title] when omitted.
+  final HeaderArtKind? headerArt;
+
   const GreenHeaderScaffold({
     super.key,
     required this.title,
+    this.subtitle,
+    this.eyebrow,
     this.onMenu,
     this.actions = const [],
     this.headerChild,
     required this.sheet,
     this.sheetColor,
+    this.titleStyle,
+    this.tuck = false,
+    this.headerArt,
   });
 
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
-    final topPad = mq.padding.top;
     final bottomPad = mq.padding.bottom;
+    final body = MediaQuery(
+      data: mq.copyWith(padding: mq.padding.copyWith(top: 0, bottom: bottomPad)),
+      child: sheet,
+    );
+    if (tuck) {
+      return Column(
+        children: [
+          OverlappedBottom(
+            overlap: 38,
+            child: GreenHeaderBar(
+              title: title,
+              subtitle: subtitle,
+              eyebrow: eyebrow,
+              titleStyle: titleStyle,
+              leading: GlassIconButton(icon: Icons.menu_rounded, onTap: onMenu, tooltip: 'Menu'),
+              actions: actions,
+              bottom: headerChild != null && !GreenSegmented.isHidden(headerChild!) ? headerChild : null,
+              overlap: false,
+              bottomPadding: 56,
+              headerArt: headerArt,
+            ),
+          ),
+          Expanded(child: body),
+        ],
+      );
+    }
     return Column(
       children: [
-        Container(
-          width: double.infinity,
-          padding: EdgeInsets.fromLTRB(16, topPad + 8, 16, 24),
-          decoration: const BoxDecoration(gradient: AppColors.evaGradient),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                height: 46,
-                child: Row(
-                  children: [
-                    GlassIconButton(icon: Icons.menu_rounded, onTap: onMenu, tooltip: 'Menu'),
-                    const SizedBox(width: 12),
-                    Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.screenTitle.copyWith(color: Colors.white))),
-                    ...actions.expand((a) => [a, const SizedBox(width: 8)]),
-                  ],
-                ),
-              ),
-              if (headerChild != null && !GreenSegmented.isHidden(headerChild!)) ...[const SizedBox(height: 12), headerChild!],
-            ],
+        OverlappedBottom(
+          overlap: 22,
+          child: GreenHeaderBar(
+            title: title,
+            subtitle: subtitle,
+            eyebrow: eyebrow,
+            titleStyle: titleStyle,
+            leading: GlassIconButton(icon: Icons.menu_rounded, onTap: onMenu, tooltip: 'Menu'),
+            actions: actions,
+            bottom: headerChild != null && !GreenSegmented.isHidden(headerChild!) ? headerChild : null,
+            headerArt: headerArt,
           ),
         ),
         Expanded(
-          child: Transform.translate(
-            offset: const Offset(0, -18),
-            child: Container(
-              decoration: BoxDecoration(
-                color: sheetColor ?? AppColors.surface,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              clipBehavior: Clip.antiAlias,
-              // Propagate the system-navigation-bar bottom inset so that
-              // every scrollable child (ListView, SingleChildScrollView, etc.)
-              // inside the sheet automatically adds the correct bottom gap.
-              child: MediaQuery(
-                data: mq.copyWith(
-                  padding: mq.padding.copyWith(top: 0, bottom: bottomPad),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 18),
-                  child: sheet,
-                ),
-              ),
+          child: Container(
+            decoration: BoxDecoration(
+              color: sheetColor ?? AppColors.surface2,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            ),
+            clipBehavior: Clip.antiAlias,
+            // Propagate the system-navigation-bar bottom inset so that
+            // every scrollable child (ListView, SingleChildScrollView, etc.)
+            // inside the sheet automatically adds the correct bottom gap.
+            child: MediaQuery(
+              data: mq.copyWith(padding: mq.padding.copyWith(top: 0, bottom: bottomPad)),
+              child: Padding(padding: const EdgeInsets.only(top: 18), child: sheet),
             ),
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Lays out [child] [overlap] px shorter than it is and paints it whole, so
+/// the next widget in a Column starts [overlap] px higher and draws over its
+/// bottom edge (the sheet curving up over the header). Taps on the covered
+/// strip go to that next widget.
+class OverlappedBottom extends SingleChildRenderObjectWidget {
+  final double overlap;
+  const OverlappedBottom({super.key, required this.overlap, required Widget super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderOverlappedBottom(overlap);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderOverlappedBottom renderObject) => renderObject.overlap = overlap;
+}
+
+class _RenderOverlappedBottom extends RenderProxyBox {
+  _RenderOverlappedBottom(this._overlap);
+
+  double _overlap;
+  set overlap(double v) {
+    if (v == _overlap) return;
+    _overlap = v;
+    markNeedsLayout();
+  }
+
+  Size _shrink(Size s) => Size(s.width, (s.height - _overlap).clamp(0, double.infinity));
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) =>
+      constraints.constrain(_shrink(child?.getDryLayout(constraints.loosen()) ?? Size.zero));
+
+  @override
+  void performLayout() {
+    if (child == null) {
+      size = constraints.smallest;
+      return;
+    }
+    child!.layout(constraints.loosen(), parentUsesSize: true);
+    size = constraints.constrain(_shrink(child!.size));
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) => ((child?.getMinIntrinsicHeight(width) ?? 0) - _overlap).clamp(0, double.infinity);
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => ((child?.getMaxIntrinsicHeight(width) ?? 0) - _overlap).clamp(0, double.infinity);
+}
+
+/// The gradient header bar alone (`.hdr`), for screens that build their own
+/// body: [leading] (menu or back), an optional [eyebrow] line above the
+/// title, the title and an optional subtitle, [actions], and an optional
+/// [bottom] row inside the bar. Leave [overlap] on when a sheet curves up
+/// over the bar's bottom edge.
+class GreenHeaderBar extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+
+  /// Small line above the title, e.g. "Good morning, Arjun" (`.heyebrow.soft`).
+  final String? eyebrow;
+  final TextStyle? titleStyle;
+  final Widget? leading;
+  final List<Widget> actions;
+  final Widget? bottom;
+  final bool overlap;
+
+  /// Space under the title row; 42 when a sheet overlaps, otherwise 22.
+  final double? bottomPadding;
+
+  /// Optional decorative header illustration; inferred from [title] when omitted.
+  final HeaderArtKind? headerArt;
+
+  const GreenHeaderBar({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.eyebrow,
+    this.titleStyle,
+    this.leading,
+    this.actions = const [],
+    this.bottom,
+    this.overlap = true,
+    this.bottomPadding,
+    this.headerArt,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final resolvedArt = headerArt ?? HeaderArtKind.fromTitle(title);
+    final topPad = MediaQuery.of(context).padding.top;
+    const shadow = GlassIconButton.onGreenShadow;
+    // Icon-only buttons sit 10px (first) / 8px (last) outside the 16px
+    // gutter, as the prototype pulls them in (`.hrow>.hbtn:first-child`).
+    final leftPad = leading is GlassIconButton ? 6.0 : 16.0;
+    final rightPad = actions.isNotEmpty && actions.last is GlassIconButton ? 8.0 : 16.0;
+    return Container(
+      width: double.infinity,
+      clipBehavior: Clip.antiAlias,
+      decoration: const BoxDecoration(
+        gradient: AppColors.evaGradient,
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(30)),
+        boxShadow: [BoxShadow(color: Color(0x3D56C221), blurRadius: 30, offset: Offset(0, 12))],
+      ),
+      child: Stack(
+        children: [
+          // Lime glow from the top-right corner, a soft white one bottom-left (--gradBar).
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(1, -1),
+                  radius: 1.15,
+                  colors: [Color(0x80D6FF78), Color(0x00D6FF78)],
+                  stops: [0, 0.55],
+                ),
+              ),
+            ),
+          ),
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(-1, 1),
+                  radius: 1.2,
+                  colors: [Color(0x1AFFFFFF), Color(0x00FFFFFF)],
+                  stops: [0, 0.6],
+                ),
+              ),
+            ),
+          ),
+          // Diagonal hairline stripes + section watermark art (.hdr::before & .hdr>.hart).
+          const Positioned.fill(child: HeaderStripes()),
+          Positioned(
+            right: -14,
+            bottom: -10,
+            child: HeaderWatermarkArt(kind: resolvedArt),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(leftPad, topPad + 6, rightPad, bottomPadding ?? (overlap ? 42 : 22)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 46),
+                  child: Row(
+                    children: [
+                      if (leading != null) ...[leading!, const SizedBox(width: 12)],
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (eyebrow != null && eyebrow!.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 3),
+                                child: Text(
+                                  eyebrow!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppText.sans(
+                                    size: 11.5,
+                                    weight: FontWeight.w600,
+                                    color: Colors.white.withValues(alpha: 0.85),
+                                  ).copyWith(shadows: shadow, letterSpacing: 0.1),
+                                ),
+                              ),
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  titleStyle ??
+                                  AppText.display(
+                                    size: 23,
+                                    weight: FontWeight.w700,
+                                    color: Colors.white,
+                                    letterSpacing: -0.6,
+                                    height: 1.1,
+                                  ).copyWith(shadows: shadow),
+                            ),
+                            if (subtitle != null && subtitle!.isNotEmpty)
+                              Text(
+                                subtitle!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.sans(
+                                  size: 11.5,
+                                  weight: FontWeight.w500,
+                                  color: Colors.white.withValues(alpha: 0.86),
+                                ).copyWith(shadows: shadow),
+                              ),
+                          ],
+                        ),
+                      ),
+                      ...actions.expand((a) => [const SizedBox(width: 4), a]),
+                    ],
+                  ),
+                ),
+                if (bottom != null) ...[const SizedBox(height: 14), bottom!],
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -154,9 +401,7 @@ class GreenSegmented extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: active ? Colors.white : Colors.transparent,
                   borderRadius: BorderRadius.circular(10),
-                  boxShadow: active
-                      ? [const BoxShadow(color: Color(0x40000000), blurRadius: 16, offset: Offset(0, 6))]
-                      : null,
+                  boxShadow: active ? [const BoxShadow(color: Color(0x40000000), blurRadius: 16, offset: Offset(0, 6))] : null,
                 ),
                 child: Text(
                   items[i],
@@ -187,13 +432,7 @@ class GreenChipTabs extends StatelessWidget {
   final int selected;
   final ValueChanged<int> onChanged;
 
-  const GreenChipTabs({
-    super.key,
-    required this.items,
-    this.icons,
-    required this.selected,
-    required this.onChanged,
-  });
+  const GreenChipTabs({super.key, required this.items, this.icons, required this.selected, required this.onChanged});
 
   @override
   Widget build(BuildContext context) {
@@ -220,11 +459,7 @@ class GreenChipTabs extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (hasIcon) ...[
-                    Icon(
-                      icons![i],
-                      size: 14,
-                      color: active ? AppColors.evaGreenDeep : Colors.white.withValues(alpha: 0.82),
-                    ),
+                    Icon(icons![i], size: 14, color: active ? AppColors.evaGreenDeep : Colors.white.withValues(alpha: 0.82)),
                     const SizedBox(width: 6),
                   ],
                   Text(
@@ -245,7 +480,7 @@ class GreenChipTabs extends StatelessWidget {
   }
 }
 
-/// White rounded card (`.cp-card` / `.d2-card`).
+/// White rounded card (`.card`): 20 radius, hairline border, no shadow.
 class AppCard extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -253,14 +488,7 @@ class AppCard extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
-  const AppCard({
-    super.key,
-    required this.child,
-    this.padding = const EdgeInsets.all(16),
-    this.radius = 18,
-    this.onTap,
-    this.onLongPress,
-  });
+  const AppCard({super.key, required this.child, this.padding = const EdgeInsets.all(16), this.radius = 20, this.onTap, this.onLongPress});
 
   @override
   Widget build(BuildContext context) {
@@ -269,25 +497,19 @@ class AppCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowXs,
+        border: Border.all(color: AppColors.line2),
       ),
       child: child,
     );
     if (onTap == null && onLongPress == null) return card;
     return Material(
       color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(radius),
-        child: card,
-      ),
+      child: InkWell(onTap: onTap, onLongPress: onLongPress, borderRadius: BorderRadius.circular(radius), child: card),
     );
   }
 }
 
-/// Uppercase section heading with optional trailing action (`.lp-secrow`).
+/// Section heading in the heading font with optional trailing action (`.section-h`).
 class SectionRow extends StatelessWidget {
   final String title;
   final String? action;
@@ -298,15 +520,18 @@ class SectionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 22, 4, 12),
+      padding: const EdgeInsets.fromLTRB(4, 20, 4, 10),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Expanded(child: Text(title.toUpperCase(), style: AppText.overline)),
+          Expanded(child: Text(title, style: AppText.sectionTitle)),
           if (action != null)
             GestureDetector(
               onTap: onAction,
-              child: Text(action!,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+              child: Text(
+                action!,
+                style: AppText.sans(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDark),
+              ),
             ),
         ],
       ),
@@ -348,40 +573,50 @@ class StatusPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(width: 6, height: 6, decoration: BoxDecoration(color: status.fg, shape: BoxShape.circle)),
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: status.fg, shape: BoxShape.circle),
+          ),
           const SizedBox(width: 6),
-          Text(status.label.toUpperCase(),
-              style: AppText.poppins(size: 11, weight: FontWeight.w800, color: status.fg, letterSpacing: 0.2)),
+          Text(
+            status.label.toUpperCase(),
+            style: AppText.poppins(size: 11, weight: FontWeight.w800, color: status.fg, letterSpacing: 0.2),
+          ),
         ],
       ),
     );
   }
 }
 
-/// Rounded letter/initials avatar (`.lp-av`).
+/// Initials avatar (`.av`): the new UI's neutral paper circle with the
+/// initials in the heading font. [color] is the old per-contact colour; the
+/// new design doesn't use it, but callers still pass it.
 class InitialsAvatar extends StatelessWidget {
   final String initials;
   final Color color;
   final double size;
   final double radius;
 
-  const InitialsAvatar({
-    super.key,
-    required this.initials,
-    required this.color,
-    this.size = 50,
-    this.radius = 15,
-  });
+  const InitialsAvatar({super.key, required this.initials, required this.color, this.size = 50, this.radius = 15});
 
   @override
   Widget build(BuildContext context) {
+    final text = initials.trim();
+    // Phone-only contacts have digits for initials: show a person instead.
+    final hasLetters = RegExp(r'\p{L}', unicode: true).hasMatch(text);
     return Container(
       width: size,
       height: size,
       alignment: Alignment.center,
-      decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(radius)),
-      child: Text(initials,
-          style: AppText.poppins(size: size * 0.36, weight: FontWeight.w800, color: Colors.white)),
+      decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(radius)),
+      child: hasLetters
+          ? Text(
+              text.toUpperCase(),
+              maxLines: 1,
+              style: AppText.display(size: size * 0.34, weight: FontWeight.w600, color: AppColors.ink),
+            )
+          : Icon(Icons.person_outline_rounded, size: size * 0.46, color: AppColors.ink2),
     );
   }
 }
@@ -403,10 +638,7 @@ class DottedDropzone extends StatelessWidget {
         child: Container(
           height: height,
           width: double.infinity,
-          decoration: BoxDecoration(
-            color: AppColors.surface2,
-            borderRadius: BorderRadius.circular(14),
-          ),
+          decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
           alignment: Alignment.center,
           child: child,
         ),
@@ -445,13 +677,7 @@ class TintIcon extends StatelessWidget {
   final Color fg;
   final Color bg;
   final double size;
-  const TintIcon({
-    super.key,
-    required this.icon,
-    this.fg = AppColors.evaGreenDeep,
-    this.bg = AppColors.evaGreen50,
-    this.size = 36,
-  });
+  const TintIcon({super.key, required this.icon, this.fg = AppColors.evaGreenDeep, this.bg = AppColors.evaGreen50, this.size = 36});
 
   @override
   Widget build(BuildContext context) {
@@ -471,46 +697,54 @@ class AppTabBar extends StatelessWidget {
   final ValueChanged<int> onChanged;
   const AppTabBar({super.key, required this.tabs, required this.selected, required this.onChanged});
 
+  /// The new UI's text tabs (`.ltabs` on a sheet): heading font, muted when
+  /// inactive, and a short green bar under the active one.
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 20, right: 16),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.start,
-        children: List.generate(tabs.length, (i) {
-          final active = i == selected;
-          return GestureDetector(
-            onTap: () => onChanged(i),
-            behavior: HitTestBehavior.opaque,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 24, top: 13),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    tabs[i],
-                    textAlign: TextAlign.center,
-                    style: AppText.poppins(
-                      size: 14.5,
-                      weight: active ? FontWeight.w800 : FontWeight.w600,
-                      color: active ? AppColors.evaGreen : const Color(0xFF6B7A6E),
+    // Full width, so the tabs start at the left even in a centred column.
+    return SizedBox(
+      width: double.infinity,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: List.generate(tabs.length, (i) {
+            final active = i == selected;
+            return GestureDetector(
+              onTap: () => onChanged(i),
+              behavior: HitTestBehavior.opaque,
+              child: Padding(
+                padding: EdgeInsets.only(right: i == tabs.length - 1 ? 0 : 22, top: 6),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AnimatedDefaultTextStyle(
+                      duration: const Duration(milliseconds: 200),
+                      style: AppText.display(
+                        size: 16,
+                        weight: FontWeight.w600,
+                        letterSpacing: -0.2,
+                        color: active ? AppColors.ink : AppColors.ink4,
+                      ),
+                      child: Text(tabs[i], maxLines: 1),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    height: 2.5,
-                    width: 50,
-                    decoration: BoxDecoration(
-                      color: active ? AppColors.evaGreen : Colors.transparent,
-                      borderRadius: BorderRadius.circular(2),
+                    const SizedBox(height: 7),
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 250),
+                      curve: Curves.easeOut,
+                      height: 3,
+                      width: active ? 28 : 0,
+                      decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(3)),
                     ),
-                  ),
-                  const SizedBox(height: 7),
-                ],
+                    const SizedBox(height: 9),
+                  ],
+                ),
               ),
-            ),
-          );
-        }),
+            );
+          }),
+        ),
       ),
     );
   }
@@ -519,63 +753,73 @@ class AppTabBar extends StatelessWidget {
 /// Parses a raw JSON string and returns a RichText widget with syntax highlighting matching the reference designs.
 Widget buildSyntaxHighlightJson(String json) {
   final List<TextSpan> spans = [];
-  
+
   // Regular expression to match string literals, numbers, booleans/nulls, and JSON punctuation.
   final regExp = RegExp(
     r'("[^"\\]*(?:\\.[^"\\]*)*")|(\b\d+(?:\.\d+)?\b)|(\b(?:true|false|null)\b)|([{}[\],:])|(\s+)|([^"{}[\],:\s\d]+)',
     multiLine: true,
   );
-  
+
   final matches = regExp.allMatches(json);
-  
+
   for (final match in matches) {
     if (match.group(1) != null) {
       final rawStr = match.group(1)!;
       final remaining = json.substring(match.end);
       final trimRemaining = remaining.trimLeft();
       final currentIsKey = trimRemaining.startsWith(':');
-      
+
       if (currentIsKey) {
-        spans.add(TextSpan(
-          text: rawStr,
-          style: const TextStyle(
-            color: Color(0xFF0366D6), // Deep blue for keys
-            fontWeight: FontWeight.w600,
+        spans.add(
+          TextSpan(
+            text: rawStr,
+            style: const TextStyle(
+              color: Color(0xFF0366D6), // Deep blue for keys
+              fontWeight: FontWeight.w600,
+            ),
           ),
-        ));
+        );
       } else {
-        spans.add(TextSpan(
-          text: rawStr,
-          style: const TextStyle(
-            color: AppColors.evaGreen, // brand green for string values
-            fontWeight: FontWeight.w600,
+        spans.add(
+          TextSpan(
+            text: rawStr,
+            style: const TextStyle(
+              color: AppColors.evaGreen, // brand green for string values
+              fontWeight: FontWeight.w600,
+            ),
           ),
-        ));
+        );
       }
     } else if (match.group(2) != null) {
-      spans.add(TextSpan(
-        text: match.group(2)!,
-        style: const TextStyle(
-          color: Color(0xFFEA580C), // Orange/Brown for numbers
-          fontWeight: FontWeight.w600,
+      spans.add(
+        TextSpan(
+          text: match.group(2)!,
+          style: const TextStyle(
+            color: Color(0xFFEA580C), // Orange/Brown for numbers
+            fontWeight: FontWeight.w600,
+          ),
         ),
-      ));
+      );
     } else if (match.group(3) != null) {
-      spans.add(TextSpan(
-        text: match.group(3)!,
-        style: const TextStyle(
-          color: Color(0xFF0560FF), // Violet for booleans
-          fontWeight: FontWeight.w700,
+      spans.add(
+        TextSpan(
+          text: match.group(3)!,
+          style: const TextStyle(
+            color: Color(0xFF0560FF), // Violet for booleans
+            fontWeight: FontWeight.w700,
+          ),
         ),
-      ));
+      );
     } else if (match.group(4) != null) {
-      spans.add(TextSpan(
-        text: match.group(4)!,
-        style: const TextStyle(
-          color: Color(0xFF334155), // Dark grey for braces/colons/commas
-          fontWeight: FontWeight.w600,
+      spans.add(
+        TextSpan(
+          text: match.group(4)!,
+          style: const TextStyle(
+            color: Color(0xFF334155), // Dark grey for braces/colons/commas
+            fontWeight: FontWeight.w600,
+          ),
         ),
-      ));
+      );
     } else if (match.group(5) != null) {
       spans.add(TextSpan(text: match.group(5)!));
     } else {
@@ -585,11 +829,7 @@ Widget buildSyntaxHighlightJson(String json) {
 
   return RichText(
     text: TextSpan(
-      style: const TextStyle(
-        fontFamily: 'monospace',
-        fontSize: 12,
-        height: 1.4,
-      ),
+      style: const TextStyle(fontFamily: 'monospace', fontSize: 12, height: 1.4),
       children: spans,
     ),
   );
@@ -770,7 +1010,7 @@ class CountryCodesHelper {
     677: 7, // Solomon Islands
     27: 9, // South Africa
     82: 10, // South Korea
-    94: 10, // Sri Lanka
+    94: 9, // Sri Lanka
     46: 9, // Sweden
     41: 9, // Switzerland
     963: 9, // Syria
@@ -1002,7 +1242,13 @@ class CountryCodesHelper {
       'name': countryNames[code] ?? 'Unknown',
       'label': '+$code (${countryNames[code] ?? 'Unknown'})',
     };
-  }).toList()..sort((a, b) => a['name'].toString().compareTo(b['name'].toString()));
+  }).toList()
+    // India first, then A–Z, as in the web's country-code dropdown.
+    ..sort((a, b) {
+      if (a['code'] == '91') return -1;
+      if (b['code'] == '91') return 1;
+      return a['name'].toString().compareTo(b['name'].toString());
+    });
 }
 
 void showSharedCountryCodePicker(BuildContext context, String currentSelected, ValueChanged<String> onSelected) {
@@ -1012,118 +1258,116 @@ void showSharedCountryCodePicker(BuildContext context, String currentSelected, V
     backgroundColor: Colors.transparent,
     builder: (ctx) {
       String searchQuery = '';
-      return StatefulBuilder(builder: (ctx, setSt) {
-        final filtered = CountryCodesHelper.countryCodesList.where((c) {
-          final name = c['name'].toString().toLowerCase();
-          final code = c['code'].toString().toLowerCase();
-          final q = searchQuery.toLowerCase().replaceAll('+', '').trim();
-          return name.contains(q) || code.contains(q);
-        }).toList();
+      return StatefulBuilder(
+        builder: (ctx, setSt) {
+          final filtered = CountryCodesHelper.countryCodesList.where((c) {
+            final name = c['name'].toString().toLowerCase();
+            final code = c['code'].toString().toLowerCase();
+            final q = searchQuery.toLowerCase().replaceAll('+', '').trim();
+            return name.contains(q) || code.contains(q);
+          }).toList();
 
-        return Container(
-          height: MediaQuery.of(ctx).size.height * 0.70,
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + MediaQuery.of(ctx).padding.bottom + MediaQuery.of(ctx).viewInsets.bottom),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 42,
-                  height: 5,
-                  decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Select Country Code',
-                    style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    icon: const Icon(Icons.close, color: AppColors.ink3),
-                    splashRadius: 20,
-                  )
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                onChanged: (val) {
-                  setSt(() => searchQuery = val);
-                },
-                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                decoration: InputDecoration(
-                  hintText: 'Search country or code...',
-                  hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-                  prefixIcon: const Icon(Icons.search, color: AppColors.ink3),
-                  filled: true,
-                  fillColor: const Color(0xFFF5F6F8),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Colors.transparent),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+          return Container(
+            height: MediaQuery.of(ctx).size.height * 0.70,
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + MediaQuery.of(ctx).padding.bottom + MediaQuery.of(ctx).viewInsets.bottom),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 5,
+                    decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)),
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Expanded(
-                child: filtered.isEmpty
-                    ? Center(
-                        child: Text(
-                          'No countries found',
-                          style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink4),
-                        ),
-                      )
-                    : ListView.builder(
-                        itemCount: filtered.length,
-                        itemBuilder: (context, idx) {
-                          final c = filtered[idx];
-                          final code = c['code'].toString();
-                          final isSel = code == currentSelected;
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 6),
-                            decoration: BoxDecoration(
-                              color: isSel ? AppColors.evaGreen50 : Colors.transparent,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: ListTile(
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                              title: Text(
-                                c['label'].toString(),
-                                style: AppText.poppins(
-                                  size: 14,
-                                  weight: isSel ? FontWeight.w700 : FontWeight.w600,
-                                  color: isSel ? AppColors.evaGreenDeep : AppColors.ink,
-                                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Select Country Code',
+                      style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      icon: const Icon(Icons.close, color: AppColors.ink3),
+                      splashRadius: 20,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  onChanged: (val) {
+                    setSt(() => searchQuery = val);
+                  },
+                  style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                  decoration: InputDecoration(
+                    hintText: 'Search country or code...',
+                    hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
+                    prefixIcon: const Icon(Icons.search, color: AppColors.ink3),
+                    filled: true,
+                    fillColor: const Color(0xFFF5F6F8),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: Colors.transparent),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(
+                          child: Text(
+                            'No countries found',
+                            style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink4),
+                          ),
+                        )
+                      : ListView.builder(
+                          itemCount: filtered.length,
+                          itemBuilder: (context, idx) {
+                            final c = filtered[idx];
+                            final code = c['code'].toString();
+                            final isSel = code == currentSelected;
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 6),
+                              decoration: BoxDecoration(
+                                color: isSel ? AppColors.evaGreen50 : Colors.transparent,
+                                borderRadius: BorderRadius.circular(12),
                               ),
-                              trailing: isSel
-                                  ? const Icon(Icons.check_circle_rounded, color: AppColors.evaGreenDeep)
-                                  : null,
-                              onTap: () {
-                                onSelected(code);
-                                Navigator.of(ctx).pop();
-                              },
-                            ),
-                          );
-                        },
-                      ),
-              ),
-            ],
-          ),
-        );
-      });
+                              child: ListTile(
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                title: Text(
+                                  c['label'].toString(),
+                                  style: AppText.poppins(
+                                    size: 14,
+                                    weight: isSel ? FontWeight.w700 : FontWeight.w600,
+                                    color: isSel ? AppColors.evaGreenDeep : AppColors.ink,
+                                  ),
+                                ),
+                                trailing: isSel ? const Icon(Icons.check_circle_rounded, color: AppColors.evaGreenDeep) : null,
+                                onTap: () {
+                                  onSelected(code);
+                                  Navigator.of(ctx).pop();
+                                },
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
     },
   );
 }
-
-

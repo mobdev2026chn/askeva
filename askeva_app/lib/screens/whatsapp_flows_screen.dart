@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -17,6 +18,7 @@ import '../widgets/async_view.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart';
 import '../widgets/profile_sheets.dart' show showRenewPlanSheet;
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
 
 class WhatsAppFlowsScreen extends StatefulWidget {
@@ -90,78 +92,38 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
-        return Container(
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.88),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+        return _ProtoSheet(
+          title: flow.name,
+          maxHeightFactor: 0.88,
+          expand: true,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Center(
-                child: Container(width: 38, height: 4.5, decoration: BoxDecoration(color: AppColors.line, borderRadius: BorderRadius.circular(10))),
-              ),
-              const SizedBox(height: 12),
+              // File tile, response count and Export CSV.
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
+                  const ProtoTile(Icons.description_outlined, size: 36, pal: (AppColors.evaGreen50, AppColors.evaGreen)),
+                  const SizedBox(width: 12),
                   Expanded(
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 34,
-                          height: 34,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: AppColors.evaGreen.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Icon(Icons.forum_outlined, size: 20, color: AppColors.evaGreenDeep),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                flow.name,
-                                style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                '${flow.responsesCount} Response${flow.responsesCount == 1 ? '' : 's'}',
-                                style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDeep),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      '${flow.responsesCount} Response${flow.responsesCount == 1 ? '' : 's'}',
+                      style: ProtoText.t3(),
                     ),
                   ),
-                  Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.download_rounded, color: AppColors.evaGreen),
-                        tooltip: 'Export CSV',
-                        onPressed: () async {
-                          final repo = AppScope.of(context).whatsappFlows;
-                          final list = await repo.fetchResponses(flowName: flow.name, flowId: flow.id);
-                          await _downloadResponsesAsCsv(flow.name, list);
-                        },
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded, color: AppColors.ink3),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
+                  ProtoButton.outline(
+                    'Export CSV',
+                    icon: Icons.file_download_outlined,
+                    small: true,
+                    onTap: () async {
+                      final repo = AppScope.of(context).whatsappFlows;
+                      final list = await repo.fetchResponses(flowName: flow.name, flowId: flow.id);
+                      await _downloadResponsesAsCsv(flow.name, list);
+                    },
                   ),
                 ],
               ),
-              const Divider(height: 20, color: AppColors.line),
+              const SizedBox(height: 14),
               Expanded(
                 child: AsyncView<List<WhatsAppFlowResponseDto>>(
                   future: future,
@@ -171,31 +133,15 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                     // Real API data only — an empty flow shows an empty state,
                     // never sample rows.
                     if (responses.isEmpty) {
-                      return Center(
-                        child: Text(
-                          'No responses for this flow yet',
-                          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3),
-                        ),
+                      return const Align(
+                        alignment: Alignment.topCenter,
+                        child: ProtoEmptyState(icon: Icons.inbox_outlined, title: 'No responses for this flow yet'),
                       );
                     }
                     final displayResponses = responses;
 
-                    return Container(
-                      width: double.infinity,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: SingleChildScrollView(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: _buildDynamicFlowDataTable(displayResponses),
-                          ),
-                        ),
-                      ),
+                    return SingleChildScrollView(
+                      child: _buildDynamicFlowDataTable(displayResponses),
                     );
                   },
                 ),
@@ -228,71 +174,50 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
         onMenu: nav.openDrawer,
         sheet: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24.0),
+            padding: const EdgeInsets.all(16),
             child: Container(
-              padding: const EdgeInsets.all(24.0),
+              padding: const EdgeInsets.fromLTRB(20, 28, 20, 22),
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppColors.line),
-                boxShadow: AppColors.shadowSm,
+                border: Border.all(color: const Color(0xFFE9EFE6)),
+                boxShadow: AppColors.shadowXs,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 60,
-                    height: 60,
+                    width: 56,
+                    height: 56,
                     alignment: Alignment.center,
-                    decoration: const BoxDecoration(
-                      color: AppColors.evaGreen50,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.alt_route_rounded, size: 30, color: AppColors.evaGreenDeep),
-                  ),
-                  const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: AppColors.accentDeep.withAlpha(25),
-                      borderRadius: BorderRadius.circular(20),
+                      gradient: const LinearGradient(colors: [Color(0xFFF1FBE7), Color(0xFFE2F5D0)]),
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: const [BoxShadow(color: Color(0x2E56C221), blurRadius: 20, offset: Offset(0, 8))],
                     ),
-                    child: Text(
-                      'STANDARD PLAN RESTRICTION',
-                      style: AppText.poppins(size: 10.5, weight: FontWeight.w800, color: AppColors.accentDeep),
-                    ),
+                    child: const Icon(Icons.alt_route_rounded, size: 26, color: AppColors.evaGreen),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
+                  ProtoPill('STANDARD PLAN RESTRICTION', pal: (AppColors.evaGreen50, AppColors.evaGreenDark)),
+                  const SizedBox(height: 10),
                   Text(
                     'WhatsApp Flows Unavailable',
-                    style: AppText.poppins(size: 19, weight: FontWeight.w800, color: AppColors.ink),
+                    style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4),
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 8),
                   Text(
                     'WhatsApp Flows are not included in your current Standard Plan. Upgrade to Enterprise or Ecommerce plan to build dynamic flow forms and collect user input.',
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
+                    style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3, height: 1.45),
                     textAlign: TextAlign.center,
                   ),
                   if (kInAppPayments) ...[
-                    const SizedBox(height: 22),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton.icon(
-                        onPressed: () => showRenewPlanSheet(context, planName: 'enterprises'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          elevation: 0,
-                        ),
-                        icon: const Icon(Icons.upgrade_rounded, size: 20, color: Colors.white),
-                        label: Text(
-                          'Renew Now',
-                          style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white),
-                        ),
-                      ),
+                    const SizedBox(height: 20),
+                    ProtoButton(
+                      'Renew Now',
+                      icon: Icons.upgrade_rounded,
+                      block: true,
+                      onTap: () => showRenewPlanSheet(context, planName: 'enterprises'),
                     ),
                   ],
                 ],
@@ -320,18 +245,21 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
               builder: (context, count, _) {
                 if (count == 0) return const SizedBox.shrink();
                 return Positioned(
-                  right: -2,
-                  top: -2,
-                  child: Container(
-                    width: 18,
-                    height: 18,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: AppColors.danger,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 1.5),
+                  right: 2,
+                  top: 3,
+                  child: IgnorePointer(
+                    child: Container(
+                      constraints: const BoxConstraints(minWidth: 20),
+                      height: 20,
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE5484D),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                      child: Text('$count', style: AppText.sans(size: 10, weight: FontWeight.w800, color: Colors.white)),
                     ),
-                    child: Text('$count', style: AppText.poppins(size: 10, weight: FontWeight.w800, color: Colors.white)),
                   ),
                 );
               },
@@ -339,15 +267,11 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
           ],
         ),
       ],
-      headerChild: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      // Flows / Responses: text tabs at the top of the sheet.
+      sheet: Column(
         children: [
-          // // WABA Live Status Bar
-          // _wabaStatusBar(),
-          // const SizedBox(height: 12),
-          // Top Segmented Tabs
-          GreenSegmented(
-            items: const ['Flows', 'Responses'],
+          AppTabBar(
+            tabs: const ['Flows', 'Responses'],
             selected: _selectedTab,
             onChanged: (i) {
               setState(() {
@@ -355,12 +279,15 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
               });
             },
           ),
+          const Divider(height: 1, thickness: 1, color: AppColors.line2),
+          Expanded(
+            child: RefreshIndicator(
+              color: AppColors.evaGreen,
+              onRefresh: () async => _reloadAll(),
+              child: _selectedTab == 0 ? _flowsView() : _responsesView(),
+            ),
+          ),
         ],
-      ),
-      sheet: RefreshIndicator(
-        color: AppColors.evaGreen,
-        onRefresh: () async => _reloadAll(),
-        child: _selectedTab == 0 ? _flowsView() : _responsesView(),
       ),
     );
   }
@@ -435,14 +362,14 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
       onRetry: _reloadFlows,
       // Search and status filter, then the flows table.
       loading: const SkeletonView(
-        padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 24),
         children: [
           Row(children: [
-            SkeletonBox(width: 140, height: 40, radius: 10),
+            Expanded(child: SkeletonBox(height: 46, radius: 14)),
             SizedBox(width: 8),
-            SkeletonBox(width: 120, height: 40, radius: 10),
+            SkeletonBox(width: 130, height: 34, radius: 999),
           ]),
-          SizedBox(height: 14),
+          SizedBox(height: 12),
           SkeletonTable(rows: 8, columns: 4, padding: EdgeInsets.zero),
         ],
       ),
@@ -465,102 +392,57 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
         final pageFlows = filteredFlows.sublist(startIndex.clamp(0, totalCount), endIndex);
 
         return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: [
-            // Controls header: Search bar, Status Filter dropdown, View toggle button (aligned right of status filter)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            // Search box and the status filter chip.
+            Row(
               children: [
-                // Search bar
-                SizedBox(
-                  width: 140,
-                  height: 40,
-                  child: TextField(
+                Expanded(
+                  child: ProtoSearchBox(
                     controller: _flowsSearchCtrl,
+                    hint: 'Search here',
                     onChanged: (val) {
                       setState(() {
                         _flowsQuery = val;
                         _flowsCurrentPage = 1;
                       });
                     },
-                    style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink),
-                    decoration: InputDecoration(
-                      hintText: 'Search here',
-                      hintStyle: AppText.poppins(size: 12, weight: FontWeight.w400, color: AppColors.ink3),
-                      prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
-                      filled: true,
-                      fillColor: Colors.white,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-                      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-                    ),
                   ),
                 ),
-                // Select Status Dropdown
+                const SizedBox(width: 8),
                 _statusFilterDropdown(),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
 
-            // Tabular View (DataTable)
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.line),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.03),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: DataTable(
-                    headingRowHeight: 44,
-                    dataRowMinHeight: 48,
-                    dataRowMaxHeight: 56,
-                    headingRowColor: WidgetStateProperty.all(AppColors.surface),
-                    horizontalMargin: 16,
-                    columnSpacing: 24,
-                    columns: [
-                      DataColumn(label: Text('S.No', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
-                      DataColumn(label: Text('Flow name', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
-                      DataColumn(label: Text('Status', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
-                      DataColumn(label: Text('Responses', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2))),
-                      // No Action column in the app: publishing and deleting flows happen on the web.
-                    ],
-                    rows: pageFlows.map((flow) {
-                      return DataRow(cells: [
-                        DataCell(Text('${flow.sNo}', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2))),
-                        DataCell(Text(flow.name, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink))),
-                        DataCell(_statusPill(flow.status)),
-                        DataCell(
-                          GestureDetector(
-                            onTap: () => _openResponsesForFlow(flow),
-                            child: Text(
-                              'show responses',
-                              style: AppText.poppins(
-                                size: 13,
-                                weight: FontWeight.w700,
-                                color: AppColors.evaGreen,
-                              ).copyWith(decoration: TextDecoration.underline),
-                            ),
-                          ),
-                        ),
-                      ]);
-                    }).toList(),
-                  ),
-                ),
-              ),
+            // The flows table (`.card.scrollx > .tbl`).
+            _ProtoTable(
+              minWidth: 520,
+              tightFirst: true,
+              headers: const ['S.No', 'Flow name', 'Status', 'Responses'],
+              rows: [
+                for (final flow in pageFlows)
+                  [
+                    Text('${flow.sNo}', style: _cellText),
+                    Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                      Text(flow.name, style: _mono(11.5, weight: FontWeight.w700)),
+                      if (flow.id.isNotEmpty && !flow.id.startsWith('flow_'))
+                        Text(flow.id, style: ProtoText.t3()),
+                    ]),
+                    _statusPill(flow.status),
+                    GestureDetector(
+                      onTap: () => _openResponsesForFlow(flow),
+                      child: Text(
+                        'show responses',
+                        style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark)
+                            .copyWith(decoration: TextDecoration.underline, decorationColor: AppColors.evaGreenDark),
+                      ),
+                    ),
+                  ],
+              ],
+              // No Action column in the app: publishing and deleting flows happen on the web.
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
 
             // Pagination Controls
             _paginationBar(
@@ -679,16 +561,28 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
       'DEPRECATED' => 'DEPRECATED',
       _ => 'Select Status',
     };
+    final active = statusLabel != 'Select Status';
+
+    PopupMenuItem<String> item(String value, String label, bool checked) => PopupMenuItem<String>(
+          value: value,
+          height: 44,
+          child: Row(
+            children: [
+              Expanded(child: Text(label, style: AppText.sans(size: 13.5, weight: FontWeight.w600, color: AppColors.ink))),
+              if (checked) const Icon(Icons.check_rounded, size: 16, color: AppColors.evaGreen),
+            ],
+          ),
+        );
 
     return PopupMenuButton<String>(
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: AppColors.line),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       color: Colors.white,
-      elevation: 6,
+      surfaceTintColor: Colors.transparent,
+      elevation: 10,
+      shadowColor: const Color(0x5509180E),
+      constraints: const BoxConstraints(minWidth: 200),
       onSelected: (val) {
         setState(() {
           _selectedStatus = val;
@@ -697,120 +591,36 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
         _reloadFlows();
       },
       itemBuilder: (context) => [
-        PopupMenuItem<String>(
-          value: 'all',
-          child: Row(
-            children: [
-              Icon(
-                _selectedStatus == 'all' || _selectedStatus == null ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                size: 16,
-                color: _selectedStatus == 'all' || _selectedStatus == null ? AppColors.evaGreenDeep : AppColors.ink4,
-              ),
-              const SizedBox(width: 8),
-              Text('Select Status', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink)),
-            ],
-          ),
-        ),
-        PopupMenuItem<String>(
-          value: 'DRAFT',
-          child: Row(
-            children: [
-              Icon(
-                _selectedStatus == 'DRAFT' ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                size: 16,
-                color: _selectedStatus == 'DRAFT' ? const Color(0xFFFF9800) : AppColors.ink4,
-              ),
-              const SizedBox(width: 8),
-              Text('DRAFT', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: const Color(0xFFFF9800))),
-            ],
-          ),
-        ),
-        PopupMenuItem<String>(
-          value: 'PUBLISHED',
-          child: Row(
-            children: [
-              Icon(
-                _selectedStatus == 'PUBLISHED' ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                size: 16,
-                color: _selectedStatus == 'PUBLISHED' ? const Color(0xFF1BA950) : AppColors.ink4,
-              ),
-              const SizedBox(width: 8),
-              Text('PUBLISHED', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: const Color(0xFF1BA950))),
-            ],
-          ),
-        ),
-        PopupMenuItem<String>(
-          value: 'DEPRECATED',
-          child: Row(
-            children: [
-              Icon(
-                _selectedStatus == 'DEPRECATED' ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                size: 16,
-                color: _selectedStatus == 'DEPRECATED' ? const Color(0xFF707070) : AppColors.ink4,
-              ),
-              const SizedBox(width: 8),
-              Text('DEPRECATED', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: const Color(0xFF707070))),
-            ],
-          ),
-        ),
+        item('all', 'Select Status', _selectedStatus == 'all' || _selectedStatus == null),
+        item('DRAFT', 'DRAFT', _selectedStatus == 'DRAFT'),
+        item('PUBLISHED', 'PUBLISHED', _selectedStatus == 'PUBLISHED'),
+        item('DEPRECATED', 'DEPRECATED', _selectedStatus == 'DEPRECATED'),
       ],
-      child: Container(
-        height: 40,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.line),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              statusLabel,
-              style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink),
-            ),
-            const SizedBox(width: 6),
-            const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3),
-          ],
+      // `.chip`: white pill, green gradient once a status is picked.
+      child: IgnorePointer(
+        child: ProtoChip(
+          label: statusLabel,
+          selected: active,
+          trailing: Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: active ? Colors.white : AppColors.ink2),
         ),
       ),
     );
   }
 
+  /// `.pill` in the flows colours: green Published, amber Draft, grey Deprecated.
   Widget _statusPill(String status) {
-    Color bg;
-    Color fg;
-    switch (status.toUpperCase()) {
-      case 'PUBLISHED':
-        bg = const Color(0xFFE8F8EE);
-        fg = const Color(0xFF1BA950);
-        break;
-      case 'DRAFT':
-        bg = const Color(0xFFFFF5E6);
-        fg = const Color(0xFFFF9800);
-        break;
-      default:
-        bg = const Color(0xFFF1F3F5);
-        fg = const Color(0xFF707070);
-        break;
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(width: 6, height: 6, decoration: BoxDecoration(color: fg, shape: BoxShape.circle)),
-          const SizedBox(width: 6),
-          Text(status.toUpperCase(), style: AppText.poppins(size: 11, weight: FontWeight.w800, color: fg)),
-        ],
-      ),
-    );
+    final (Color, Color) pal = switch (status.toUpperCase()) {
+      'PUBLISHED' => (const Color(0xFFE8F8EE), const Color(0xFF1BA950)),
+      'DRAFT' => (const Color(0xFFFFF5E6), const Color(0xFFB36B00)),
+      _ => (const Color(0xFFEFEFEF), const Color(0xFF5E5E5E)),
+    };
+    return ProtoPill(status.toUpperCase(), pal: pal);
   }
+
+  static TextStyle get _cellText => AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink);
+
+  static TextStyle _mono(double size, {FontWeight weight = FontWeight.w400, Color color = AppColors.ink}) =>
+      TextStyle(fontFamily: 'SpaceMono', fontSize: size, fontWeight: weight, color: color);
 
   Widget _flowActionMenu(WhatsAppFlowDto flow) {
     return PopupMenuButton<String>(
@@ -923,14 +733,12 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
       onRetry: _reloadResponses,
       // Title and search box, then the responses table.
       loading: const SkeletonView(
-        padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 24),
         children: [
-          Row(children: [
-            SkeletonBox(width: 130, height: 16),
-            Spacer(),
-            SkeletonBox(width: 170, height: 40, radius: 10),
-          ]),
-          SizedBox(height: 14),
+          SkeletonBox(width: 140, height: 16),
+          SizedBox(height: 12),
+          SkeletonBox(height: 46, radius: 14),
+          SizedBox(height: 12),
           SkeletonTable(rows: 8, columns: 4, padding: EdgeInsets.zero),
         ],
       ),
@@ -959,154 +767,79 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
         final isFlowSpecific = _activeFlowForResponses != null;
 
         return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: [
             // Sub-header for Flow Specific View
             if (isFlowSpecific) ...[
               Row(
                 children: [
-                  GestureDetector(
+                  ProtoChip(
+                    label: 'All Flows',
+                    icon: Icons.arrow_back_rounded,
                     onTap: _clearActiveFlowResponses,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: AppColors.evaGreen.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.arrow_back_rounded, size: 16, color: AppColors.evaGreenDeep),
-                          const SizedBox(width: 4),
-                          Text('All Flows', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                        ],
-                      ),
-                    ),
                   ),
                   const SizedBox(width: 10),
-                  Text(_activeFlowForResponses!.name, style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
+                  Expanded(
+                    child: Text(
+                      _activeFlowForResponses!.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ProtoText.h2(17),
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 12),
             ],
 
-            // Top Header: Title / Search box / Download button
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            // Top header: title, then the search box (and Download for one flow)
+            if (!isFlowSpecific) ...[
+              Text('All Responses', style: ProtoText.h2(17)),
+              const SizedBox(height: 12),
+            ],
+            Row(
               children: [
-                if (!isFlowSpecific)
-                  Text('All Responses', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Search responses text field
-                    SizedBox(
-                      width: 170,
-                      height: 40,
-                      child: TextField(
-                        controller: _responsesSearchCtrl,
-                        onChanged: (val) {
-                          setState(() {
-                            _responsesQuery = val;
-                            _responsesCurrentPage = 1;
-                          });
-                        },
-                        style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink),
-                        decoration: InputDecoration(
-                          hintText: isFlowSpecific ? 'Search responses..' : 'Search responses...',
-                          hintStyle: AppText.poppins(size: 12, weight: FontWeight.w400, color: AppColors.ink3),
-                          prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
-                          contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
-                          filled: true,
-                          fillColor: Colors.white,
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-                          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-                        ),
-                      ),
-                    ),
-                    if (isFlowSpecific) ...[
-                      const SizedBox(width: 4),
-                      // Download button
-                      ElevatedButton.icon(
-                        onPressed: () => _downloadResponsesAsCsv(
-                          _activeFlowForResponses!.name,
-                          filteredResponses,
-                        ),
-                        icon: const Icon(Icons.download_rounded, size: 16, color: Colors.white),
-                        label: Text('Download', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          foregroundColor: Colors.white,
-                          elevation: 0,
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        ),
-                      ),
-                    ],
-                  ],
+                Expanded(
+                  child: ProtoSearchBox(
+                    controller: _responsesSearchCtrl,
+                    hint: isFlowSpecific ? 'Search responses..' : 'Search responses...',
+                    onChanged: (val) {
+                      setState(() {
+                        _responsesQuery = val;
+                        _responsesCurrentPage = 1;
+                      });
+                    },
+                  ),
                 ),
+                if (isFlowSpecific) ...[
+                  const SizedBox(width: 8),
+                  // Download button
+                  ProtoButton(
+                    'Download',
+                    icon: Icons.file_download_outlined,
+                    small: true,
+                    onTap: () => _downloadResponsesAsCsv(
+                      _activeFlowForResponses!.name,
+                      filteredResponses,
+                    ),
+                  ),
+                ],
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
 
             // Responses View (Empty state or Table View)
             if (responses.isEmpty)
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.only(top: 8),
-                padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 20),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.inbox_outlined, size: 48, color: AppColors.ink3),
-                    const SizedBox(height: 14),
-                    Text(
-                      'No Response to Show',
-                      style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'No data is available for the selected flow. Please check back later or adjust your selection.',
-                      textAlign: TextAlign.center,
-                      style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink3),
-                    ),
-                  ],
-                ),
+              const ProtoEmptyState(
+                icon: Icons.inbox_outlined,
+                title: 'No Response to Show',
+                subtitle: 'No data is available for the selected flow. Please check back later or adjust your selection.',
               )
             else
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.line),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.03),
-                      blurRadius: 10,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: isFlowSpecific
-                        ? _buildDynamicFlowDataTable(pageResponses)
-                        : _buildAllResponsesTable(pageResponses, startIndex),
-                  ),
-                ),
-              ),
-            const SizedBox(height: 16),
+              isFlowSpecific
+                  ? _buildDynamicFlowDataTable(pageResponses)
+                  : _buildAllResponsesTable(pageResponses, startIndex),
+            const SizedBox(height: 12),
 
             // Pagination Controls
             _paginationBar(
@@ -1359,55 +1092,34 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
   }
 
   Widget _buildAllResponsesTable(List<WhatsAppFlowResponseDto> responses, int startIndex) {
-    return Theme(
-      data: Theme.of(context).copyWith(dividerColor: AppColors.line),
-      child: DataTable(
-        showCheckboxColumn: false,
-        headingRowHeight: 46,
-        dataRowMinHeight: 52,
-        dataRowMaxHeight: 60,
-        headingRowColor: WidgetStateProperty.all(const Color(0xFFF4F6F8)),
-        horizontalMargin: 16,
-        columnSpacing: 28,
-        showBottomBorder: true,
-        columns: [
-          DataColumn(label: Text('S.No', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink))),
-          DataColumn(label: Text('User Number', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink))),
-          DataColumn(label: Text('Flow Name', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink))),
-          DataColumn(label: Text('Response Time', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink))),
-          DataColumn(label: Text('Action', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink))),
-        ],
-        rows: responses.asMap().entries.map((entry) {
-          final idx = startIndex + entry.key + 1;
-          final r = entry.value;
-          final isEven = entry.key % 2 == 0;
-          return DataRow(
-            color: WidgetStateProperty.all(isEven ? Colors.white : const Color(0xFFFBFDFC)),
-            cells: [
-              DataCell(Text('$idx', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2))),
-              DataCell(Text(r.userNumber.isNotEmpty ? r.userNumber : '—', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink))),
-              DataCell(Text(r.flowName.isNotEmpty ? r.flowName : '—', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.evaGreenDeep))),
-              DataCell(Text(r.responseTime.isNotEmpty ? r.responseTime : '—', style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2))),
-              DataCell(
-                Tooltip(
-                  message: 'View Responses',
-                  child: GestureDetector(
-                    onTap: () => _showResponseDetailsModal(r),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: AppColors.evaGreen.withValues(alpha: 0.1),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.remove_red_eye_outlined, size: 18, color: AppColors.evaGreen),
-                    ),
-                  ),
+    return _ProtoTable(
+      minWidth: 560,
+      zebra: true,
+      tightFirst: true,
+      tightLast: true,
+      headers: const ['S.No', 'User Number', 'Flow Name', 'Response Time', 'Action'],
+      rows: [
+        for (final entry in responses.asMap().entries)
+          [
+            Text('${startIndex + entry.key + 1}', style: _cellText),
+            Text(entry.value.userNumber.isNotEmpty ? entry.value.userNumber : '—', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink)),
+            Text(entry.value.flowName.isNotEmpty ? entry.value.flowName : '—', style: _mono(11)),
+            Text(entry.value.responseTime.isNotEmpty ? entry.value.responseTime : '—', style: _cellText),
+            Tooltip(
+              message: 'View Responses',
+              child: GestureDetector(
+                onTap: () => _showResponseDetailsModal(entry.value),
+                child: Container(
+                  width: 32,
+                  height: 32,
+                  alignment: Alignment.center,
+                  decoration: const BoxDecoration(color: AppColors.evaGreen50, shape: BoxShape.circle),
+                  child: const Icon(Icons.remove_red_eye_outlined, size: 16, color: AppColors.evaGreen),
                 ),
               ),
-            ],
-          );
-        }).toList(),
-      ),
+            ),
+          ],
+      ],
     );
   }
 
@@ -1460,85 +1172,64 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
       }
     }
 
-    return Theme(
-      data: Theme.of(context).copyWith(
-        dividerColor: AppColors.line,
-      ),
-      child: DataTable(
-        showCheckboxColumn: false,
-        headingRowHeight: 46,
-        dataRowMinHeight: 52,
-        dataRowMaxHeight: 60,
-        headingRowColor: WidgetStateProperty.all(const Color(0xFFF4F6F8)),
-        horizontalMargin: 16,
-        columnSpacing: 28,
-        showBottomBorder: true,
-        columns: dynamicKeys.map((k) {
-          return DataColumn(
-            label: Text(
-              k == 'userNumber' ? 'User Number' : (k == 'flowName' ? 'Flow Name' : k),
-              style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink),
-            ),
-          );
-        }).toList(),
-        rows: responses.asMap().entries.map((entry) {
-          final idx = entry.key;
-          final r = entry.value;
-          final data = processedDataList[idx];
-          final isEven = idx % 2 == 0;
-          return DataRow(
-            color: WidgetStateProperty.all(isEven ? Colors.white : const Color(0xFFFBFDFC)),
-            onSelectChanged: (_) => _showResponseDetailsModal(r),
-            cells: dynamicKeys.map((k) {
-              final val = (k == 'Flow Name' || k == 'flowName')
-                  ? r.flowName
-                  : (k == 'userNumber' ? r.userNumber : (data[k] ?? r.responseData[k] ?? '—'));
-              final valStr = '$val';
-              final isUrl = valStr.startsWith('http://') || valStr.startsWith('https://');
-              final isPhoto = k.toLowerCase().contains('photo') || isUrl;
-              return DataCell(
-                isPhoto
-                    ? valStr == '-' || valStr == '—'
-                        ? Text(valStr, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2))
-                        : GestureDetector(
-                            onTap: () async {
-                              final uri = Uri.tryParse(valStr);
-                              if (uri != null && await canLaunchUrl(uri)) {
-                                await launchUrl(uri, mode: LaunchMode.externalApplication);
-                              }
-                            },
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.link_rounded, size: 15, color: AppColors.evaGreen),
-                                const SizedBox(width: 4),
-                                Text(
-                                  isUrl ? 'View 1' : valStr,
-                                  style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)
-                                      .copyWith(decoration: TextDecoration.underline),
-                                ),
-                              ],
-                            ),
-                          )
-                    : Text(
-                        valStr,
-                        style: AppText.poppins(
-                          size: 13,
-                          weight: k == 'userNumber' ? FontWeight.w700 : FontWeight.w500,
-                          color: k == 'userNumber' ? AppColors.ink : AppColors.ink2,
+    return _ProtoTable(
+      minWidth: 300.0 + dynamicKeys.length * 110,
+      headers: [for (final k in dynamicKeys) k == 'userNumber' ? 'User Number' : (k == 'flowName' ? 'Flow Name' : k)],
+      onRowTap: [for (final r in responses) () => _showResponseDetailsModal(r)],
+      rows: [
+        for (final entry in responses.asMap().entries)
+          [
+            for (final k in dynamicKeys)
+              () {
+                final r = entry.value;
+                final data = processedDataList[entry.key];
+                final val = (k == 'Flow Name' || k == 'flowName')
+                    ? r.flowName
+                    : (k == 'userNumber' ? r.userNumber : (data[k] ?? r.responseData[k] ?? '—'));
+                final valStr = '$val';
+                final isUrl = valStr.startsWith('http://') || valStr.startsWith('https://');
+                final isPhoto = k.toLowerCase().contains('photo') || isUrl;
+                if (isPhoto && valStr != '-' && valStr != '—') {
+                  return GestureDetector(
+                    onTap: () async {
+                      final uri = Uri.tryParse(valStr);
+                      if (uri != null && await canLaunchUrl(uri)) {
+                        await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      }
+                    },
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.link_rounded, size: 14, color: AppColors.evaGreenDark),
+                        const SizedBox(width: 4),
+                        Text(
+                          isUrl ? 'View 1' : valStr,
+                          style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark),
                         ),
-                      ),
-              );
-            }).toList(),
-          );
-        }).toList(),
-      ),
+                      ],
+                    ),
+                  );
+                }
+                if (k == 'Flow Name' || k == 'flowName') return Text(valStr, style: _mono(11));
+                return Text(
+                  valStr,
+                  style: AppText.sans(
+                    size: 12,
+                    weight: k == 'userNumber' ? FontWeight.w700 : FontWeight.w500,
+                    color: AppColors.ink,
+                  ),
+                );
+              }(),
+          ],
+      ],
     );
   }
 
   // ==========================================
   // PAGINATION COMPONENT
   // ==========================================
+  /// The prototype's number pager: arrows, page squares (the current one
+  /// ink-filled) and the "10 / page" chip.
   Widget _paginationBar({
     required int currentPage,
     required int totalPages,
@@ -1561,79 +1252,82 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
     final bool showFirstEllipsis = pagesToDisplay.first > 1;
     final bool showLastEllipsis = pagesToDisplay.last < totalPages;
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          IconButton(
-            icon: const Icon(Icons.chevron_left_rounded, size: 20),
-            onPressed: currentPage > 1 ? () => onPageChanged(currentPage - 1) : null,
+    Widget arrow(IconData icon, VoidCallback? onTap) => Opacity(
+          opacity: onTap == null ? 0.35 : 1,
+          child: IconButton(
+            onPressed: onTap,
+            icon: Icon(icon, size: 16, color: AppColors.ink3),
+            disabledColor: AppColors.ink3,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+            style: IconButton.styleFrom(shape: const CircleBorder()),
           ),
-          if (showFirstEllipsis) ...[
-            _pageButton(page: 1, isSelected: currentPage == 1, onPageChanged: onPageChanged),
-            if (pagesToDisplay.first > 2)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Text('...', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+        );
+    Widget dots() => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text('...', style: AppText.sans(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+        );
+
+    return Center(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            arrow(Icons.arrow_back_rounded, currentPage > 1 ? () => onPageChanged(currentPage - 1) : null),
+            if (showFirstEllipsis) ...[
+              _pageButton(page: 1, isSelected: currentPage == 1, onPageChanged: onPageChanged),
+              if (pagesToDisplay.first > 2) dots(),
+            ],
+            for (final p in pagesToDisplay)
+              _pageButton(page: p, isSelected: currentPage == p, onPageChanged: onPageChanged),
+            if (showLastEllipsis) ...[
+              if (pagesToDisplay.last < totalPages - 1) dots(),
+              _pageButton(page: totalPages, isSelected: currentPage == totalPages, onPageChanged: onPageChanged),
+            ],
+            arrow(Icons.chevron_right_rounded, currentPage < totalPages ? () => onPageChanged(currentPage + 1) : null),
+            const SizedBox(width: 10),
+            Container(
+              height: 30,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: AppColors.line),
               ),
-          ],
-          for (final p in pagesToDisplay)
-            _pageButton(page: p, isSelected: currentPage == p, onPageChanged: onPageChanged),
-          if (showLastEllipsis) ...[
-            if (pagesToDisplay.last < totalPages - 1)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Text('...', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('10 / page', style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
+                  const SizedBox(width: 6),
+                  const Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: AppColors.ink2),
+                ],
               ),
-            _pageButton(page: totalPages, isSelected: currentPage == totalPages, onPageChanged: onPageChanged),
+            ),
           ],
-          IconButton(
-            icon: const Icon(Icons.chevron_right_rounded, size: 20),
-            onPressed: currentPage < totalPages ? () => onPageChanged(currentPage + 1) : null,
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.line),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('10 / page', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2)),
-                const SizedBox(width: 4),
-                const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: AppColors.ink3),
-              ],
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 
+  /// `.pgnum`: a 32px rounded square; the current page is ink-filled.
   Widget _pageButton({required int page, required bool isSelected, required ValueChanged<int> onPageChanged}) {
     return GestureDetector(
       onTap: () => onPageChanged(page),
       child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 3),
-        width: 32,
+        margin: const EdgeInsets.symmetric(horizontal: 2),
+        constraints: const BoxConstraints(minWidth: 32),
         height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: isSelected ? AppColors.evaGreen : AppColors.surface,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: isSelected ? AppColors.evaGreen : AppColors.line),
+          color: isSelected ? AppColors.ink : AppColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: isSelected ? AppColors.ink : AppColors.line),
         ),
         child: Text(
           '$page',
-          style: AppText.poppins(
-            size: 12.5,
-            weight: FontWeight.w700,
-            color: isSelected ? Colors.white : AppColors.ink2,
-          ),
+          style: AppText.sans(size: 12, weight: FontWeight.w700, color: isSelected ? Colors.white : AppColors.ink),
         ),
       ),
     );
@@ -1648,15 +1342,15 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
   Widget _responseRow({required Widget sno, required Widget field, required Widget value, Color? color}) {
     return Container(
       color: color,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(width: 40, child: sno),
-          const SizedBox(width: 8),
+          SizedBox(width: 34, child: sno),
+          const SizedBox(width: 6),
           Expanded(flex: 2, child: field),
-          const SizedBox(width: 12),
-          Expanded(flex: 3, child: value),
+          const SizedBox(width: 6),
+          Expanded(flex: 4, child: value),
         ],
       ),
     );
@@ -1668,73 +1362,31 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
-        return Container(
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          // Clear of the phone's gesture bar / home indicator.
-          padding: EdgeInsets.fromLTRB(20, 16, 20, 20 + MediaQuery.of(ctx).padding.bottom),
+        return _ProtoSheet(
+          title: 'Response Details',
+          maxHeightFactor: 0.85,
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: Container(width: 38, height: 4.5, decoration: BoxDecoration(color: AppColors.line, borderRadius: BorderRadius.circular(10))),
+              // Flow and user, on a page-coloured card.
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.surface2,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: const Color(0xFFE9EFE6)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _infoLine(Icons.check_circle_outline_rounded, 'Flow Name: ', response.flowName),
+                    const SizedBox(height: 4),
+                    _infoLine(Icons.person_outline_rounded, 'User: ', response.userNumber),
+                  ],
+                ),
               ),
               const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 34,
-                        height: 34,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: AppColors.evaGreen.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Icon(Icons.assignment_outlined, size: 20, color: AppColors.evaGreenDeep),
-                      ),
-                      const SizedBox(width: 10),
-                      Text('Response Details', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-                    ],
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, color: AppColors.ink3),
-                    onPressed: () => Navigator.of(ctx).pop(),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 16,
-                runSpacing: 6,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.check_circle_outline_rounded, size: 16, color: AppColors.evaGreen),
-                      const SizedBox(width: 6),
-                      Text('Flow Name: ', style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2)),
-                      Text(response.flowName, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                    ],
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.person_outline_rounded, size: 16, color: AppColors.evaGreen),
-                      const SizedBox(width: 6),
-                      Text('User: ', style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink2)),
-                      Text(response.userNumber, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                    ],
-                  ),
-                ],
-              ),
-              const Divider(height: 24, color: AppColors.line),
               // Full-width table: the header stays put while the answers
               // scroll, and long answers wrap instead of being cut off.
               Flexible(
@@ -1743,41 +1395,35 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                   clipBehavior: Clip.antiAlias,
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.line),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFFE9EFE6)),
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _responseRow(
-                        color: AppColors.surface2,
-                        sno: Text('S.No', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2)),
-                        field: Text('Field', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2)),
-                        value: Text('Value', style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink2)),
+                        sno: Text('S.No', style: _headText),
+                        field: Text('Field', style: _headText),
+                        value: Text('Value', style: _headText),
                       ),
-                      const Divider(height: 1, color: AppColors.line),
+                      const Divider(height: 1, thickness: 1, color: AppColors.line),
                       if (response.responseData.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Text('No answers in this response.',
-                              textAlign: TextAlign.center,
-                              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
-                        )
+                        const ProtoEmptyState(icon: Icons.inbox_outlined, title: 'No answers in this response.')
                       else
                         Flexible(
                           child: ListView.separated(
                             shrinkWrap: true,
                             padding: EdgeInsets.zero,
                             itemCount: response.responseData.length,
-                            separatorBuilder: (_, _) => const Divider(height: 1, color: AppColors.line),
+                            separatorBuilder: (_, _) => const Divider(height: 1, thickness: 1, color: AppColors.line2),
                             itemBuilder: (_, i) {
                               final entry = response.responseData.entries.elementAt(i);
                               final valStr = '${entry.value}';
                               final isUrl = valStr.startsWith('http://') || valStr.startsWith('https://');
                               return _responseRow(
-                                sno: Text('${i + 1}', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
-                                field: Text(entry.key, style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2)),
+                                sno: Text('${i + 1}', style: _cellText),
+                                field: Text(entry.key, style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink)),
                                 value: isUrl
                                     ? GestureDetector(
                                         onTap: () async {
@@ -1786,27 +1432,23 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
                                             await launchUrl(uri, mode: LaunchMode.externalApplication);
                                           }
                                         },
-                                        child: Row(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            const Padding(
-                                              padding: EdgeInsets.only(top: 2),
-                                              child: Icon(Icons.link_rounded, size: 14, color: AppColors.evaGreen),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Expanded(
-                                              child: Text(
-                                                valStr,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)
-                                                    .copyWith(decoration: TextDecoration.underline),
+                                        child: Text.rich(
+                                          TextSpan(children: [
+                                            const WidgetSpan(
+                                              alignment: PlaceholderAlignment.middle,
+                                              child: Padding(
+                                                padding: EdgeInsets.only(right: 4),
+                                                child: Icon(Icons.link_rounded, size: 14, color: AppColors.evaGreenDark),
                                               ),
                                             ),
-                                          ],
+                                            TextSpan(text: valStr),
+                                          ]),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark),
                                         ),
                                       )
-                                    : Text(valStr, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
+                                    : Text(valStr, style: _cellText),
                               );
                             },
                           ),
@@ -1821,6 +1463,27 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
       },
     );
   }
+
+  static TextStyle get _headText => AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.ink3);
+
+  /// `.t2` line with a small icon: "Flow Name: **appointment_flow**".
+  Widget _infoLine(IconData icon, String label, String value) => Row(
+        children: [
+          Icon(icon, size: 14, color: AppColors.ink2),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text.rich(
+              TextSpan(children: [
+                TextSpan(text: label),
+                TextSpan(text: value, style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.ink)),
+              ]),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2),
+            ),
+          ),
+        ],
+      );
 
   Widget _detailRow(String label, String value, {IconData? icon}) {
     return Padding(
@@ -1978,4 +1641,127 @@ class _WhatsAppFlowsScreenState extends State<WhatsAppFlowsScreen> {
       ),
     );
   }
+}
+
+/// A bottom sheet in the new UI (`.bsheet`): white, 28px top corners, the
+/// grab handle, the title with the close square, then [child].
+/// [expand] makes it the full [maxHeightFactor] tall (for scrolling tables).
+class _ProtoSheet extends StatelessWidget {
+  final String title;
+  final Widget child;
+  final double maxHeightFactor;
+  final bool expand;
+  const _ProtoSheet({required this.title, required this.child, this.maxHeightFactor = 0.88, this.expand = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    final maxH = mq.size.height * maxHeightFactor;
+    return Container(
+      constraints: BoxConstraints(maxHeight: maxH),
+      height: expand ? maxH : null,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        boxShadow: [BoxShadow(color: Color(0x3309180E), blurRadius: 40, offset: Offset(0, -12))],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const ProtoSheetHandle(),
+          ProtoSheetHeader(title),
+          Flexible(
+            child: Padding(
+              // Clear of the phone's gesture bar / home indicator.
+              padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + mq.padding.bottom),
+              child: child,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// `.card.scrollx > .tbl`: a white card holding a hairline table with a
+/// muted header row; it scrolls sideways when narrower than [minWidth].
+class _ProtoTable extends StatelessWidget {
+  final List<String> headers;
+  final List<List<Widget>> rows;
+  final double minWidth;
+  final bool zebra;
+  final List<VoidCallback?>? onRowTap;
+
+  /// Keep the first column (S.No) to its content; the rest share the spare width.
+  final bool tightFirst;
+  /// Keep the last column (Action) to its content, so no empty space
+  /// trails the table.
+  final bool tightLast;
+  const _ProtoTable({required this.headers, required this.rows, this.minWidth = 0, this.zebra = false, this.onRowTap, this.tightFirst = false, this.tightLast = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final head = AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.ink3);
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE9EFE6)),
+        boxShadow: AppColors.shadowXs,
+      ),
+      child: LayoutBuilder(builder: (context, box) {
+        final width = math.max(box.maxWidth, minWidth);
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: width),
+            child: IntrinsicWidth(
+              child: Table(
+                defaultColumnWidth: const IntrinsicColumnWidth(flex: 1),
+                columnWidths: {
+                  if (tightFirst) 0: const IntrinsicColumnWidth(),
+                  if (tightLast) headers.length - 1: const IntrinsicColumnWidth(),
+                },
+                defaultVerticalAlignment: TableCellVerticalAlignment.top,
+                children: [
+                  TableRow(
+                    decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
+                    children: [
+                      for (final h in headers)
+                        Padding(padding: const EdgeInsets.fromLTRB(6, 9, 6, 9), child: Text(h, maxLines: 1, softWrap: false, style: head)),
+                    ],
+                  ),
+                  for (var i = 0; i < rows.length; i++)
+                    TableRow(
+                      decoration: BoxDecoration(
+                        color: zebra && i.isOdd ? const Color(0xFFFBFDFC) : null,
+                        border: i == rows.length - 1 ? null : const Border(bottom: BorderSide(color: AppColors.line2)),
+                      ),
+                      children: [
+                        for (final cell in rows[i])
+                          onRowTap != null && i < onRowTap!.length && onRowTap![i] != null
+                              ? TableRowInkWell(onTap: onRowTap![i], child: _pad(cell))
+                              : _pad(cell),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+
+  // Cells keep to one line (the table scrolls sideways instead).
+  static Widget _pad(Widget cell) => Padding(
+        padding: const EdgeInsets.fromLTRB(6, 10, 6, 10),
+        child: Align(
+          alignment: AlignmentDirectional.topStart,
+          heightFactor: 1,
+          child: DefaultTextStyle.merge(softWrap: false, child: cell),
+        ),
+      );
 }

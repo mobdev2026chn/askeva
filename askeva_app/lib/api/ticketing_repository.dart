@@ -103,6 +103,30 @@ class TicketingRepository {
     }
   }
 
+  /// The Ticketing Dashboard's data, as the web loads it: the raw tickets
+  /// and the server's per-agent totals from GET /ticketing/dashboard. If that
+  /// fails or has no ticket list, the raw ticket list is used instead.
+  /// Agent logins see only their own tickets (see RecordScope).
+  Future<({List<Map<String, dynamic>> tickets, List<Map<String, dynamic>> agentPerformance})> fetchDashboardData() async {
+    final scope = RecordScope.of(session);
+    List<Map<String, dynamic>> maps(Object? v) =>
+        v is List ? [for (final e in v) if (e is Map) e.cast<String, dynamic>()] : <Map<String, dynamic>>[];
+    List<Map<String, dynamic>>? tickets;
+    var perf = <Map<String, dynamic>>[];
+    try {
+      final data = await fetchDashboard();
+      if (data['tickets'] is List) tickets = maps(data['tickets']);
+      // Per-agent totals are for everyone, so an agent login works them out
+      // from its own tickets instead.
+      if (scope == null) perf = maps(data['agentPerformance']);
+    } catch (_) {}
+    if (tickets == null) {
+      final res = await client.get('/ticketing/', query: {'page': 1, 'limit': 10000});
+      tickets = _list(res);
+    }
+    return (tickets: tickets.where((t) => scope == null || scope.ownsTicket(t)).toList(), agentPerformance: perf);
+  }
+
   /// GET /v1/ticketing/stats
   Future<Map<String, dynamic>> fetchStats() async {
     try {
@@ -512,6 +536,30 @@ class TicketingRepository {
     _notify('POST', '/v1/ticketing/tickets/$targetId/notes', body: body, isError: true);
   }
 
+  /// POST /v1/filehandler/upload/chat — the upload the web's Ticket Notes use;
+  /// returns the file's URL.
+  Future<String> uploadNoteFile(List<int> bytes, String filename) async {
+    final res = await client.uploadFile('/filehandler/upload/chat', field: 'file', bytes: bytes, filename: filename);
+    if (res is Map) {
+      final url = res['fileUrl'] ?? res['url'] ?? (res['data'] is Map ? (res['data']['url'] ?? res['data']['fileUrl']) : null);
+      if (url != null && url.toString().isNotEmpty) return url.toString();
+    }
+    throw Exception('Upload failed');
+  }
+
+  /// POST /v1/ticketing/tickets/{_id}/notes with a web note body:
+  /// `{type:"text", content}`, `{type, mediaData:[{name,type,size,url}]}` or,
+  /// for audio, `{type:"audio", audioData:url, audioSource, mediaData?}`.
+  Future<void> addTicketMediaNote(String mongoId, Map<String, dynamic> note) async {
+    try {
+      await client.post('/ticketing/tickets/$mongoId/notes', body: note);
+      _notify('POST', '/v1/ticketing/tickets/$mongoId/notes', body: note);
+    } catch (e) {
+      _notify('POST', '/v1/ticketing/tickets/$mongoId/notes', body: note, isError: true);
+      rethrow;
+    }
+  }
+
   /// GET /v1/ticketing/tickets/{id}/notes
   Future<List<Map<String, dynamic>>> fetchTicketNotes(String id, {String? mongoId}) async {
     final targetId = (mongoId != null && mongoId.isNotEmpty) ? mongoId : id;
@@ -577,13 +625,18 @@ class TicketingRepository {
   }
 
   /// POST /v1/ticketing/tickets/{id}/replies
-  Future<void> sendTicketReply(String id, String reply, {String? videoUrl, String? mongoId}) async {
+  ///
+  /// As on the web the body is `{reply, videoNote}`: the whole video note
+  /// picked from Video Notes (or null).
+  Future<void> sendTicketReply(String id, String reply, {String? videoUrl, Map<String, dynamic>? videoNote, String? mongoId}) async {
+    final url = videoUrl ?? videoNote?['videoUrl']?.toString();
     final body = {
       'reply': reply,
       'content': reply,
       'message': reply,
       'text': reply,
-      if (videoUrl != null && videoUrl.isNotEmpty) 'videoUrl': videoUrl,
+      'videoNote': videoNote,
+      if (url != null && url.isNotEmpty) 'videoUrl': url,
     };
     final targetId = (mongoId != null && mongoId.isNotEmpty) ? mongoId : id;
     final ids = [targetId, if (targetId != id) id];
@@ -659,13 +712,14 @@ class TicketingRepository {
 
   /// GET /v1/ticketing/tickets/{id}/activity-logs  or  /audit-logs  or  /logs
   Future<List<Map<String, dynamic>>> fetchTicketAuditLogs(String id, {String? mongoId}) async {
-    final ids = [id, if (mongoId != null && mongoId.isNotEmpty && mongoId != id) mongoId];
+    // The web reads GET /ticketing/tickets/{_id}/logs; try that first.
+    final ids = [if (mongoId != null && mongoId.isNotEmpty && mongoId != id) mongoId, id];
     for (final targetId in ids) {
       final endpoints = [
+        '/ticketing/tickets/$targetId/logs',
         '/ticketing/tickets/$targetId/activity-logs',
         '/ticketing/tickets/$targetId/audit-logs',
         '/ticketing/tickets/$targetId/activities',
-        '/ticketing/tickets/$targetId/logs',
       ];
       for (final ep in endpoints) {
         try {

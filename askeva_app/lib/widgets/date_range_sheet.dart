@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import 'proto_ui.dart' show ProtoButton;
 
 const _monthNames = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -21,20 +22,26 @@ Future<DateTimeRange?> showAppDateRangePicker(
   DateTimeRange? initialRange,
   required DateTime firstDate,
   required DateTime lastDate,
+  VoidCallback? onClear,
 }) {
   return showModalBottomSheet<DateTimeRange>(
     context: context,
     isScrollControlled: true,
+    barrierColor: const Color(0x7309180E),
     useSafeArea: true,
     backgroundColor: Colors.transparent,
-    builder: (_) => _DateRangeSheet(initialRange: initialRange, firstDate: firstDate, lastDate: lastDate),
+    builder: (_) => _DateRangeSheet(initialRange: initialRange, firstDate: firstDate, lastDate: lastDate, onClear: onClear),
   );
 }
 
 class _DateRangeSheet extends StatefulWidget {
   final DateTimeRange? initialRange;
   final DateTime firstDate, lastDate;
-  const _DateRangeSheet({this.initialRange, required this.firstDate, required this.lastDate});
+
+  /// When set, Clear closes the sheet and calls this (the caller goes back
+  /// to its default range); otherwise Clear only empties the picked dates.
+  final VoidCallback? onClear;
+  const _DateRangeSheet({this.initialRange, required this.firstDate, required this.lastDate, this.onClear});
   @override
   State<_DateRangeSheet> createState() => _DateRangeSheetState();
 }
@@ -94,71 +101,81 @@ class _DateRangeSheetState extends State<_DateRangeSheet> {
   @override
   Widget build(BuildContext context) {
     final startActive = _start == null || _end != null;
+    // The prototype's `dateRangeSheet()`: a bottom sheet with Start / End
+    // pills, the month with ‹ › squares, the day grid and Clear / Apply.
     return ConstrainedBox(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.of(context).size.height * 0.90,
       ),
       child: Container(
-        decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          boxShadow: [BoxShadow(color: Color(0x3309180E), blurRadius: 40, offset: Offset(0, -12))],
+        ),
         padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const SizedBox(height: 10),
+            // `.grab`
             Center(
               child: Container(
-                width: 36,
+                width: 40,
                 height: 5,
                 decoration: BoxDecoration(
-                  color: AppColors.surface3,
-                  borderRadius: BorderRadius.circular(2.5),
+                  gradient: const LinearGradient(colors: [Color(0xFFC9D2C6), Color(0xFFB5E08A), Color(0xFFC9D2C6)]),
+                  borderRadius: BorderRadius.circular(999),
                 ),
               ),
             ),
-            // Header
+            // Header (`.bs-head`)
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 14, 6),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
               child: Row(
                 children: [
-                  Expanded(child: Text('Select date range', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink))),
-                  InkWell(
-                    onTap: () => Navigator.of(context).pop(),
-                    child: Container(width: 30, height: 30, alignment: Alignment.center, decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(9)), child: const Icon(Icons.close_rounded, size: 17, color: AppColors.ink2)),
-                  ),
+                  Expanded(child: Text('Select date range', style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4))),
+                  _square(Icons.close_rounded, () => Navigator.of(context).pop()),
                 ],
               ),
             ),
             // Start / End pills
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 2, 20, 8),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
               child: Row(
                 children: [
                   Expanded(child: _rangePill(_pill(_start) ?? 'Start date', active: startActive, set: _start != null)),
-                  const Padding(padding: EdgeInsets.symmetric(horizontal: 10), child: Icon(Icons.arrow_forward_rounded, size: 18, color: AppColors.ink3)),
+                  const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: Icon(Icons.chevron_right_rounded, size: 17, color: AppColors.ink3)),
                   Expanded(child: _rangePill(_pill(_end) ?? 'End date', active: !startActive, set: _end != null)),
                 ],
               ),
             ),
             // Month navigation
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  _navBtn(Icons.chevron_left_rounded, _canPrev ? () => setState(() => _month = DateTime(_month.year, _month.month - 1)) : null),
-                  Text('${_monthNames[_month.month - 1]} ${_month.year}', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
+                  _navBtn(Icons.arrow_back_rounded, _canPrev ? () => setState(() => _month = DateTime(_month.year, _month.month - 1)) : null),
+                  Text('${_monthNames[_month.month - 1]} ${_month.year}', style: AppText.display(size: 16, weight: FontWeight.w700)),
                   _navBtn(Icons.chevron_right_rounded, _canNext ? () => setState(() => _month = DateTime(_month.year, _month.month + 1)) : null),
                 ],
               ),
             ),
-            const SizedBox(height: 6),
-            // Weekday header
+            const SizedBox(height: 10),
+            // Weekday header (`.dw`)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
-                children: const ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']
-                    .map((d) => Expanded(child: Center(child: Text(d, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.ink4)))))
-                    .toList(),
+                children: [
+                  for (final d in const ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'])
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Center(child: Text(d, style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3))),
+                      ),
+                    ),
+                ],
               ),
             ),
             const SizedBox(height: 4),
@@ -166,44 +183,39 @@ class _DateRangeSheetState extends State<_DateRangeSheet> {
             Flexible(
               child: SingleChildScrollView(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
                   child: _grid(),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            const Divider(height: 1, color: AppColors.line),
+            const SizedBox(height: 14),
             // Clear / Apply
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
               child: Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => setState(() {
-                        _start = null;
-                        _end = null;
-                      }),
-                      style: OutlinedButton.styleFrom(foregroundColor: AppColors.ink2, side: const BorderSide(color: AppColors.line), padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13))),
-                      child: Text('Clear', style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink2)),
+                    child: ProtoButton.soft(
+                      'Clear',
+                      block: true,
+                      onTap: widget.onClear != null
+                          ? () {
+                              Navigator.of(context).pop();
+                              widget.onClear!();
+                            }
+                          : () => setState(() {
+                                _start = null;
+                                _end = null;
+                              }),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
                     flex: 2,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(gradient: _start == null ? null : AppColors.evaGradient, color: _start == null ? AppColors.surface3 : null, borderRadius: BorderRadius.circular(13)),
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(13),
-                          onTap: _start == null ? null : () => Navigator.of(context).pop(DateTimeRange(start: _d(_start!), end: _d(_end ?? _start!))),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            child: Center(child: Text('Apply', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: _start == null ? AppColors.ink4 : Colors.white))),
-                          ),
-                        ),
-                      ),
+                    child: ProtoButton(
+                      'Apply',
+                      block: true,
+                      onTap: _start == null ? null : () => Navigator.of(context).pop(DateTimeRange(start: _d(_start!), end: _d(_end ?? _start!))),
                     ),
                   ),
                 ],
@@ -216,34 +228,43 @@ class _DateRangeSheetState extends State<_DateRangeSheet> {
 
   }
 
+  /// `.drpill`: outlined pill; green-tinted while it's the one being picked.
   Widget _rangePill(String text, {required bool active, required bool set}) {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: active ? AppColors.evaGreen50 : AppColors.surface2,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: active ? AppColors.evaGreen : AppColors.line),
+        color: active ? const Color(0xFFF5FBEE) : Colors.white,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: active ? AppColors.evaGreenDeep : AppColors.line, width: 1.5),
       ),
       child: Text(
         text,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: set || active ? AppColors.evaGreenDeep : AppColors.ink3),
+        style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: active ? AppColors.evaGreenDark : AppColors.ink2),
       ),
     );
   }
 
-  Widget _navBtn(IconData icon, VoidCallback? onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
-      child: Padding(
-        padding: const EdgeInsets.all(4),
-        child: Icon(icon, size: 24, color: onTap == null ? AppColors.line : AppColors.ink3),
+  /// `.xbtn`: 40px white square with a hairline; faded when disabled.
+  Widget _square(IconData icon, VoidCallback? onTap) {
+    return Opacity(
+      opacity: onTap == null ? 0.35 : 1,
+      child: Material(
+        color: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: AppColors.line)),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: SizedBox(width: 40, height: 40, child: Icon(icon, size: 18, color: AppColors.ink2)),
+        ),
       ),
     );
   }
+
+  Widget _navBtn(IconData icon, VoidCallback? onTap) => _square(icon, onTap);
 
   Widget _grid() {
     final daysInMonth = DateTime(_month.year, _month.month + 1, 0).day;
@@ -256,15 +277,22 @@ class _DateRangeSheetState extends State<_DateRangeSheet> {
     for (var day = 1; day <= daysInMonth; day++) {
       cells.add(_dayCell(DateTime(_month.year, _month.month, day)));
     }
-    return GridView.count(
-      crossAxisCount: 7,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      childAspectRatio: 1.35,
-      children: cells,
-    );
+    // `.dgrid`: 7 columns, 40px rows, 4px gaps.
+    return LayoutBuilder(builder: (context, box) {
+      final cell = (box.maxWidth - 6 * 4) / 7;
+      return GridView.count(
+        crossAxisCount: 7,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        mainAxisSpacing: 4,
+        crossAxisSpacing: 4,
+        childAspectRatio: cell / 40,
+        children: cells,
+      );
+    });
   }
 
+  /// `.dcell`: round day; ends solid green, days between tinted.
   Widget _dayCell(DateTime day) {
     final isEnd = _start != null && _same(day, _start!) || (_end != null && _same(day, _end!));
     final inRange = _inRange(day) && !isEnd;
@@ -272,25 +300,23 @@ class _DateRangeSheetState extends State<_DateRangeSheet> {
     Color? bg;
     Color fg = AppColors.ink;
     if (disabled) {
-      fg = AppColors.line;
+      fg = const Color(0xFFC9C4B5);
     } else if (isEnd) {
-      bg = AppColors.evaGreen;
+      bg = AppColors.evaGreenDeep;
       fg = Colors.white;
     } else if (inRange) {
       bg = AppColors.evaGreen50;
-      fg = AppColors.evaGreenDeep;
+      fg = AppColors.ink;
     }
-    return Padding(
-      padding: const EdgeInsets.all(3),
-      child: Material(
-        color: bg ?? Colors.transparent,
-        shape: const CircleBorder(),
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: disabled ? null : () => _tapDay(day),
-          child: Center(
-            child: Text('${day.day}', style: AppText.poppins(size: 13, weight: isEnd ? FontWeight.w800 : FontWeight.w600, color: fg)),
-          ),
+    final ShapeBorder shape = inRange ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)) : const CircleBorder();
+    return Material(
+      color: bg ?? Colors.transparent,
+      shape: shape,
+      child: InkWell(
+        customBorder: shape,
+        onTap: disabled ? null : () => _tapDay(day),
+        child: Center(
+          child: Text('${day.day}', style: AppText.sans(size: 13, weight: FontWeight.w700, color: fg)),
         ),
       ),
     );

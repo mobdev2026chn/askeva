@@ -264,6 +264,8 @@ class EmployeePerformanceDto {
   }
 }
 
+/// One row of the dashboard's `companyAnalytics` (Company Analytics and
+/// Detailed Company Performance on my.askeva.io).
 class CompanyPerformanceDto {
   final String company;
   final int leads;
@@ -271,6 +273,9 @@ class CompanyPerformanceDto {
   final double conversionRate;
   final double value;
   final int agentCount;
+  final int sourceCount;
+  final double avgValue;
+  final List<String> assignedAgents;
 
   CompanyPerformanceDto({
     required this.company,
@@ -279,16 +284,24 @@ class CompanyPerformanceDto {
     required this.conversionRate,
     required this.value,
     required this.agentCount,
+    this.sourceCount = 0,
+    this.avgValue = 0,
+    this.assignedAgents = const [],
   });
 
   factory CompanyPerformanceDto.fromJson(Map<String, dynamic> j) {
+    num n(dynamic v) => v is num ? v : num.tryParse('${v ?? ''}') ?? 0;
+    final agents = j['assignedAgents'];
     return CompanyPerformanceDto(
       company: (j['company'] ?? '').toString(),
-      leads: (j['leads'] as num?)?.toInt() ?? 0,
-      converted: (j['converted'] as num?)?.toInt() ?? 0,
-      conversionRate: (j['conversionRate'] as num?)?.toDouble() ?? 0.0,
-      value: (j['value'] as num?)?.toDouble() ?? 0.0,
-      agentCount: (j['agentCount'] as num?)?.toInt() ?? 0,
+      leads: n(j['leads']).toInt(),
+      converted: n(j['converted']).toInt(),
+      conversionRate: n(j['conversionRate']).toDouble(),
+      value: n(j['value']).toDouble(),
+      agentCount: n(j['agentCount']).toInt(),
+      sourceCount: n(j['sourceCount']).toInt(),
+      avgValue: n(j['avgValue']).toDouble(),
+      assignedAgents: agents is List ? agents.map((a) => '$a'.trim()).where((a) => a.isNotEmpty).toList() : const [],
     );
   }
 }
@@ -894,6 +907,12 @@ class TicketDto {
   final String? wpriority;
   final String? rawPriority;
 
+  /// The ticket's description (used by Export, as on the web).
+  final String description;
+
+  /// The customer's company (`companyName`).
+  final String company;
+
   TicketDto({
     required this.dbId,
     required this.id,
@@ -910,6 +929,8 @@ class TicketDto {
     this.isSpam = false,
     this.wpriority,
     this.rawPriority,
+    this.description = '',
+    this.company = '',
   });
 
   static String _name(dynamic v) {
@@ -944,17 +965,20 @@ class TicketDto {
       return v.toString();
     }
 
+    // The web shows and groups the stored status as it is: only its
+    // spelling is made canonical here ("complete"/"Completed" → "Complete").
     final rawStr = extract(rawStatus).trim();
     final wStr = extract(wStatus).trim();
-    final s = (rawStr.isNotEmpty ? rawStr : (wStr.isNotEmpty ? wStr : 'assigned')).toLowerCase();
+    final raw = rawStr.isNotEmpty ? rawStr : (wStr.isNotEmpty ? wStr : 'Assigned');
+    final s = raw.toLowerCase().replaceAll(RegExp(r'[\s_]+'), ' ');
 
-    if (s == 'complete' || s == 'completed' || s == 'resolved' || s.contains('complete') || s.contains('resolve')) return 'Completed';
-    if (s == 'awaiting' || s == 'awaiting customer response' || s.contains('awaiting')) return 'Awaiting Customer Response';
-    if (s == 'inprogress' || s == 'in progress' || s == 'in_progress' || s.contains('progress')) return 'In Progress';
-    if (s == 'assigned' || s.contains('assign')) return 'Assigned';
-    if (s == 'pending' || s.contains('pend')) return 'Pending';
-    if (s == 'reopened' || s.contains('reopen')) return 'Reopened';
-    return 'Assigned';
+    if (s == 'complete' || s == 'completed') return 'Complete';
+    if (s == 'awaiting' || s == 'awaiting customer response' || s == 'awaiting customer') return 'Awaiting Customer Response';
+    if (s == 'inprogress' || s == 'in progress') return 'In Progress';
+    if (s == 'assigned') return 'Assigned';
+    if (s == 'pending') return 'Pending';
+    if (s == 'reopened' || s == 'reopen') return 'Reopened';
+    return raw;
   }
 
   factory TicketDto.fromJson(Map<String, dynamic> j) {
@@ -964,7 +988,8 @@ class TicketDto {
       customer: _name(j['customer'] ?? j['customerName'] ?? j['lead'] ?? j['contact']),
       mobile: (j['mobile'] ?? j['customerMobile'] ?? j['mobileNumber'] ?? j['number'] ?? '').toString(),
       agent: _name(j['assignedAgent'] ?? j['agent'] ?? j['assignedTo'] ?? j['agentEmail']),
-      department: _name(j['department'] ?? j['department_field']),
+      // The web reads the ticket's department from `department_field`.
+      department: _name(j['department_field'] ?? j['department']),
       subject: (j['subject'] ?? j['title'] ?? '').toString(),
       priority: _normalizePriority(j['wpriority'], j['priority']),
       status: _normalizeStatus(j['wstatus'] ?? j['workStatus'], j['status'] ?? j['ticketStatus'] ?? j['status_field']),
@@ -974,6 +999,8 @@ class TicketDto {
       isSpam: j['isSpam'] == true,
       wpriority: j['wpriority']?.toString(),
       rawPriority: j['priority']?.toString(),
+      description: (j['description'] ?? '').toString(),
+      company: (j['companyName'] ?? j['company'] ?? '').toString(),
     );
   }
 
@@ -1172,6 +1199,10 @@ class TemplateDto {
 
   final DateTime? createdAt;
 
+  /// The template exactly as the server sent it. Some settings (appointment
+  /// alerts) store the whole template object, as the web does.
+  final Map<String, dynamic> raw;
+
   TemplateDto({
     required this.id,
     required this.name,
@@ -1182,6 +1213,7 @@ class TemplateDto {
     required this.variables,
     this.actions = const [],
     this.createdAt,
+    this.raw = const {},
   });
 
   bool get needsMedia => const ['image', 'video', 'file'].contains(headerType.toLowerCase());
@@ -1284,6 +1316,7 @@ class TemplateDto {
       variables: vars,
       actions: actionsList,
       createdAt: created,
+      raw: Map<String, dynamic>.from(j),
     );
   }
 }
@@ -1468,7 +1501,9 @@ class UnsubscribedContactDto {
       contactNumber: (json['contactNumber'] ?? json['number'] ?? json['userNumber'] ?? json['mobileNumber'] ?? json['phone'] ?? '').toString().trim(),
       unsubscribed: json['unsubscribed'] == true,
       isBlocked: json['isBlocked'] == true,
-      lastMessageTime: DateTime.tryParse((json['lastMessageTime'] ?? json['blockedAt'] ?? json['updatedAt'] ?? json['createdAt'] ?? '').toString()),
+      lastMessageTime: _parseFlexibleDate(
+        json['lastMessageTime'] ?? json['blockedAt'] ?? json['updatedAt'] ?? json['createdAt'],
+      ),
     );
   }
 }

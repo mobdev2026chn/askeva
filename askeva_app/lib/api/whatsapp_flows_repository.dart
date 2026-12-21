@@ -59,10 +59,13 @@ class WhatsAppFlowDto {
 /// Parses the many timestamp shapes the backend may emit: ISO strings,
 /// epoch seconds/milliseconds, Mongo extended JSON ({$date: ...}), and
 /// 'DD/MM/YYYY hh:mm AM' style strings.
-DateTime? _parseAnyDate(dynamic raw) {
+DateTime? _parseAnyDate(dynamic raw) => parseFlowDate(raw);
+
+/// The same parser, for other screens that show a flow's response time.
+DateTime? parseFlowDate(dynamic raw) {
   if (raw == null) return null;
   if (raw is DateTime) return raw;
-  if (raw is Map) return _parseAnyDate(raw[r'$date'] ?? raw['date'] ?? raw['value']);
+  if (raw is Map) return parseFlowDate(raw[r'$date'] ?? raw['date'] ?? raw['value']);
   if (raw is num) {
     final n = raw.toInt();
     if (n <= 0) return null;

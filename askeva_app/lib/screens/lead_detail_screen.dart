@@ -2,59 +2,58 @@ import 'package:flutter/material.dart';
 
 import '../api/app_scope.dart';
 import '../api/dto.dart';
+import '../api/lead_custom_fields.dart';
+import '../data/models.dart' show LeadStatusX;
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
+import '../widgets/list_pager.dart';
 import '../widgets/conversation_launch.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, kNotificationUnreadCount;
 import '../widgets/leads_extra.dart';
 import '../widgets/leads_sheets.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
+import 'catalog_orders_screen.dart' show saveExportFile;
 import 'detail_screens.dart';
 
-/// Shared back-header scaffold for detail screens.
+//// Shared back-header scaffold for detail screens: the new UI's green
+/// header bar (back, title, actions) over the page background.
 class _DetailScaffold extends StatelessWidget {
   final String title;
   final Widget body;
   final Widget? bottom;
-  final Color? headerBgColor;
-  final Color? headerTextColor;
   final List<Widget>? actions;
   const _DetailScaffold({
     required this.title,
     required this.body,
     this.bottom,
-    this.headerBgColor,
-    this.headerTextColor,
     this.actions,
   });
 
   @override
   Widget build(BuildContext context) {
-    final topPad = MediaQuery.of(context).padding.top;
-    final bg = headerBgColor ?? AppColors.surface;
-    final fg = headerTextColor ?? AppColors.ink;
+    final mq = MediaQuery.of(context);
     return AnnotatedRegion(
-      value: bg == AppColors.surface ? AppTheme.statusDark : AppTheme.statusLight,
+      value: AppTheme.statusLight,
       child: Scaffold(
         backgroundColor: AppColors.surface2,
         body: Column(
           children: [
-            Container(
-              width: double.infinity,
-              color: bg,
-              padding: EdgeInsets.fromLTRB(6, topPad + 8, 16, 14),
-              child: Row(
-                children: [
-                  IconButton(onPressed: () => Navigator.of(context).pop(), icon: Icon(Icons.chevron_left_rounded, size: 28, color: fg)),
-                  Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 18, weight: FontWeight.w800, color: fg))),
-                  if (actions != null) ...actions!,
-                ],
+            GreenHeaderBar(
+              title: title,
+              headerArt: HeaderArtKind.leads,
+              overlap: false,
+              leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: () => Navigator.of(context).pop()),
+              actions: actions ?? const [],
+            ),
+            Expanded(
+              child: MediaQuery(
+                data: mq.copyWith(padding: mq.padding.copyWith(top: 0)),
+                child: body,
               ),
             ),
-            if (bg == AppColors.surface) const Divider(height: 1, color: AppColors.line),
-            Expanded(child: body),
             if (bottom != null) bottom!,
           ],
         ),
@@ -63,9 +62,55 @@ class _DetailScaffold extends StatelessWidget {
   }
 }
 
+/// `card()` with a heading and `kv()` rows (hairline between rows).
+class _KvCard extends StatelessWidget {
+  final String title;
+  final List<(String, String?, Widget?)> rows;
+  const _KvCard({required this.title, required this.rows});
+
+  @override
+  Widget build(BuildContext context) {
+    return AppCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(title, style: AppText.display(size: 15, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+          const SizedBox(height: 4),
+          for (var i = 0; i < rows.length; i++)
+            ProtoKV(rows[i].$1, value: rows[i].$2, valueWidget: rows[i].$3, last: i == rows.length - 1),
+        ],
+      ),
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Lead Details
 // ---------------------------------------------------------------------------
+
+/// Description History as the web downloads it: `S.No,Date & Time,Description`,
+/// the time local as YYYY-MM-DD HH:mm:ss, the description quoted.
+String descriptionHistoryCsv(List<Map<String, dynamic>> history) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  String when(Map<String, dynamic> h) {
+    final d = DateTime.tryParse(h['createdAt']?.toString() ?? '')?.toLocal();
+    if (d == null) return (h['dateTime'] ?? '').toString();
+    return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}:${two(d.second)}';
+  }
+
+  return [
+    'S.No,Date & Time,Description',
+    for (var i = 0; i < history.length; i++)
+      '${i + 1},${when(history[i])},"${(history[i]['description'] ?? '').toString().replaceAll('"', '""')}"',
+  ].join('\n');
+}
+
+/// `Description_History_<lead name>.csv`, safe to use as a file name.
+String descriptionHistoryFileName(String leadName) {
+  final safe = leadName.trim().replaceAll(RegExp(r'[\\/:*?"<>|\r\n]+'), '_');
+  return safe.isEmpty ? 'Description_History.csv' : 'Description_History_$safe.csv';
+}
 
 class LeadDetailScreen extends StatefulWidget {
   final LeadDto lead;
@@ -77,6 +122,8 @@ class LeadDetailScreen extends StatefulWidget {
 
 class _LeadDetailScreenState extends State<LeadDetailScreen> {
   late LeadDto _currentLead;
+  /// GET /lead-configuration leadFields — names the lead's custom fields.
+  List<Map<String, dynamic>> _leadFields = const [];
   List<Map<String, dynamic>> _auditLogs = [];
   bool _loadingLogs = true;
   bool _isLoading = false;
@@ -88,6 +135,7 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
     _currentLead = widget.lead;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _reloadLead();
+      _loadLeadFields();
       _loadLogs();
       _markLeadNotificationsRead();
     });
@@ -131,6 +179,26 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
         });
       }
     } catch (_) {}
+  }
+
+  Future<void> _loadLeadFields() async {
+    try {
+      final fields = await AppScope.of(context).leads.fetchLeadFields();
+      if (mounted) setState(() => _leadFields = fields);
+    } catch (_) {}
+  }
+
+  Future<void> _downloadDescriptionHistory(List<Map<String, dynamic>> history) async {
+    if (history.isEmpty) {
+      appToast(context, 'No records available to download');
+      return;
+    }
+    await saveExportFile(
+      context: context,
+      filename: descriptionHistoryFileName(_currentLead.name),
+      content: descriptionHistoryCsv(history),
+      savedLabel: 'Description history saved',
+    );
   }
 
   Future<void> _loadLogs() async {
@@ -221,7 +289,8 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
   String _formatDateTime(dynamic dtVal) {
     if (dtVal == null) return '—';
     try {
-      final dt = dtVal is DateTime ? dtVal : DateTime.parse(dtVal.toString());
+      // The server sends UTC ("…Z"); show it in the phone's time zone.
+      final dt = (dtVal is DateTime ? dtVal : DateTime.parse(dtVal.toString())).toLocal();
       return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
     } catch (_) {
       return dtVal.toString();
@@ -269,109 +338,65 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
     await openConversationByNumber(context, name: display, number: number, isHistory: isHistory);
   }
 
-  Widget _sectionHeader(IconData icon, String title) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 20, bottom: 8),
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: Theme.of(context).colorScheme.secondary),
-          const SizedBox(width: 8),
-          Text(title, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
-        ],
-      ),
-    );
-  }
-
-  Widget _historyRow(String sNo, String dateTime, String description, {bool first = false}) {
-    return Container(
-      decoration: BoxDecoration(border: first ? null : const Border(top: BorderSide(color: AppColors.surface3))),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('S.No: $sNo', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-              Text(dateTime, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink4)),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(description, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink)),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final display = _currentLead.name.isEmpty ? (_currentLead.mobile.isEmpty ? 'Unknown' : _currentLead.mobile) : _currentLead.name;
+    final st = _currentLead.status;
+    final customFields = leadCustomFieldValues(_leadFields, _currentLead.rawJson);
+    final statusPill = ProtoPill(st.label.toUpperCase(), pal: (st.bg, st.fg), dot: true);
     return _DetailScaffold(
       title: 'Profile Details',
       actions: [
-        IconButton(
-          tooltip: 'Access Chat',
-          onPressed: _openingChat ? null : _openAccessChat,
-          icon: _openingChat
-              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen))
-              : const Icon(Icons.chat_bubble_outline_rounded, color: AppColors.evaGreen),
-        ),
+        _openingChat
+            ? const SizedBox(width: 44, height: 44, child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))))
+            : GlassIconButton(icon: Icons.chat_bubble_outline_rounded, tooltip: 'Access Chat', onTap: _openAccessChat),
       ],
       bottom: Container(
-        color: AppColors.surface,
-        padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(context).padding.bottom + 14),
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          border: Border(top: BorderSide(color: AppColors.line2)),
+        ),
+        padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(context).padding.bottom + 18),
         child: Row(
           children: [
             Expanded(
               flex: 2,
-              child: DecoratedBox(
-                decoration: BoxDecoration(gradient: AppColors.evaGradient, borderRadius: BorderRadius.circular(13)),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(13),
-                    onTap: _isLoading ? null : () async {
-                      final ok = await showDialog<bool>(
-                        context: context,
-                        builder: (ctx) => AlertDialog(
-                          title: Text('Convert to Customer', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-                          content: Text('Are you sure you want to convert this lead to a customer? This will also remove the current agent assignment.', style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2)),
-                          actions: [
-                            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                            TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text('Convert', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Theme.of(context).colorScheme.primary))),
-                          ],
-                        ),
-                      );
-                      if (ok != true) return;
-                      setState(() => _isLoading = true);
-                      try {
-                        await AppScope.of(context).leads.convertLead(_currentLead.id);
-                        if (!mounted) return;
-                        appToast(context, 'Converted to customer', isSuccess: true);
-                        Navigator.of(context).pop(true);
-                      } catch (e) {
-                        if (!mounted) return;
-                        appToast(context, e.toString().replaceFirst('Exception: ', ''), isError: true);
-                      } finally {
-                        if (mounted) setState(() => _isLoading = false);
-                      }
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 15),
-                      child: Center(
-                        child: _isLoading 
-                          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                          : Text('Convert as customer', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-                      ),
+              child: ProtoButton(
+                'Convert as customer',
+                busy: _isLoading,
+                onTap: _isLoading ? null : () async {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => protoConfirmDialog(
+                      title: 'Convert to Customer',
+                      text: 'Are you sure you want to convert this lead to a customer? This will also remove the current agent assignment.',
+                      cancelLabel: 'Cancel',
+                      onCancel: () => Navigator.of(ctx).pop(false),
+                      okLabel: 'Convert',
+                      onOk: () => Navigator.of(ctx).pop(true),
                     ),
-                  ),
-                ),
+                  );
+                  if (ok != true) return;
+                  setState(() => _isLoading = true);
+                  try {
+                    await AppScope.of(context).leads.convertLead(_currentLead.id);
+                    if (!mounted) return;
+                    appToast(context, 'Converted to customer', isSuccess: true);
+                    Navigator.of(context).pop(true);
+                  } catch (e) {
+                    if (!mounted) return;
+                    appToast(context, e.toString().replaceFirst('Exception: ', ''), isError: true);
+                  } finally {
+                    if (mounted) setState(() => _isLoading = false);
+                  }
+                },
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 8),
             Expanded(
-              child: OutlinedButton(
-                onPressed: () {
+              child: ProtoButton.outline(
+                'Edit lead',
+                onTap: () {
                   showLeadForm(
                     context,
                     lead: _currentLead,
@@ -385,27 +410,36 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
                     }
                   });
                 },
-                style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 15), side: const BorderSide(color: AppColors.line), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13))),
-                child: Text('Edit lead', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
               ),
             ),
           ],
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
         children: [
           Row(
             children: [
-              InitialsAvatar(initials: _initials(display), color: avatarColorFor(display), size: 52, radius: 15),
-              const SizedBox(width: 14),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(display, style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-                  const SizedBox(height: 6),
-                  StatusPill(status: _currentLead.status),
-                ],
+              InitialsAvatar(initials: _initials(display), color: avatarColorFor(display), size: 52, radius: 26),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(display, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+                    const SizedBox(height: 4),
+                    // the prototype's pill spans the name column
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(color: st.bg, borderRadius: BorderRadius.circular(999)),
+                      child: Row(children: [
+                        Container(width: 6, height: 6, decoration: BoxDecoration(color: st.fg, shape: BoxShape.circle)),
+                        const SizedBox(width: 4),
+                        Text(st.label.toUpperCase(), style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: st.fg)),
+                      ]),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -414,97 +448,110 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
           // Access Chat (same conversation UI as Chats: Intervene for live
           // chats, Send Template for history/expired ones)
           AppCard(
-            padding: EdgeInsets.zero,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: _openingChat ? null : _openAccessChat,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                child: Row(
-                  children: [
-                    const Icon(Icons.chat_bubble_outline_rounded, size: 18, color: AppColors.evaGreen),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text('Access Chat', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-                    ),
-                    if (_openingChat)
-                      const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen))
-                    else
-                      const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.ink3),
-                  ],
+            padding: const EdgeInsets.all(14),
+            onTap: _openingChat ? null : _openAccessChat,
+            child: Row(
+              children: [
+                const ProtoTile(Icons.chat_bubble_outline_rounded, size: 38, pal: (AppColors.evaGreen50, AppColors.evaGreen)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text('Access Chat', style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
                 ),
-              ),
+                if (_openingChat)
+                  const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen))
+                else
+                  const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.ink3),
+              ],
             ),
           ),
+          const SizedBox(height: 12),
 
           // 1. Basic Information
-          _sectionHeader(Icons.person_outline_rounded, 'Basic Information'),
-          AppCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                _infoRow(Icons.account_circle_outlined, 'Name', _currentLead.name.isEmpty ? '—' : _currentLead.name, first: true),
-                _infoRow(Icons.phone_outlined, 'Mobile', _currentLead.mobile.isEmpty ? '—' : (_currentLead.countryCode.isNotEmpty ? '+${_currentLead.countryCode} ${_currentLead.mobile}' : _currentLead.mobile)),
-                if (_currentLead.company.isNotEmpty) _infoRow(Icons.business_outlined, 'Company', _currentLead.company),
-                if (_currentLead.email.isNotEmpty) _infoRow(Icons.email_outlined, 'Email', _currentLead.email),
-                if (_currentLead.website.isNotEmpty) _infoRow(Icons.language_rounded, 'Website', _currentLead.website),
-                if (_currentLead.tags.isNotEmpty) _infoRow(Icons.sell_outlined, 'Tags', _currentLead.tags.join(', ')),
-              ],
-            ),
-          ),
-          
+          _KvCard(title: 'Basic Information', rows: [
+            ('Name', _currentLead.name.isEmpty ? '—' : _currentLead.name, null),
+            ('Mobile', _currentLead.mobile.isEmpty ? '—' : (_currentLead.countryCode.isNotEmpty ? '+${_currentLead.countryCode} ${_currentLead.mobile}' : _currentLead.mobile), null),
+            if (_currentLead.company.isNotEmpty) ('Company', _currentLead.company, null),
+            if (_currentLead.email.isNotEmpty) ('Email', _currentLead.email, null),
+            if (_currentLead.website.isNotEmpty) ('Website', _currentLead.website, null),
+            if (_currentLead.tags.isNotEmpty) ('Tags', _currentLead.tags.join(', '), null),
+          ]),
+          const SizedBox(height: 12),
+
           // 2. Lead Details
-          _sectionHeader(Icons.assignment_outlined, 'Lead Details'),
-          AppCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                _infoRow(Icons.calendar_today_rounded, 'Created At', _formatDateTime(_currentLead.createdAt), first: true),
-                _infoRow(Icons.public_rounded, 'Source', _currentLead.source.isEmpty ? 'User Initiated - Whatsapp' : _currentLead.source),
-                _infoRow(Icons.label_outline_rounded, 'Status', null, statusChild: StatusPill(status: _currentLead.status)),
-                _infoRow(Icons.person_pin_rounded, 'Assigned', _currentLead.assignedTo ?? 'Unassigned'),
-                if (_currentLead.position.isNotEmpty) _infoRow(Icons.shopping_bag_outlined, 'Product', _currentLead.position),
-                if (_currentLead.value != null) _infoRow(Icons.payments_outlined, 'Lead Value', '₹${_currentLead.value!.toInt()}'),
-              ],
-            ),
-          ),
-          
+          _KvCard(title: 'Lead Details', rows: [
+            ('Created At', _formatDateTime(_currentLead.createdAt), null),
+            ('Source', _currentLead.source.isEmpty ? 'User Initiated - Whatsapp' : _currentLead.source, null),
+            ('Status', null, statusPill),
+            ('Assigned', _currentLead.assignedTo ?? 'Unassigned', null),
+            if (_currentLead.position.isNotEmpty) ('Product', _currentLead.position, null),
+            if (_currentLead.value != null) ('Lead Value', '₹${_currentLead.value!.toInt()}', null),
+          ]),
+          const SizedBox(height: 12),
+
           // 3. Additional Information
-          _sectionHeader(Icons.push_pin_outlined, 'Additional Information'),
-          AppCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                _infoRow(Icons.description_outlined, 'Description', _currentLead.description.isEmpty ? '—' : _currentLead.description, first: true),
-                if (_currentLead.address.isNotEmpty) _infoRow(Icons.location_on_outlined, 'Address', _currentLead.address),
-                if (_currentLead.country.isNotEmpty) _infoRow(Icons.flag_outlined, 'Country', _currentLead.country),
-                if (_currentLead.city.isNotEmpty) _infoRow(Icons.location_city_rounded, 'City', _currentLead.city),
-              ],
-            ),
-          ),
-          
-          // 4. Description History
-          _sectionHeader(Icons.book_outlined, 'Description History'),
+          _KvCard(title: 'Additional Information', rows: [
+            ('Description', _currentLead.description.isEmpty ? '—' : _currentLead.description, null),
+            if (_currentLead.address.isNotEmpty) ('Address', _currentLead.address, null),
+            if (_currentLead.country.isNotEmpty) ('Country', _currentLead.country, null),
+            if (_currentLead.city.isNotEmpty) ('City', _currentLead.city, null),
+          ]),
+          const SizedBox(height: 12),
+
+          // 4. Custom Fields — only when the lead has values, as on the web
+          if (customFields.isNotEmpty) ...[
+            _KvCard(title: 'Custom Fields', rows: [
+              for (final f in customFields) (f.name, f.value, null),
+            ]),
+            const SizedBox(height: 12),
+          ],
+
+          // 5. Description History
           Builder(
             builder: (context) {
               final history = _getDescriptionHistory();
-              if (history.isEmpty) {
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text('No description changes recorded', style: AppText.poppins(size: 12, color: AppColors.ink4)),
-                );
-              }
               return AppCard(
-                padding: EdgeInsets.zero,
+                padding: const EdgeInsets.all(16),
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (int i = 0; i < history.length; i++)
-                      _historyRow(
-                        '${i + 1}',
-                        history[i]['dateTime'] ?? '—',
-                        history[i]['description'] ?? '—',
-                        first: i == 0,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text('Description History', style: AppText.display(size: 15, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+                        ),
+                        Tooltip(
+                          message: 'Download Description History',
+                          child: Material(
+                            color: AppColors.evaGreen50,
+                            shape: const CircleBorder(),
+                            child: InkWell(
+                              onTap: () => _downloadDescriptionHistory(history),
+                              customBorder: const CircleBorder(),
+                              child: const SizedBox(width: 36, height: 36, child: Icon(Icons.download_rounded, size: 18, color: AppColors.evaGreen)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    if (history.isEmpty)
+                      Text('No description changes recorded', style: ProtoText.t3())
+                    else
+                      for (int i = 0; i < history.length; i++)
+                        Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          decoration: BoxDecoration(
+                            border: i == history.length - 1 ? null : const Border(bottom: BorderSide(color: AppColors.line2)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('S.No: ${i + 1} · ${history[i]['dateTime'] ?? '—'}', style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink3)),
+                              const SizedBox(height: 2),
+                              Text(history[i]['description'] ?? '—', style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink)),
+                            ],
+                          ),
+                        ),
                   ],
                 ),
               );
@@ -514,33 +561,7 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
       ),
     );
   }
-
-  Widget _infoRow(IconData icon, String k, String? v, {Widget? statusChild, bool first = false}) {
-    return Container(
-      decoration: BoxDecoration(border: first ? null : const Border(top: BorderSide(color: AppColors.surface3))),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: AppColors.ink3),
-          const SizedBox(width: 12),
-          Text(k, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: statusChild ??
-                  Text(v ?? '—', maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
-
-// ---------------------------------------------------------------------------
-// Customer Details
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Customer Details
@@ -559,6 +580,23 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
   bool _loading = true;
   List<AppointmentDto> _appointments = [];
   List<TicketDto> _tickets = [];
+
+  // Pages, as the web's tables: 10 a page to start, per tab.
+  int _aptPage = 1;
+  int _aptPageSize = 10;
+  int _tktPage = 1;
+  int _tktPageSize = 10;
+  final _tabsKey = GlobalKey();
+
+  /// Changes page (or page size) and brings the list's top back into view,
+  /// so the new page is read from its first card.
+  void _turnPage(VoidCallback change) {
+    setState(change);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _tabsKey.currentContext;
+      if (ctx != null && ctx.mounted) Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+    });
+  }
 
   @override
   void initState() {
@@ -614,6 +652,8 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
         setState(() {
           _appointments = customerApts;
           _tickets = customerTkts;
+          _aptPage = _aptPage.clamp(1, pagerPageCount(customerApts.length, _aptPageSize));
+          _tktPage = _tktPage.clamp(1, pagerPageCount(customerTkts.length, _tktPageSize));
           _loading = false;
         });
       }
@@ -627,16 +667,15 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
     final c = widget.lead;
     final name = c.name.isEmpty ? 'Unknown' : c.name;
     String conv(DateTime? d) => d == null ? '—' : '${d.day.toString().padLeft(2, '0')}-${d.month.toString().padLeft(2, '0')}-${d.year} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    Widget pair(Widget a, Widget b) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: a), const SizedBox(width: 10), Expanded(child: b)]);
 
     return _DetailScaffold(
       title: 'Customer Details',
-      headerBgColor: Theme.of(context).primaryColor,
-      headerTextColor: Colors.white,
       actions: [
-        IconButton(
+        GlassIconButton(
+          icon: Icons.sync_rounded,
           tooltip: 'Refresh',
-          icon: const Icon(Icons.refresh_rounded, color: Colors.white),
-          onPressed: () {
+          onTap: () {
             _loadCustomerData();
             appToast(context, 'Refreshing customer details...');
           },
@@ -650,80 +689,78 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
         },
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: [
-            // Customer Details Info Card
+            // Customer Details Info Card (`.grid2` of label / value)
             AppCard(
+              padding: const EdgeInsets.all(14),
               child: Column(
                 children: [
-                  Row(children: [
-                    Expanded(child: _kv('Name', name)),
-                    Expanded(child: _kv('Company', c.company.isEmpty ? 'N/A' : c.company)),
-                  ]),
-                  const SizedBox(height: 16),
-                  Row(children: [
-                    Expanded(child: _kv('Email', c.email.isEmpty ? 'N/A' : c.email)),
-                    Expanded(child: _kv('Mobile', c.mobile.isEmpty ? 'N/A' : '+91 ${c.mobile}')),
-                  ]),
-                  const SizedBox(height: 16),
-                  Row(children: [
-                    Expanded(child: _kv('Conversion Date', conv(c.createdAt))),
-                    Expanded(child: _kv('Lead Closed By', c.assignedTo ?? 'Unassigned')),
-                  ]),
-                  const SizedBox(height: 16),
-                  Row(children: [
-                    Expanded(child: _kv('Source', c.source.isEmpty ? 'Chat-Sync' : c.source)),
-                    Expanded(child: _kv('Status', '', statusChild: Row(children: [
-                      Icon(Icons.check_rounded, size: 15, color: Theme.of(context).colorScheme.secondary),
-                      const SizedBox(width: 5),
-                      Text('Converted', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Theme.of(context).colorScheme.secondary)),
-                    ]))),
-                  ]),
+                  pair(_kv('Name', name), _kv('Company', c.company.isEmpty ? 'N/A' : c.company)),
+                  const SizedBox(height: 10),
+                  pair(_kv('Email', c.email.isEmpty ? 'N/A' : c.email), _kv('Mobile', c.mobile.isEmpty ? 'N/A' : '+91 ${c.mobile}')),
+                  const SizedBox(height: 10),
+                  pair(_kv('Conversion Date', conv(c.createdAt)), _kv('Lead Closed By', c.assignedTo ?? 'Unassigned')),
+                  const SizedBox(height: 10),
+                  pair(
+                    _kv('Source', c.source.isEmpty ? 'Chat-Sync' : c.source),
+                    _kv('Status', '', statusChild: Text('✓ Converted', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark))),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
 
-            // Tabs: Appointments & Ticketing
+            // Tabs: Appointments & Ticketing (`.ltabs`)
             SingleChildScrollView(
+              key: _tabsKey,
               scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 18),
               child: Row(children: [
                 _tabBtn('Appointments (${_appointments.length})', 0),
-                const SizedBox(width: 24),
+                const SizedBox(width: 18),
                 _tabBtn('Ticketing (${_tickets.length})', 1),
               ]),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
 
             // Content Area
             if (_loading)
               const SkeletonCards(count: 3, padding: EdgeInsets.zero)
             else if (_tab == 0) ...[
               if (_appointments.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 40),
-                  child: Center(
-                    child: Text(
-                      'No appointments for this customer.',
-                      style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3),
-                    ),
-                  ),
-                )
-              else
-                ..._appointments.map(_appointmentCard),
+                const ProtoEmptyState(icon: Icons.calendar_today_outlined, title: 'No appointments for this customer.')
+              else ...[
+                ...pageSlice(_appointments, _aptPage, _aptPageSize).map(_appointmentCard),
+                ListPager(
+                  total: _appointments.length,
+                  page: _aptPage,
+                  pageSize: _aptPageSize,
+                  noun: 'appointments',
+                  onPage: (p) => _turnPage(() => _aptPage = p),
+                  onPageSize: (n) => _turnPage(() {
+                    _aptPageSize = n;
+                    _aptPage = 1;
+                  }),
+                ),
+              ],
             ] else ...[
               if (_tickets.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 40),
-                  child: Center(
-                    child: Text(
-                      'No tickets for this customer.',
-                      style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3),
-                    ),
-                  ),
-                )
-              else
-                ..._tickets.map(_ticketCard),
+                const ProtoEmptyState(icon: Icons.confirmation_number_outlined, title: 'No tickets for this customer.')
+              else ...[
+                ...pageSlice(_tickets, _tktPage, _tktPageSize).map(_ticketCard),
+                ListPager(
+                  total: _tickets.length,
+                  page: _tktPage,
+                  pageSize: _tktPageSize,
+                  noun: 'tickets',
+                  onPage: (p) => _turnPage(() => _tktPage = p),
+                  onPageSize: (n) => _turnPage(() {
+                    _tktPageSize = n;
+                    _tktPage = 1;
+                  }),
+                ),
+              ],
             ],
           ],
         ),
@@ -737,15 +774,15 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
     final isCancelled = apt.status.toLowerCase() == 'cancelled';
     final isRescheduled = apt.status.toLowerCase() == 'rescheduled';
     final statusText = isCompleted ? 'Completed' : (isCancelled ? 'Cancelled' : (isRescheduled ? 'Rescheduled' : (apt.status.isEmpty ? 'Current' : apt.status)));
-    final statusColor = isCompleted ? AppColors.evaGreenDeep : (isCancelled ? Colors.red : (isRescheduled ? const Color(0xFFF59E0B) : AppColors.evaGreenDeep));
-    final statusBg = isCompleted ? AppColors.evaGreen50 : (isCancelled ? Colors.red.shade50 : (isRescheduled ? const Color(0xFFFFFBEB) : AppColors.evaGreen50));
+    final statusPal = isCompleted ? ProtoPal.green : (isCancelled ? ProtoPal.red : (isRescheduled ? ProtoPal.amber : ProtoPal.blue));
 
     final isPrepaid = apt.payment.toLowerCase() == 'prepaid';
 
+    // `apptCardMini`
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: AppCard(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(12),
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute(
             builder: (_) => AppointmentDetailScreen(
@@ -761,86 +798,34 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
           children: [
             Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface2,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(code, style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink)),
-                ),
+                ProtoPill(code, pal: ProtoPal.grey),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     apt.name.isEmpty ? widget.lead.name : apt.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                    style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink),
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(12)),
-                  child: Text(statusText, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: statusColor)),
-                ),
+                ProtoPill(statusText, pal: statusPal),
               ],
             ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                const Icon(Icons.medical_services_outlined, size: 14, color: AppColors.ink4),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    apt.department.isEmpty ? 'Consultation' : apt.department,
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3),
-                  ),
-                ),
-                Text(
-                  apt.timing.isEmpty ? '15 mins' : apt.timing,
-                  style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
-                ),
-              ],
+            const SizedBox(height: 4),
+            Text(
+              '${apt.department.isEmpty ? 'Consultation' : apt.department} · ${_formatDate(apt.scheduledAt)} · ${apt.timing.isEmpty ? '15 mins' : apt.timing}',
+              style: ProtoText.t3(),
             ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                const Icon(Icons.calendar_today_rounded, size: 13, color: AppColors.ink4),
-                const SizedBox(width: 6),
-                Text(
-                  _formatDate(apt.scheduledAt),
-                  style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
-                ),
-                const Spacer(),
-                if (apt.payment.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: isPrepaid ? AppColors.evaGreen50 : const Color(0xFFFFFBEB),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      apt.payment,
-                      style: AppText.poppins(
-                        size: 10.5,
-                        weight: FontWeight.w700,
-                        color: isPrepaid ? AppColors.evaGreenDeep : const Color(0xFFD97706),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            if (apt.agent.isNotEmpty) ...[
-              const SizedBox(height: 6),
+            if (apt.payment.isNotEmpty || apt.agent.isNotEmpty) ...[
+              const SizedBox(height: 4),
               Row(
                 children: [
-                  const Icon(Icons.person_outline_rounded, size: 13, color: AppColors.ink4),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Manager: ${apt.agent}',
-                    style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink4),
-                  ),
+                  if (apt.agent.isNotEmpty)
+                    Expanded(child: Text('Manager: ${apt.agent}', maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3()))
+                  else
+                    const Spacer(),
+                  if (apt.payment.isNotEmpty) ProtoPill(apt.payment, pal: isPrepaid ? ProtoPal.green : ProtoPal.amber),
                 ],
               ),
             ],
@@ -851,29 +836,18 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
   }
 
   Widget _ticketCard(TicketDto t) {
-    final statusColor = switch (t.status.toLowerCase()) {
-      'pending' => const Color(0xFFD97706),
-      'resolved' || 'closed' => AppColors.evaGreenDeep,
-      'open' || 'in progress' => const Color(0xFF3B82F6),
-      _ => AppColors.ink3,
-    };
-    final statusBg = switch (t.status.toLowerCase()) {
-      'pending' => const Color(0xFFFFFBEB),
-      'resolved' || 'closed' => AppColors.evaGreen50,
-      'open' || 'in progress' => const Color(0xFFEFF6FF),
-      _ => AppColors.surface2,
+    final statusPal = switch (t.status.toLowerCase()) {
+      'pending' => ProtoPal.amber,
+      'resolved' || 'closed' || 'completed' => ProtoPal.green,
+      'open' || 'in progress' => ProtoPal.blue,
+      _ => ProtoPal.grey,
     };
 
-    final prioColor = switch (t.priority.toLowerCase()) {
-      'high' || 'critical' => Colors.red,
-      'medium' => const Color(0xFFD97706),
-      _ => AppColors.evaGreenDeep,
-    };
-
+    // `ticketCardMini`
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: AppCard(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(12),
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute(
             builder: (_) => TicketDetailScreen(
@@ -890,54 +864,28 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
           children: [
             Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(6)),
-                  child: Text(t.id, style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink)),
-                ),
+                ConstrainedBox(constraints: const BoxConstraints(maxWidth: 110), child: ProtoPill(t.id, pal: ProtoPal.grey)),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     t.customer.isEmpty ? widget.lead.name : t.customer,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                    style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink),
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(12)),
-                  child: Text(t.status, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: statusColor)),
-                ),
+                ProtoPill(t.status, pal: statusPal),
               ],
             ),
             if (t.subject.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(t.subject, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
+              const SizedBox(height: 4),
+              Text(t.subject, style: ProtoText.t2()),
             ],
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Text('Department: ${t.department.isEmpty ? 'OH' : t.department}', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(color: prioColor.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(6)),
-                  child: Text('Priority: ${t.priority}', style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: prioColor)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                const Icon(Icons.access_time_rounded, size: 13, color: AppColors.ink4),
-                const SizedBox(width: 6),
-                Text(_formatDate(t.createdAt), style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink4)),
-                const Spacer(),
-                Text('Assigned: ${t.agent.isEmpty ? 'Unassigned' : t.agent}', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-              ],
-            ),
+            const SizedBox(height: 4),
+            Text('Dept: ${t.department.isEmpty ? 'OH' : t.department} · Priority: ${t.priority}', style: ProtoText.t3()),
+            const SizedBox(height: 2),
+            Text('${_formatDate(t.createdAt)} · Assigned: ${t.agent.isEmpty ? 'Unassigned' : t.agent}', style: ProtoText.t3()),
           ],
         ),
       ),
@@ -947,9 +895,9 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
   Widget _kv(String k, String v, {Widget? statusChild}) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(k, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-          const SizedBox(height: 4),
-          if (statusChild != null) statusChild else Text(v, style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
+          Text(k, style: ProtoText.t3()),
+          const SizedBox(height: 2),
+          if (statusChild != null) statusChild else Text(v, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
         ],
       );
 
@@ -957,11 +905,22 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
     final active = _tab == i;
     return GestureDetector(
       onTap: () => setState(() => _tab = i),
-      child: Column(children: [
-        Text(label, style: AppText.poppins(size: 13.5, weight: active ? FontWeight.w800 : FontWeight.w600, color: active ? Theme.of(context).colorScheme.secondary : AppColors.ink3)),
-        const SizedBox(height: 6),
-        Container(height: 2.5, width: 50, color: active ? Theme.of(context).colorScheme.primary : Colors.transparent),
-      ]),
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 6),
+          Text(label, style: AppText.display(size: 14, weight: FontWeight.w600, letterSpacing: -0.2, color: active ? AppColors.ink : AppColors.ink4)),
+          const SizedBox(height: 7),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            height: 3,
+            width: active ? 28 : 0,
+            decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(3)),
+          ),
+          const SizedBox(height: 3),
+        ],
+      ),
     );
   }
 }

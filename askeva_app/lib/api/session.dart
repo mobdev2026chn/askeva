@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'profile_photo_cache.dart' show profilePhotoUrlOf;
+
 /// Holds the authenticated session (token + user identity) and persists it.
 /// A single instance is created in main() and shared via [SessionScope].
 class Session extends ChangeNotifier {
@@ -13,23 +15,37 @@ class Session extends ChangeNotifier {
   String? role;
   Map<String, dynamic>? profile;
 
+  /// This user's profile photo link from their last session on this phone.
+  /// Kept through logout (per user), so the photo can show the moment they
+  /// log in again, before the profile has loaded.
+  String? rememberedPhotoUrl;
+
   /// `data` of GET /v1/users/userrole — { role, permissions, agentType,
   /// crmAccess } — which decides the sidebar modules and sub-menus.
   Map<String, dynamic>? userRole;
   DateTime? loginAt;
 
-  /// `expirationTime` (epoch seconds) from the login response — the web app
-  /// (my.askeva.io) signs the user out once it has passed. Without one, the
-  /// session lasts until the server rejects the token, as on web.
+  /// `expirationTime` (epoch seconds) of the current access token. It is
+  /// short-lived (about 15 minutes); like the web app (my.askeva.io), an
+  /// expired token is renewed with [refreshToken] rather than ending the
+  /// session.
   DateTime? expiresAt;
+
+  /// `refreshToken` from the login response — the web app posts it to
+  /// /v1/users/refresh-token for a new access token when the old one expires.
+  String? refreshToken;
 
   /// Signed in through the forgot-password OTP: a new password must be set
   /// before the app can be used (the web app's `isForgetPassword`).
   bool isForgetPassword = false;
 
-  bool get isAuthenticated => token != null && token!.isNotEmpty && !isSessionExpired;
+  /// Signed in: a token that is still valid, or an expired one that the
+  /// refresh token can renew.
+  bool get isAuthenticated => token != null && token!.isNotEmpty && (!isSessionExpired || canRefresh);
 
   bool get isSessionExpired => expiresAt != null && DateTime.now().isAfter(expiresAt!);
+
+  bool get canRefresh => refreshToken != null && refreshToken!.isNotEmpty;
 
   static const _kToken = 'auth_token';
   static const _kRoom = 'auth_room_id';
@@ -38,9 +54,16 @@ class Session extends ChangeNotifier {
   static const _kEmail = 'auth_email';
   static const _kRole = 'auth_role';
   static const _kProfile = 'auth_profile_json';
+  static const _kPhotoPrefix = 'profile_photo_url:';
+
+  String? get _photoPrefKey {
+    final who = (email ?? userId ?? username ?? '').trim().toLowerCase();
+    return who.isEmpty ? null : '$_kPhotoPrefix$who';
+  }
   static const _kUserRole = 'auth_user_role_json';
   static const _kLoginAt = 'auth_login_at';
   static const _kExpiresAt = 'auth_expires_at';
+  static const _kRefreshToken = 'auth_refresh_token';
   static const _kForgetPassword = 'auth_is_forget_password';
 
   Future<void> load() async {
@@ -55,6 +78,7 @@ class Session extends ChangeNotifier {
     loginAt = rawLoginAt != null ? DateTime.fromMillisecondsSinceEpoch(rawLoginAt) : null;
     final rawExpiresAt = p.getInt(_kExpiresAt);
     expiresAt = rawExpiresAt != null ? DateTime.fromMillisecondsSinceEpoch(rawExpiresAt) : null;
+    refreshToken = p.getString(_kRefreshToken);
     isForgetPassword = p.getBool(_kForgetPassword) ?? false;
     final rawProf = p.getString(_kProfile);
     if (rawProf != null && rawProf.isNotEmpty) {
@@ -62,13 +86,15 @@ class Session extends ChangeNotifier {
         profile = (jsonDecode(rawProf) as Map).cast<String, dynamic>();
       } catch (_) {}
     }
+    final photoKey = _photoPrefKey;
+    rememberedPhotoUrl = photoKey == null ? null : p.getString(photoKey);
     final rawRole = p.getString(_kUserRole);
     if (rawRole != null && rawRole.isNotEmpty) {
       try {
         userRole = (jsonDecode(rawRole) as Map).cast<String, dynamic>();
       } catch (_) {}
     }
-    if (isSessionExpired) {
+    if (isSessionExpired && !canRefresh) {
       await clear();
       return;
     }
@@ -83,6 +109,7 @@ class Session extends ChangeNotifier {
     String? email,
     String? role,
     DateTime? expiresAt,
+    String? refreshToken,
   }) async {
     this.token = token;
     this.roomId = roomId;
@@ -91,6 +118,7 @@ class Session extends ChangeNotifier {
     this.email = email;
     this.role = role;
     this.expiresAt = expiresAt;
+    this.refreshToken = refreshToken;
     userRole = null; // a fresh login re-fetches its own role
     loginAt = DateTime.now();
 
@@ -102,6 +130,11 @@ class Session extends ChangeNotifier {
       await p.setInt(_kExpiresAt, expiresAt.millisecondsSinceEpoch);
     } else {
       await p.remove(_kExpiresAt);
+    }
+    if (refreshToken != null && refreshToken.isNotEmpty) {
+      await p.setString(_kRefreshToken, refreshToken);
+    } else {
+      await p.remove(_kRefreshToken);
     }
     if (roomId != null && roomId.isNotEmpty) {
       await p.setString(_kRoom, roomId);
@@ -132,7 +165,23 @@ class Session extends ChangeNotifier {
     } else {
       await p.remove(_kRole);
     }
+    final photoKey = _photoPrefKey;
+    rememberedPhotoUrl = photoKey == null ? null : p.getString(photoKey);
     notifyListeners();
+  }
+
+  /// Stores the access token from /v1/users/refresh-token, keeping the rest
+  /// of the session (the web app's `{...loginData, token, expirationTime}`).
+  Future<void> updateToken(String newToken, DateTime? newExpiresAt) async {
+    token = newToken;
+    expiresAt = newExpiresAt;
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_kToken, newToken);
+    if (newExpiresAt != null) {
+      await p.setInt(_kExpiresAt, newExpiresAt.millisecondsSinceEpoch);
+    } else {
+      await p.remove(_kExpiresAt);
+    }
   }
 
   void setProfile(Map<String, dynamic> p) {
@@ -144,6 +193,23 @@ class Session extends ChangeNotifier {
       SharedPreferences.getInstance().then((pref) {
         pref.setString(_kProfile, jsonEncode(profile));
       });
+    }
+    // Remember this user's photo for their next login; forget it when the
+    // server says there's none.
+    final photo = profilePhotoUrlOf(profile);
+    final reported = p.containsKey('profile_picture_url') || p.containsKey('whatsAppDisplayImage');
+    if (photo != null || reported) {
+      rememberedPhotoUrl = photo;
+      final photoKey = _photoPrefKey;
+      if (photoKey != null) {
+        SharedPreferences.getInstance().then((pref) {
+          if (photo != null) {
+            pref.setString(photoKey, photo);
+          } else {
+            pref.remove(photoKey);
+          }
+        });
+      }
     }
     notifyListeners();
   }
@@ -238,13 +304,16 @@ class Session extends ChangeNotifier {
   Future<void> clear() async {
     token = roomId = userId = username = email = role = null;
     profile = null;
+    rememberedPhotoUrl = null; // the saved link stays, for this user's next login
     userRole = null;
     loginAt = null;
     expiresAt = null;
+    refreshToken = null;
     isForgetPassword = false;
     final p = await SharedPreferences.getInstance();
     await p.remove(_kToken);
     await p.remove(_kExpiresAt);
+    await p.remove(_kRefreshToken);
     await p.remove(_kForgetPassword);
     await p.remove(_kUserRole);
     await p.remove(_kRoom);

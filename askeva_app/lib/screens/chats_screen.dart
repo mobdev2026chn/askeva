@@ -9,8 +9,10 @@ import '../shell/app_nav.dart';
 import '../shell/nav_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import '../theme/chat_style.dart';
 import '../widgets/chat_alerts.dart';
 import '../widgets/common.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/conversation_launch.dart';
 import '../widgets/skeleton.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
@@ -141,32 +143,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
     });
   }
 
-  Color _getAvatarColor(String initials) {
-    switch (initials) {
-      case 'AM':
-        return AppColors.evaGreen;
-      case 'PN':
-        return const Color(0xFFEF4444);
-      case 'RD':
-        return const Color(0xFF0EA5E9);
-      case 'SI':
-        return const Color(0xFFF97316);
-      case 'VJ':
-        return const Color(0xFF10B981);
-      default:
-        final hash = initials.hashCode;
-        final colors = [
-          AppColors.evaGreen,
-          const Color(0xFFEF4444),
-          const Color(0xFF0EA5E9),
-          const Color(0xFFF97316),
-          const Color(0xFF10B981),
-          const Color(0xFF8B5CF6),
-        ];
-        return colors[hash % colors.length];
-    }
-  }
-
   void _showSendQrCodeDialog(String deepLinkUrl) {
     List<Map<String, dynamic>> contacts = [];
     bool dialogLoading = true;
@@ -210,117 +186,74 @@ class _ChatsScreenState extends State<ChatsScreen> {
             });
           }
 
-          return AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            contentPadding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
-            content: SizedBox(
-              width: MediaQuery.of(ctx).size.width * 0.85,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Send QR Code',
-                    style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Select whom to send the QR code to',
-                    style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3),
-                  ),
-                  const SizedBox(height: 16),
-                  if (contacts.isEmpty)
-                    const SkeletonList(itemCount: 3, avatarSize: 36, trailing: false)
-                  else
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 220),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: contacts.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 10),
-                        itemBuilder: (c, idx) {
-                          final contact = contacts[idx];
-                          final checked = contact['checked'] == true;
-                          final name = contact['name'] as String;
-                          final initials = contact['initials'] as String;
+          // The prototype's dialog: title, a muted line, the contacts with
+          // check boxes, then Cancel / Send.
+          return ChatDialog(
+            title: 'Send QR Code',
+            children: [
+              Text('Select whom to send the QR code to', style: ProtoText.t2(color: AppColors.ink3)),
+              if (contacts.isEmpty)
+                const SkeletonList(itemCount: 3, avatarSize: 36, trailing: false, dividers: false)
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: contacts.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 2),
+                    itemBuilder: (c, idx) {
+                      final contact = contacts[idx];
+                      final checked = contact['checked'] == true;
+                      final name = contact['name'] as String;
+                      final initials = contact['initials'] as String;
 
-                          return GestureDetector(
-                            onTap: () {
-                              setSt(() {
-                                contact['checked'] = !checked;
-                              });
-                            },
-                            child: Row(
-                              children: [
-                                CircleAvatar(
-                                  radius: 18,
-                                  backgroundColor: _getAvatarColor(initials),
-                                  child: Text(
-                                    initials,
-                                    style: AppText.poppins(size: 12, weight: FontWeight.w800, color: Colors.white),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Text(
-                                    name,
-                                    style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                                  ),
-                                ),
-                                Checkbox(
-                                  value: checked,
-                                  activeColor: AppColors.evaGreen,
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-                                  onChanged: (val) {
-                                    setSt(() {
-                                      contact['checked'] = val == true;
-                                    });
-                                  },
-                                ),
-                              ],
-                            ),
-                          );
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () {
+                          setSt(() {
+                            contact['checked'] = !checked;
+                          });
                         },
-                      ),
-                    ),
-                  const SizedBox(height: 20),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        child: Text(
-                          'Cancel',
-                          style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink3),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                          child: Row(
+                            children: [
+                              ChatAvatar(initials: initials, size: 36),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
+                              ),
+                              const SizedBox(width: 8),
+                              ChatCheckBox(checked: checked),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      ElevatedButton(
-                        onPressed: () {
-                          final selected = contacts.where((c) => c['checked'] == true).toList();
-                          if (selected.isEmpty) {
-                            appToast(ctx, 'Please select at least one contact', isError: true);
-                            return;
-                          }
-                          Navigator.of(ctx).pop();
-                          final names = selected.map((s) => s['name']).join(', ');
-                          appToast(ctx, 'QR code sent successfully to $names');
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        ),
-                        child: Text(
-                          'Send',
-                          style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: Colors.white),
-                        ),
-                      ),
-                    ],
+                      );
+                    },
+                  ),
+                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop()),
+                  const SizedBox(width: 8),
+                  ProtoButton(
+                    'Send',
+                    small: true,
+                    onTap: () {
+                      final selected = contacts.where((c) => c['checked'] == true).toList();
+                      if (selected.isEmpty) {
+                        appToast(ctx, 'Please select at least one contact', isError: true);
+                        return;
+                      }
+                      Navigator.of(ctx).pop();
+                      final names = selected.map((s) => s['name']).join(', ');
+                      appToast(ctx, 'QR code sent successfully to $names');
+                    },
                   ),
                 ],
               ),
-            ),
+            ],
           );
         },
       ),
@@ -769,7 +702,12 @@ class _ChatsScreenState extends State<ChatsScreen> {
         if (mounted) _reload();
       });
     }
-    return GreenHeaderScaffold(
+    // White behind the header and sheet, so the strip the overlapping sheet
+    // leaves at the bottom is white like the list (the prototype's body).
+    return ChatTypeTheme(
+      child: ColoredBox(
+      color: Colors.white,
+      child: GreenHeaderScaffold(
       title: 'Chats',
       onMenu: nav.openDrawer,
       actions: [
@@ -783,18 +721,12 @@ class _ChatsScreenState extends State<ChatsScreen> {
         ),
       ],
 
+      sheetColor: Colors.white,
       sheet: Container(
         color: Colors.white,
         child: Column(
           children: [
-            if (tabs.length > 1) ...[
-              AppTabBar(
-                tabs: [for (final i in tabs) labels[i]],
-                selected: tabs.indexOf(_tab),
-                onChanged: (i) => _setTab(tabs[i]),
-              ),
-              const Divider(height: 1, color: AppColors.line),
-            ],
+            _titleTabs(tabs, labels),
             _searchField(),
             _pills(),
             Expanded(
@@ -808,12 +740,12 @@ class _ChatsScreenState extends State<ChatsScreen> {
                         final shown = _roomsByTab[_tab];
                         // Only the very first load ever shows a skeleton.
                         if (shown == null && _loadError == null) {
-                          return const SkeletonList(itemCount: 10, avatarSize: 48, padding: EdgeInsets.only(top: 8));
+                          return const SkeletonList(itemCount: 10, avatarSize: 46, dividers: false, trailing: false, padding: EdgeInsets.only(top: 4));
                         }
                         if (shown == null) {
                           return _scrollableCenter(
                             Text(_loadError.toString().replaceFirst('Exception: ', ''),
-                                textAlign: TextAlign.center, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                                textAlign: TextAlign.center, style: ProtoText.t2(color: AppColors.ink3)),
                           );
                         }
                         final rooms = shown;
@@ -822,12 +754,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
                         }
                         return ListView.separated(
                           physics: const AlwaysScrollableScrollPhysics(),
-                          padding: const EdgeInsets.fromLTRB(0, 8, 0, 100),
+                          padding: const EdgeInsets.fromLTRB(8, 2, 8, 100),
                           itemCount: rooms.length,
-                          separatorBuilder: (_, __) => const Padding(
-                            padding: EdgeInsets.only(left: 76),
-                            child: Divider(height: 1, color: Color(0xFFEEF1EC)),
-                          ),
+                          separatorBuilder: (_, __) => const SizedBox(height: 2),
                           itemBuilder: (context, i) {
                             final room = rooms[i];
                             final t = room.toThread();
@@ -852,52 +781,123 @@ class _ChatsScreenState extends State<ChatsScreen> {
           ],
         ),
       ),
+      ),
+      ),
     );
   }
 
+  /// "Live Chat" / "History" as the prototype's big text tabs (`.ttabs`:
+  /// heading font, a short green bar under the active one) with the
+  /// "N new" unread pill on the right.
+  Widget _titleTabs(List<int> tabs, List<String> labels) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 2, 20, 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final i in tabs)
+                    Semantics(
+                      button: tabs.length > 1,
+                      selected: i == _tab,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: tabs.length > 1 && i != _tab ? () => _setTab(i) : null,
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 18),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              AnimatedDefaultTextStyle(
+                                duration: const Duration(milliseconds: 200),
+                                style: AppText.display(
+                                  size: 21,
+                                  weight: FontWeight.w600,
+                                  color: i == _tab ? ChatColors.ink : AppColors.ink4,
+                                  height: 1.25,
+                                ),
+                                child: Text(labels[i], maxLines: 1),
+                              ),
+                              const SizedBox(height: 5),
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 250),
+                                curve: Curves.easeOut,
+                                height: 3,
+                                width: tabs.length > 1 && i == _tab ? 28 : 0,
+                                decoration: BoxDecoration(
+                                  color: ChatColors.green,
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (_tab == 0)
+            ValueListenableBuilder<int>(
+              valueListenable: kUnreadChatsCount,
+              builder: (_, n, _) => Tooltip(
+                message: n == 1 ? '1 unread chat waiting for a reply' : '$n unread chats waiting for a reply',
+                child: ChatNewPill(count: n),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Whether any filter besides "All" is on, for the dot on the filter button.
+  bool get _hasActiveFilter {
+    final active = _tab == 0 ? _liveFilter : _historyFilter;
+    return active != 'all' || _selectedLabels.isNotEmpty || _selectedTag.isNotEmpty || _selectedAgentId.isNotEmpty;
+  }
+
+  /// The prototype's search box (`.search`) with the clear ✕ and the filter
+  /// button (sliders + a green dot while a filter is on) on the right.
   Widget _searchField() {
     return Container(
       color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-      child: Container(
-        height: 42,
-        decoration: BoxDecoration(
-          color: const Color(0xFFF3F4F6),
-          borderRadius: BorderRadius.circular(24),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+      child: ProtoSearchBox(
+        controller: _searchCtrl,
+        hint: 'Search chats',
+        onChanged: (v) {
+          _query = v;
+          _reload();
+        },
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.search_rounded, size: 19, color: Color(0xFF9CA3AF)),
-            const SizedBox(width: 8),
-            Expanded(
-              child: TextField(
-                controller: _searchCtrl,
-                textAlignVertical: TextAlignVertical.center,
-                style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink),
-                onChanged: (v) {
-                  _query = v;
-                  _reload();
-                },
-                decoration: InputDecoration(
-                  hintText: 'Search chat',
-                  hintStyle: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: const Color(0xFF9CA3AF)),
-                  border: InputBorder.none,
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-            ),
             if (_query.isNotEmpty)
-              GestureDetector(
+              _SearchIconButton(
+                tooltip: 'Clear',
+                icon: Icons.close_rounded,
+                size: 16,
                 onTap: () {
                   _query = '';
                   _searchCtrl.clear();
                   _reload();
                 },
-                child: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF9CA3AF)),
               ),
+            // The same filter menu as the ⋮ button in the header.
+            Builder(
+              builder: (btnCtx) => _SearchIconButton(
+                tooltip: 'Filter by read, unread, label or agent',
+                icon: Icons.tune_rounded,
+                dot: _hasActiveFilter,
+                onTap: () => _showFilterMenu(btnCtx),
+              ),
+            ),
           ],
         ),
       ),
@@ -924,90 +924,63 @@ class _ChatsScreenState extends State<ChatsScreen> {
       ('agent', _selectedAgentName.isEmpty ? 'Agents' : _selectedAgentName),
     ];
 
+    void onPick((String, String) opt) {
+      if (opt.$1 == 'label') {
+        _showLabelFilterPicker();
+      } else if (opt.$1 == 'tags') {
+        // If tags haven't been loaded yet, fetch all rooms first then open picker
+        if (_allAvailableTags.isEmpty) {
+          setState(() {
+            if (isLive) {
+              _liveFilter = 'all';
+            } else {
+              _historyFilter = 'all';
+            }
+          });
+          _refresh(force: true).then((_) {
+            if (mounted) _showTagFilterPicker();
+          });
+        } else {
+          _showTagFilterPicker();
+        }
+      } else if (opt.$1 == 'agent') {
+        _showAgentFilterPicker();
+      } else {
+        // Redraw now, so the chip and empty text follow the filter
+        // even when the new list happens to match the old one.
+        setState(() {
+          if (isLive) {
+            _liveFilter = opt.$1;
+          } else {
+            _historyFilter = opt.$1;
+          }
+        });
+        _reload();
+      }
+    }
+
+    // The prototype's chips (`.chips`): white pills with a hairline; the
+    // selected one turns into the green gradient chip.
     return Container(
       color: Colors.white,
-      height: 40,
-      margin: const EdgeInsets.only(bottom: 8),
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: options.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (_, i) {
-          final opt = options[i];
-          final isSel = active == opt.$1;
-          final isDropdown = opt.$1 == 'tags' || opt.$1 == 'agent' || opt.$1 == 'label';
-
-          return GestureDetector(
-            onTap: () {
-              if (opt.$1 == 'label') {
-                _showLabelFilterPicker();
-              } else if (opt.$1 == 'tags') {
-                // If tags haven't been loaded yet, fetch all rooms first then open picker
-                if (_allAvailableTags.isEmpty) {
-                  setState(() {
-                    if (isLive) {
-                      _liveFilter = 'all';
-                    } else {
-                      _historyFilter = 'all';
-                    }
-                  });
-                  _refresh(force: true).then((_) {
-                    if (mounted) _showTagFilterPicker();
-                  });
-                } else {
-                  _showTagFilterPicker();
-                }
-              } else if (opt.$1 == 'agent') {
-                _showAgentFilterPicker();
-              } else {
-                // Redraw now, so the chip and empty text follow the filter
-                // even when the new list happens to match the old one.
-                setState(() {
-                  if (isLive) {
-                    _liveFilter = opt.$1;
-                  } else {
-                    _historyFilter = opt.$1;
-                  }
-                });
-                _reload();
-              }
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: isSel ? const Color(0xFFDCFCE7) : Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: isSel ? Colors.transparent : const Color(0xFFE2E8F0),
-                  width: 1,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    opt.$2,
-                    style: AppText.poppins(
-                      size: 13,
-                      weight: isSel ? FontWeight.w700 : FontWeight.w600,
-                      color: isSel ? AppColors.evaGreen : const Color(0xFF475569),
-                    ),
-                  ),
-                  if (isDropdown) ...[
-                    const SizedBox(width: 4),
-                    Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 16,
-                      color: isSel ? AppColors.evaGreen : const Color(0xFF94A3B8),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        },
+      width: double.infinity,
+      child: ProtoChipRow(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+        chips: [
+          for (final opt in options)
+            Builder(builder: (_) {
+              final isSel = active == opt.$1;
+              final isDropdown = opt.$1 == 'tags' || opt.$1 == 'agent' || opt.$1 == 'label';
+              return ProtoChip(
+                label: opt.$2,
+                selected: isSel,
+                onTap: () => onPick(opt),
+                trailing: isDropdown
+                    ? Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: isSel ? Colors.white : AppColors.ink2)
+                    : null,
+              );
+            }),
+        ],
       ),
     );
   }
@@ -1025,13 +998,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
     ('#1F2937', Color(0xFF1F2937)),
   ];
 
-  Widget _labelDot(ChatLabelDto l, {double size = 10}) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(color: labelColorOf(l.color, l.name), shape: BoxShape.circle),
-    );
-  }
+  Widget _labelDot(ChatLabelDto l, {double size = 12}) => ChatLabelDot(color: labelColorOf(l.color, l.name), size: size);
 
   /// Multi-select label filter (web parity: colored checkboxes + OK). Only
   /// filters: labels are created and deleted elsewhere, not from here.
@@ -1044,87 +1011,40 @@ class _ChatsScreenState extends State<ChatsScreen> {
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => Container(
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-          ),
-          padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(ctx).padding.bottom + 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+        builder: (ctx, setSheet) => ChatSheet(
+          title: 'Filter by label',
+          subtitle: 'Show contacts with the selected labels',
+          children: [
+            if (_labels.isEmpty)
+              const ProtoEmptyState(icon: Icons.sell_outlined, title: 'No labels yet')
+            else
+              ChatSheetList(
                 children: [
-                  const Icon(Icons.sell_outlined, size: 22, color: AppColors.ink),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Filter by label', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-                        const SizedBox(height: 2),
-                        Text('Show contacts with the selected labels', style: AppText.poppins(size: 12.5, color: AppColors.ink3)),
-                      ],
+                  for (final l in _labels)
+                    ChatCheckRow(
+                      checked: temp.contains(l.name),
+                      dot: _labelDot(l),
+                      label: l.name,
+                      onTap: () {
+                        final v = !temp.contains(l.name);
+                        setSheet(() {
+                          if (v == true) {
+                            temp.add(l.name);
+                          } else {
+                            temp.remove(l.name);
+                          }
+                        });
+                      },
                     ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink4),
-                  ),
                 ],
               ),
-              const SizedBox(height: 8),
-              if (_labels.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Center(
-                    child: Text('No labels yet', style: AppText.poppins(size: 13, color: AppColors.ink3)),
-                  ),
-                )
-              else
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 300),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _labels.length,
-                    itemBuilder: (_, i) {
-                      final l = _labels[i];
-                      final checked = temp.contains(l.name);
-                      return CheckboxListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        activeColor: AppColors.evaGreen,
-                        value: checked,
-                        onChanged: (v) {
-                          setSheet(() {
-                            if (v == true) {
-                              temp.add(l.name);
-                            } else {
-                              temp.remove(l.name);
-                            }
-                          });
-                        },
-                        title: Row(
-                          children: [
-                            _labelDot(l),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(l.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () {
+            Row(
+              children: [
+                Expanded(
+                  child: ProtoButton.danger(
+                    'Clear',
+                    block: true,
+                    onTap: () {
                       Navigator.of(ctx).pop();
                       setState(() {
                         _selectedLabels = {};
@@ -1136,11 +1056,14 @@ class _ChatsScreenState extends State<ChatsScreen> {
                       });
                       _reload();
                     },
-                    child: Text('Clear', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
                   ),
-                  const SizedBox(width: 6),
-                  ElevatedButton(
-                    onPressed: () {
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ProtoButton(
+                    'OK',
+                    block: true,
+                    onTap: () {
                       Navigator.of(ctx).pop();
                       setState(() {
                         _selectedLabels = temp;
@@ -1160,19 +1083,11 @@ class _ChatsScreenState extends State<ChatsScreen> {
                       });
                       _reload();
                     },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.evaGreen,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    child: Text('OK', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white)),
                   ),
-                ],
-              ),
-            ],
-          ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -1185,63 +1100,44 @@ class _ChatsScreenState extends State<ChatsScreen> {
     }
     final nameCtrl = TextEditingController();
     String selectedColor = kLabelPalette.first.$1;
-    await showDialog<void>(
+    // The prototype's form sheet: label name, colour swatches, Create.
+    await showModalBottomSheet<void>(
       context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
       builder: (dctx) => StatefulBuilder(
-        builder: (dctx, setDlg) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text('New Label', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
+        builder: (dctx, setDlg) => ChatSheet(
+          title: 'New Label',
+          children: [
+            ChatField(
+              'Label name',
+              required: true,
+              child: TextField(
                 controller: nameCtrl,
                 autofocus: true,
                 maxLength: 30,
-                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                decoration: InputDecoration(
-                  hintText: 'Label name',
-                  hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-                  counterText: '',
-                  filled: true,
-                  fillColor: AppColors.surface2,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                ),
+                style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                decoration: chatInputDecoration('Label name'),
               ),
-              const SizedBox(height: 14),
-              Text('Color', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
+            ),
+            ChatField(
+              'Color',
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: kLabelPalette.map((c) {
                   final isSel = selectedColor == c.$1;
                   return GestureDetector(
                     onTap: () => setDlg(() => selectedColor = c.$1),
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: c.$2,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: isSel ? AppColors.ink : Colors.transparent, width: 2.5),
-                      ),
-                      child: isSel ? const Icon(Icons.check_rounded, size: 16, color: Colors.white) : null,
-                    ),
+                    child: ChatSwatch(color: c.$2, selected: isSel),
                   );
                 }).toList(),
               ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dctx).pop(),
-              child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
             ),
-            ElevatedButton(
-              onPressed: () async {
+            ProtoButton(
+              'Create',
+              block: true,
+              onTap: () async {
                 final name = nameCtrl.text.trim();
                 if (name.isEmpty) {
                   appToast(dctx, 'Please enter a label name');
@@ -1259,13 +1155,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   if (dctx.mounted) appToast(dctx, 'Could not create label: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
                 }
               },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              child: Text('Create', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
             ),
           ],
         ),
@@ -1284,136 +1173,71 @@ class _ChatsScreenState extends State<ChatsScreen> {
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => Container(
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-          ),
-          padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(ctx).padding.bottom + 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+        builder: (ctx, setSheet) => ChatSheet(
+          title: 'Labels',
+          subtitle: '${room.userName.isNotEmpty ? room.userName : room.userNumber} · up to $kMaxLabelsPerContact labels',
+          children: [
+            if (_labels.isEmpty)
+              const ProtoEmptyState(icon: Icons.sell_outlined, title: 'No labels yet — create one below')
+            else
+              ChatSheetList(
                 children: [
-                  const Icon(Icons.sell_outlined, size: 22, color: AppColors.ink),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Labels', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${room.userName.isNotEmpty ? room.userName : room.userNumber} · up to $kMaxLabelsPerContact labels',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.poppins(size: 12.5, color: AppColors.ink3),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink4),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (_labels.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Center(
-                    child: Text('No labels yet — create one below', style: AppText.poppins(size: 13, color: AppColors.ink3)),
-                  ),
-                )
-              else
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 300),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _labels.length,
-                    itemBuilder: (_, i) {
-                      final l = _labels[i];
-                      final checked = temp.contains(l.name);
-                      return CheckboxListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        activeColor: AppColors.evaGreen,
-                        value: checked,
-                        onChanged: (v) {
-                          if (v == true && temp.length >= kMaxLabelsPerContact) {
-                            appToast(ctx, 'Only $kMaxLabelsPerContact labels can be assigned per contact', isError: true);
-                            return;
+                  for (final l in _labels)
+                    ChatCheckRow(
+                      checked: temp.contains(l.name),
+                      dot: _labelDot(l),
+                      label: l.name,
+                      onTap: () {
+                        final v = !temp.contains(l.name);
+                        if (v == true && temp.length >= kMaxLabelsPerContact) {
+                          appToast(ctx, 'Only $kMaxLabelsPerContact labels can be assigned per contact', isError: true);
+                          return;
+                        }
+                        setSheet(() {
+                          if (v == true) {
+                            temp.add(l.name);
+                          } else {
+                            temp.remove(l.name);
                           }
-                          setSheet(() {
-                            if (v == true) {
-                              temp.add(l.name);
-                            } else {
-                              temp.remove(l.name);
-                            }
-                          });
-                        },
-                        title: Row(
-                          children: [
-                            _labelDot(l),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(l.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  TextButton.icon(
-                    onPressed: () async {
-                      await _showCreateLabelDialog();
-                      setSheet(() {});
-                    },
-                    icon: const Icon(Icons.add_rounded, size: 18, color: AppColors.evaGreenDeep),
-                    label: Text('New Label', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                  ),
-                  const Spacer(),
-                  ElevatedButton(
-                    onPressed: () async {
-                      final toAdd = _labels.where((l) => temp.contains(l.name) && !assigned.contains(l.name));
-                      final toRemove = _labels.where((l) => assigned.contains(l.name) && !temp.contains(l.name));
-                      try {
-                        final chat = AppScope.of(context).chat;
-                        for (final l in toAdd) {
-                          await chat.assignChatLabel(contactNumber: room.userNumber, labelId: l.id);
-                        }
-                        for (final l in toRemove) {
-                          await chat.unassignChatLabel(contactNumber: room.userNumber, labelId: l.id);
-                        }
-                        if (ctx.mounted) Navigator.of(ctx).pop();
-                        if (mounted) {
-                          appToast(context, 'Labels updated', isSuccess: true);
-                          _reload();
-                        }
-                      } catch (e) {
-                        if (ctx.mounted) appToast(ctx, 'Could not update labels: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
-                      }
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.evaGreen,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        });
+                      },
                     ),
-                    child: Text('Save', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white)),
-                  ),
                 ],
               ),
-            ],
-          ),
+            ProtoButton.outline(
+              'New Label',
+              icon: Icons.add_rounded,
+              block: true,
+              onTap: () async {
+                await _showCreateLabelDialog();
+                setSheet(() {});
+              },
+            ),
+            ProtoButton(
+              'Save',
+              block: true,
+              onTap: () async {
+                final toAdd = _labels.where((l) => temp.contains(l.name) && !assigned.contains(l.name));
+                final toRemove = _labels.where((l) => assigned.contains(l.name) && !temp.contains(l.name));
+                try {
+                  final chat = AppScope.of(context).chat;
+                  for (final l in toAdd) {
+                    await chat.assignChatLabel(contactNumber: room.userNumber, labelId: l.id);
+                  }
+                  for (final l in toRemove) {
+                    await chat.unassignChatLabel(contactNumber: room.userNumber, labelId: l.id);
+                  }
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  if (mounted) {
+                    appToast(context, 'Labels updated', isSuccess: true);
+                    _reload();
+                  }
+                } catch (e) {
+                  if (ctx.mounted) appToast(ctx, 'Could not update labels: ${e.toString().replaceFirst('Exception: ', '')}', isError: true);
+                }
+              },
+            ),
+          ],
         ),
       ),
     );
@@ -1423,103 +1247,79 @@ class _ChatsScreenState extends State<ChatsScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: const BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-        ),
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.people_outline_rounded, size: 22, color: AppColors.ink),
-                const SizedBox(width: 8),
-                Text('Filter by Agent', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-                const Spacer(),
-                IconButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink4),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            FutureBuilder<List<Map<String, dynamic>>>(
-              future: AppScope.of(context).agents.fetchAgents(),
-              builder: (context, snapshot) {
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const SkeletonList(itemCount: 4, avatarSize: 36, trailing: false, dividers: false);
-                }
-                if (snapshot.hasError) {
-                  return Center(child: Text('Error: ${snapshot.error}', style: AppText.poppins(size: 13, color: AppColors.danger)));
-                }
-                final rawAgents = snapshot.data ?? [];
-                final agents = rawAgents.where((a) {
-                  final statusVal = a['status'];
-                  final bool isInactive = statusVal != null && (statusVal == false || statusVal == 0 || statusVal.toString().toLowerCase() == 'inactive' || statusVal.toString().toLowerCase() == 'disabled');
-                  if (isInactive) return false;
-                  return true;
-                }).toList();
+      isScrollControlled: true,
+      builder: (ctx) => ChatSheet(
+        title: 'Filter by Agent',
+        children: [
+          FutureBuilder<List<Map<String, dynamic>>>(
+            future: AppScope.of(context).agents.fetchAgents(),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const SkeletonList(itemCount: 4, avatarSize: 38, trailing: false, dividers: false);
+              }
+              if (snapshot.hasError) {
+                return Center(child: Text('Error: ${snapshot.error}', style: ProtoText.t2(color: AppColors.danger)));
+              }
+              final rawAgents = snapshot.data ?? [];
+              final agents = rawAgents.where((a) {
+                final statusVal = a['status'];
+                final bool isInactive = statusVal != null && (statusVal == false || statusVal == 0 || statusVal.toString().toLowerCase() == 'inactive' || statusVal.toString().toLowerCase() == 'disabled');
+                if (isInactive) return false;
+                return true;
+              }).toList();
 
-                if (agents.isEmpty) {
-                  return Center(child: Text('No agents found', style: AppText.poppins(size: 13, color: AppColors.ink3)));
-                }
-                return Column(
-                  children: [
-                    ListTile(
-                      title: Text('Clear Agent Filter', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.danger)),
-                      onTap: () {
-                        Navigator.of(ctx).pop();
-                        setState(() {
-                          _selectedAgentId = '';
-                          _selectedAgentName = '';
-                          if (_tab == 0) {
-                            _liveFilter = 'all';
-                          } else {
-                            _historyFilter = 'all';
-                          }
-                        });
-                        _reload();
-                      },
-                    ),
-                    const Divider(height: 1),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 250),
-                      child: ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: agents.length,
-                        itemBuilder: (_, i) {
-                          final a = agents[i];
-                          final name = (a['username'] ?? '').toString();
-                          final id = (a['_id'] ?? '').toString();
-                          return ListTile(
-                            title: Text(name, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
-                            subtitle: Text((a['email'] ?? '').toString(), style: AppText.poppins(size: 12, color: AppColors.ink3)),
-                            onTap: () {
-                              Navigator.of(ctx).pop();
-                              setState(() {
-                                _selectedAgentId = id;
-                                _selectedAgentName = name;
-                                if (_tab == 0) {
-                                  _liveFilter = 'agent';
-                                } else {
-                                  _historyFilter = 'agent';
-                                }
-                              });
-                              _reload();
-                            },
-                          );
+              if (agents.isEmpty) {
+                return const ProtoEmptyState(icon: Icons.people_outline_rounded, title: 'No agents found');
+              }
+              return ChatSheetList(
+                children: [
+                  ChatChooseRow(
+                    icon: Icons.close_rounded,
+                    label: 'Clear Agent Filter',
+                    selected: _selectedAgentId.isEmpty,
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      setState(() {
+                        _selectedAgentId = '';
+                        _selectedAgentName = '';
+                        if (_tab == 0) {
+                          _liveFilter = 'all';
+                        } else {
+                          _historyFilter = 'all';
+                        }
+                      });
+                      _reload();
+                    },
+                  ),
+                  for (final a in agents)
+                    Builder(builder: (_) {
+                      final name = (a['username'] ?? '').toString();
+                      final id = (a['_id'] ?? '').toString();
+                      return ChatChooseRow(
+                        icon: Icons.person_outline_rounded,
+                        label: name,
+                        sub: (a['email'] ?? '').toString(),
+                        selected: _selectedAgentId.isNotEmpty && _selectedAgentId == id,
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          setState(() {
+                            _selectedAgentId = id;
+                            _selectedAgentName = name;
+                            if (_tab == 0) {
+                              _liveFilter = 'agent';
+                            } else {
+                              _historyFilter = 'agent';
+                            }
+                          });
+                          _reload();
                         },
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
+                      );
+                    }),
+                ],
+              );
+            },
+          ),
+        ],
       ),
     );
   }
@@ -1528,83 +1328,41 @@ class _ChatsScreenState extends State<ChatsScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: const BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-        ),
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.tag_rounded, size: 22, color: AppColors.ink),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Filter by tag', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-                      const SizedBox(height: 2),
-                      Text('Show customers with the selected tag', style: AppText.poppins(size: 12.5, color: AppColors.ink3)),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink4),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            ListTile(
-              title: Text('Clear Tag Filter', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.danger)),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                setState(() {
-                  _selectedTag = '';
-                  if (_tab == 0) {
-                    _liveFilter = 'all';
-                  } else {
-                    _historyFilter = 'all';
-                  }
-                });
-                _reload();
-              },
-            ),
-            const Divider(height: 1),
-            if (_allAvailableTags.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 24),
-                child: Center(
-                  child: Text('No tags found', style: AppText.poppins(size: 13, color: AppColors.ink3)),
-                ),
-              )
-            else
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 250),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: _allAvailableTags.length,
-                  itemBuilder: (_, i) {
-                    final t = _allAvailableTags[i];
+      isScrollControlled: true,
+      builder: (ctx) => ChatSheet(
+        title: 'Filter by tag',
+        children: [
+          ChatSheetList(
+            children: [
+              ChatChooseRow(
+                icon: Icons.close_rounded,
+                label: 'Clear Tag Filter',
+                selected: _selectedTag.isEmpty,
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  setState(() {
+                    _selectedTag = '';
+                    if (_tab == 0) {
+                      _liveFilter = 'all';
+                    } else {
+                      _historyFilter = 'all';
+                    }
+                  });
+                  _reload();
+                },
+              ),
+              if (_allAvailableTags.isEmpty)
+                const ProtoEmptyState(icon: Icons.sell_outlined, title: 'No tags found')
+              else
+                for (final t in _allAvailableTags)
+                  Builder(builder: (_) {
                     final count = _tagCounts[t] ?? 0;
                     final contactText = count == 1 ? '1 contact' : '$count contacts';
-                    return ListTile(
-                      leading: Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEAF9E6),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        alignment: Alignment.center,
-                        child: const Icon(Icons.local_offer_outlined, color: AppColors.evaGreenDeep, size: 18),
-                      ),
-                      title: Text(t, style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
-                      trailing: Text(contactText, style: AppText.poppins(size: 12.5, color: AppColors.ink4)),
+                    return ChatChooseRow(
+                      icon: Icons.sell_outlined,
+                      label: t,
+                      sub: contactText,
+                      selected: _selectedTag == t,
                       onTap: () {
                         Navigator.of(ctx).pop();
                         setState(() {
@@ -1618,11 +1376,10 @@ class _ChatsScreenState extends State<ChatsScreen> {
                         _reload();
                       },
                     );
-                  },
-                ),
-              ),
-          ],
-        ),
+                  }),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1640,23 +1397,10 @@ class _ChatsScreenState extends State<ChatsScreen> {
       _ => _tab == 0 ? 'active' : 'history',
     };
     return _scrollableCenter(
-      Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.chat_bubble_outline_rounded, size: 54, color: AppColors.ink4),
-          const SizedBox(height: 18),
-          Text(
-            'No $filterName chats here',
-            textAlign: TextAlign.center,
-            style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink3),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Try a different filter or search',
-            textAlign: TextAlign.center,
-            style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4),
-          ),
-        ],
+      ProtoEmptyState(
+        icon: Icons.chat_bubble_outline_rounded,
+        title: 'No $filterName chats here',
+        subtitle: 'Try a different filter or search',
       ),
     );
   }
@@ -1685,61 +1429,56 @@ class _ChatsScreenState extends State<ChatsScreen> {
 
     final RenderBox button = btnCtx.findRenderObject() as RenderBox;
     final RenderBox overlay = Overlay.of(btnCtx).context.findRenderObject() as RenderBox;
+    // The prototype's pop menu hangs 6px under the button, right-aligned.
+    final topLeft = button.localToGlobal(Offset.zero, ancestor: overlay);
+    final bottomRight = button.localToGlobal(button.size.bottomRight(Offset.zero), ancestor: overlay);
     final RelativeRect position = RelativeRect.fromRect(
-      Rect.fromPoints(
-        button.localToGlobal(Offset.zero, ancestor: overlay),
-        button.localToGlobal(button.size.bottomRight(Offset.zero), ancestor: overlay),
-      ),
+      Rect.fromLTRB(topLeft.dx, bottomRight.dy + 6, bottomRight.dx, bottomRight.dy + 6),
       Offset.zero & overlay.size,
     );
 
     final List<({String key, String label, IconData icon})> menuItems = [
-      (key: 'all',      label: 'All',        icon: Icons.format_list_bulleted_rounded),
-      (key: 'unread',   label: 'Unread',     icon: Icons.mark_email_unread_outlined),
-      (key: 'read',     label: 'Read',       icon: Icons.mark_email_read_outlined),
-      (key: 'replied',  label: 'Intervened', icon: Icons.support_agent_rounded),
-      (key: 'prospects', label: 'Prospects',  icon: Icons.person_search_rounded),
-      (key: 'tags',     label: 'Tags',       icon: Icons.label_outline_rounded),
-      (key: 'label',    label: 'Label',      icon: Icons.sell_outlined),
+      (key: 'all',      label: 'All',        icon: Icons.inbox_outlined),
+      (key: 'unread',   label: 'Unread',     icon: Icons.chat_bubble_outline_rounded),
+      (key: 'read',     label: 'Read',       icon: Icons.done_all_rounded),
+      (key: 'replied',  label: 'Intervened', icon: Icons.how_to_reg_outlined),
+      (key: 'prospects', label: 'Prospects',  icon: Icons.local_fire_department_outlined),
+      (key: 'tags',     label: 'Tags',       icon: Icons.sell_outlined),
+      (key: 'label',    label: 'Label',      icon: Icons.outlined_flag_rounded),
       (key: 'agent',    label: 'Agents',     icon: Icons.people_outline_rounded),
     ];
 
     showMenu<String>(
       context: btnCtx,
       position: position,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0x0F15231A)),
+      ),
       elevation: 8,
+      shadowColor: const Color(0x4D09180E),
       color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      menuPadding: const EdgeInsets.all(6),
+      constraints: const BoxConstraints(minWidth: 200, maxWidth: 280),
       items: menuItems.map((item) {
         final isSel = active == item.key;
         return PopupMenuItem<String>(
           value: item.key,
-          padding: EdgeInsets.zero,
-          child: Container(
-            margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: isSel ? AppColors.evaGreen.withValues(alpha: 0.08) : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                Icon(item.icon, size: 20, color: isSel ? AppColors.evaGreen : const Color(0xFF6B7280)),
-                const SizedBox(width: 12),
-                Text(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              Icon(item.icon, size: 18, color: AppColors.evaGreen),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
                   item.label,
-                  style: AppText.poppins(
-                    size: 14.5,
-                    weight: isSel ? FontWeight.w700 : FontWeight.w500,
-                    color: isSel ? AppColors.evaGreen : const Color(0xFF1F2937),
-                  ),
+                  style: AppText.sans(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
                 ),
-                if (isSel) ...[
-                  const Spacer(),
-                  Icon(Icons.check_rounded, size: 18, color: AppColors.evaGreen),
-                ],
-              ],
-            ),
+              ),
+              if (isSel) const Icon(Icons.check_rounded, size: 17, color: AppColors.evaGreen),
+            ],
           ),
         );
       }).toList(),
@@ -1792,66 +1531,104 @@ class _NewChatSheetState extends State<_NewChatSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-      padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(context).viewInsets.bottom + MediaQuery.of(context).padding.bottom + 20),
-      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Center(child: Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)))),
-        const SizedBox(height: 16),
-        Row(children: [
-          for (var i = 0; i < 3; i++) ...[
-            GestureDetector(
+    return ChatSheet(
+      title: ['New Chat', 'New Group', 'New Broadcast'][_mode],
+      onClose: () => Navigator.of(context).pop(),
+      children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (var i = 0; i < 3; i++)
+            ProtoChip(
+              label: ['New Chat', 'New Group', 'New Broadcast'][i],
+              selected: _mode == i,
               onTap: () => setState(() => _mode = i),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(color: _mode == i ? AppColors.evaGreen50 : AppColors.surface, borderRadius: BorderRadius.circular(999), border: Border.all(color: _mode == i ? AppColors.evaGreen200 : AppColors.line)),
-                child: Text(['New Chat', 'New Group', 'New Broadcast'][i], style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: _mode == i ? AppColors.evaGreenDeep : AppColors.ink3)),
-              ),
             ),
-            const SizedBox(width: 8),
-          ],
         ]),
-        const SizedBox(height: 16),
         if (_mode == 0) ...[
-          _field(_name, 'Name (optional)'),
-          const SizedBox(height: 10),
-          _field(_number, 'Mobile number (with country code)', phone: true),
+          ChatField('Name (optional)', child: _field(_name, 'Name (optional)')),
+          ChatField('Mobile number', child: _field(_number, 'Mobile number (with country code)', phone: true)),
         ] else
-          Text(_mode == 1 ? 'Pick contacts to start a group.' : 'Pick contacts for a broadcast list.', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
-        const SizedBox(height: 18),
-        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-          TextButton(onPressed: () => Navigator.of(context).pop(), child: Text('Cancel', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink3))),
+          Text(_mode == 1 ? 'Pick contacts to start a group.' : 'Pick contacts for a broadcast list.', style: ProtoText.t2(color: AppColors.ink3)),
+        Row(children: [
+          Expanded(child: ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(context).pop())),
           const SizedBox(width: 10),
-          ElevatedButton(
-            onPressed: () {
-              if (_mode != 0) {
-                appToast(context, 'Only single chat is supported in this build.', isError: true);
-                return;
-              }
-              final num = _number.text.trim();
-              if (num.isEmpty) {
-                appToast(context, 'Please enter a valid number.', isError: true);
-                return;
-              }
-              widget.onStart(_name.text.trim(), num);
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.evaGreen, padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
-            child: Text('Start Chat', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
+          Expanded(
+            child: ProtoButton(
+              'Start Chat',
+              block: true,
+              onTap: () {
+                if (_mode != 0) {
+                  appToast(context, 'Only single chat is supported in this build.', isError: true);
+                  return;
+                }
+                final num = _number.text.trim();
+                if (num.isEmpty) {
+                  appToast(context, 'Please enter a valid number.', isError: true);
+                  return;
+                }
+                widget.onStart(_name.text.trim(), num);
+              },
+            ),
           ),
         ]),
-      ]),
+      ],
     );
   }
 
   Widget _field(TextEditingController ctrl, String hint, {bool phone = false}) {
-    return Container(
-      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.line)),
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: TextField(
-        controller: ctrl,
-        keyboardType: phone ? TextInputType.phone : TextInputType.text,
-        style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-        decoration: InputDecoration(hintText: hint, hintStyle: AppText.poppins(size: 13, color: AppColors.ink4), border: InputBorder.none, isDense: true, contentPadding: const EdgeInsets.symmetric(vertical: 14)),
+    return TextField(
+      controller: ctrl,
+      keyboardType: phone ? TextInputType.phone : TextInputType.text,
+      style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+      decoration: chatInputDecoration(hint),
+    );
+  }
+}
+
+/// A 36px round icon button inside the search box (`.ibtn`), with the green
+/// "filter on" dot (`.fdot`).
+class _SearchIconButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final bool dot;
+  final double size;
+  const _SearchIconButton({required this.icon, required this.tooltip, required this.onTap, this.dot = false, this.size = 18});
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(icon, size: size, color: ChatColors.muted),
+                if (dot)
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: ChatColors.green,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: ChatColors.paperSoft, width: 1.5),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1883,119 +1660,110 @@ class _ChatRow extends StatelessWidget {
     ];
     final previewIsTyping = thread.preview.toLowerCase().trim() == 'typing...';
 
-    return InkWell(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        color: Colors.white,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            InitialsAvatar(initials: thread.initials, color: thread.color, size: 48, radius: 24),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          thread.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.poppins(
-                            size: 15.5,
-                            weight: FontWeight.w700,
-                            color: const Color(0xFF1F2937),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      if (thread.time.isNotEmpty)
-                        Text(
-                          thread.time,
-                          style: AppText.poppins(
-                            size: 11.5,
-                            weight: FontWeight.w600,
-                            color: hasUnread
-                                ? AppColors.evaGreen
-                                : const Color(0xFF9CA3AF),
-                          ),
-                        ),
-                      if (isMuted) ...[
-                        const SizedBox(width: 4),
-                        const Icon(Icons.volume_off_rounded, size: 14, color: Color(0xFF9CA3AF)),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      if (!previewIsTyping && !hasUnread) ...[
-                        const Icon(Icons.done_all_rounded, size: 15, color: Color(0xFF60A5FA)),
-                        const SizedBox(width: 4),
-                      ],
-                      Expanded(
-                        child: Text(
-                          thread.preview,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.poppins(
-                            size: 13,
-                            weight: (previewIsTyping || hasUnread)
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: previewIsTyping
-                                ? AppColors.evaGreen
-                                : (hasUnread
-                                    ? const Color(0xFF1F2937)
-                                    : const Color(0xFF6B7280)),
-                          ),
-                        ),
-                      ),
-                      if (hasUnread) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          width: 22,
-                          height: 22,
-                          alignment: Alignment.center,
-                          decoration: const BoxDecoration(
-                            color: AppColors.evaGreen,
-                            shape: BoxShape.circle,
-                          ),
+    // The prototype's chat row (`.li.crow`): 16px corners, a light green
+    // wash when unread, the avatar with the unread count on its corner,
+    // name + time, the preview (bold when unread) and the tag pills and
+    // label dots under it.
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        borderRadius: BorderRadius.circular(16),
+        hoverColor: ChatColors.paperSoft,
+        highlightColor: ChatColors.paperSoft,
+        splashColor: ChatColors.paper.withValues(alpha: 0.6),
+        child: Ink(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: hasUnread ? ChatColors.unreadRow : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
+            children: [
+              ChatAvatar(initials: thread.initials, size: 46, unread: thread.unread),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
                           child: Text(
-                            '${thread.unread}',
-                            style: AppText.poppins(
+                            chatPhoneLabel(thread.name),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: ProtoText.t1().copyWith(height: 1.2),
+                          ),
+                        ),
+                        if (isMuted) ...[
+                          const SizedBox(width: 8),
+                          const Icon(Icons.volume_off_outlined, size: 14, color: ChatColors.muted),
+                        ],
+                        if (thread.time.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            thread.time,
+                            style: AppText.sans(
                               size: 11,
-                              weight: FontWeight.w800,
-                              color: Colors.white,
+                              weight: hasUnread ? FontWeight.w700 : FontWeight.w500,
+                              color: hasUnread ? ChatColors.greenDeep : ChatColors.muted,
+                              height: 1.2,
                             ),
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  if (allTags.isNotEmpty || labelChips.isNotEmpty) ...[
-                    const SizedBox(height: 7),
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 5,
-                      runSpacing: 5,
-                      children: [
-                        ...allTags.map(_tagChip),
-                        if (labelChips.isNotEmpty)
-                          Row(mainAxisSize: MainAxisSize.min, children: labelChips.map(_labelDotOnly).toList()),
+                        ],
                       ],
                     ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        if (previewIsTyping) ...[
+                          Text(
+                            thread.preview,
+                            maxLines: 1,
+                            style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: ChatColors.greenDeep, height: 1.25),
+                          ),
+                          const SizedBox(width: 6),
+                          const _TypingDots(),
+                          const Spacer(),
+                        ] else
+                          Expanded(
+                            child: Text(
+                              thread.preview,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.sans(
+                                size: 12.5,
+                                weight: hasUnread ? FontWeight.w700 : FontWeight.w500,
+                                color: hasUnread ? ChatColors.ink : ChatColors.body,
+                                height: 1.25,
+                              ),
+                            ),
+                          ),
+                        if (!previewIsTyping && !hasUnread) ...[
+                          const SizedBox(width: 6),
+                          const Icon(Icons.done_all_rounded, size: 16, color: ChatColors.ink),
+                        ],
+                      ],
+                    ),
+                    if (allTags.isNotEmpty || labelChips.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 5,
+                        runSpacing: 5,
+                        children: [
+                          ...allTags.map(_tagChip),
+                          ...labelChips.map(_labelDotOnly),
+                        ],
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -2007,52 +1775,65 @@ class _ChatRow extends StatelessWidget {
   /// full name+background pill per label which crowds the row.
   Widget _labelDotOnly((String, Color) chip) {
     final (name, color) = chip;
-    return Padding(
-      padding: const EdgeInsets.only(right: 5.0),
-      child: Tooltip(
-        message: name,
-        triggerMode: TooltipTriggerMode.tap,
-        child: Container(
-          width: 13,
-          height: 13,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 1.5)),
-        ),
+    return Tooltip(
+      message: name,
+      triggerMode: TooltipTriggerMode.tap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+        child: ChatLabelDot(color: color, size: 11),
       ),
     );
   }
 
+  /// A tag as the prototype's pill: purple for "customer", blue for lead
+  /// tags, orange for "Intervened", green for the rest.
   Widget _tagChip(String tag) {
     final l = tag.toLowerCase().trim();
-    Color bg;
-    Color fg;
-
+    final (Color, Color) pal;
     if (l == 'customer') {
-      bg = const Color(0xFFF3E8FF);
-      fg = const Color(0xFF9333EA);
+      pal = ProtoPal.purple;
     } else if (l == 'intervened' || l == 'replied') {
-      bg = const Color(0xFFFFEDD5);
-      fg = const Color(0xFFC2410C);
+      pal = ProtoPal.orange;
     } else if (l.contains('lead') || l.contains('add to')) {
-      bg = const Color(0xFFDBEAFE);
-      fg = const Color(0xFF2563EB);
+      pal = ProtoPal.blue;
     } else {
-      bg = const Color(0xFFDCFCE7);
-      fg = AppColors.evaGreen;
+      pal = ProtoPal.green;
     }
-        
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        tag,
-        style: AppText.poppins(
-          size: 11,
-          weight: FontWeight.w700,
-          color: fg,
-        ),
+    return ProtoPill(tag, pal: pal);
+  }
+}
+
+/// Three small dots after "typing..." (`.dots`), gently pulsing.
+class _TypingDots extends StatefulWidget {
+  const _TypingDots();
+  @override
+  State<_TypingDots> createState() => _TypingDotsState();
+}
+
+class _TypingDotsState extends State<_TypingDots> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (_, _) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < 3; i++) ...[
+            if (i > 0) const SizedBox(width: 4),
+            Opacity(
+              opacity: 0.35 + 0.65 * (1 - ((_c.value - i * 0.125) % 1.0 - 0.3).abs().clamp(0.0, 0.5) * 2),
+              child: Container(width: 5, height: 5, decoration: const BoxDecoration(color: ChatColors.greenDeep, shape: BoxShape.circle)),
+            ),
+          ],
+        ],
       ),
     );
   }

@@ -4,8 +4,8 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
 import '../widgets/common.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
-import '../shell/app_nav.dart';
 
 class BusinessHoursScreen extends StatefulWidget {
   const BusinessHoursScreen({super.key});
@@ -183,38 +183,35 @@ class _BusinessHoursScreenState extends State<BusinessHoursScreen> {
   void _showTimezoneSheet() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(color: AppColors.surface, borderRadius: const BorderRadius.vertical(top: Radius.circular(24))),
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 30),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Timezone', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-          const SizedBox(height: 16),
-          Flexible(
-            child: ListView(
-              shrinkWrap: true,
-              children: _timezones.map((tz) {
-                final selected = _timezone == tz;
-                return GestureDetector(
-                  onTap: () {
-                    setState(() => _timezone = tz);
-                    Navigator.of(ctx).pop();
-                  },
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: selected ? AppColors.evaGreen50 : AppColors.surface2,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: selected ? AppColors.evaGreen : AppColors.line, width: 1.2),
-                    ),
-                    child: Text(tz, style: AppText.poppins(size: 14, weight: selected ? FontWeight.w700 : FontWeight.w600, color: selected ? AppColors.evaGreenDeep : AppColors.ink)),
-                  ),
-                );
-              }).toList(),
-            ),
+      builder: (ctx) => _ProtoSheet(
+        title: 'Timezone',
+        onClose: () => Navigator.of(ctx).pop(),
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: _timezones.map((tz) {
+              final selected = _timezone == tz;
+              return InkWell(
+                onTap: () {
+                  setState(() => _timezone = tz);
+                  Navigator.of(ctx).pop();
+                },
+                borderRadius: BorderRadius.circular(16),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(children: [
+                    const ProtoTile(Icons.public_rounded, size: 38, pal: (AppColors.surface3, AppColors.ink)),
+                    const SizedBox(width: 12),
+                    Expanded(child: Text(tz, style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink))),
+                    if (selected) const Icon(Icons.check_rounded, size: 20, color: AppColors.ink),
+                  ]),
+                ),
+              );
+            }).toList(),
           ),
-        ]),
+        ],
       ),
     );
   }
@@ -231,126 +228,90 @@ class _BusinessHoursScreenState extends State<BusinessHoursScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setSt) {
-        return Container(
-          height: MediaQuery.of(ctx).size.height * 0.75,
-          decoration: BoxDecoration(color: AppColors.surface, borderRadius: const BorderRadius.vertical(top: Radius.circular(24))),
-          child: Column(children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-              child: Row(children: [
-                GestureDetector(onTap: () => Navigator.of(ctx).pop(), child: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink)),
-                Expanded(
-                  child: Center(
-                    child: Column(children: [
-                      Text('Configure Breaks', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
-                      Text(dayLabel, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
+        return _ProtoSheet(
+          title: 'Configure Breaks',
+          onClose: () => Navigator.of(ctx).pop(),
+          children: [
+            Transform.translate(offset: const Offset(0, -8), child: Text(dayLabel, style: ProtoText.t3())),
+            if (draft.isEmpty)
+              Text('No breaks added yet.', style: ProtoText.t3())
+            else
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: List.generate(draft.length, (i) {
+                  final b = draft[i];
+                  final startT = _parseTime(b['start'].toString());
+                  final endT = _parseTime(b['end'].toString());
+
+                  Future<void> pickBreakTime(String field) async {
+                    final current = _parseTime(b[field].toString());
+                    final picked = await showTimePicker(
+                      context: context,
+                      initialTime: current,
+                      builder: (ctx, child) => Theme(
+                        data: Theme.of(context).copyWith(
+                          colorScheme: const ColorScheme.light(primary: AppColors.evaGreen),
+                        ),
+                        child: child!,
+                      ),
+                    );
+                    if (picked != null) {
+                      setSt(() {
+                        b[field] = _formatTimeOfDay24(picked);
+                      });
+                    }
+                  }
+
+                  final timeStyle = AppText.sans(size: 14, weight: FontWeight.w600, color: AppColors.ink);
+                  return Container(
+                    margin: EdgeInsets.only(top: i == 0 ? 0 : 10),
+                    padding: const EdgeInsets.only(left: 12, right: 4, top: 4, bottom: 4),
+                    decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(16)),
+                    child: Row(children: [
+                      GestureDetector(
+                        onTap: () => pickBreakTime('start'),
+                        child: Text(_formatTimeOfDay(startT), style: timeStyle),
+                      ),
+                      Text('  to  ', style: timeStyle),
+                      GestureDetector(
+                        onTap: () => pickBreakTime('end'),
+                        child: Text(_formatTimeOfDay(endT), style: timeStyle),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        onPressed: () => setSt(() => draft.removeAt(i)),
+                        tooltip: 'Delete break',
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.ink3),
+                      ),
                     ]),
-                  ),
+                  );
+                }),
+              ),
+            Row(children: [
+              Expanded(
+                child: ProtoButton.outline(
+                  'Add Break',
+                  icon: Icons.add_rounded,
+                  block: true,
+                  onTap: () => setSt(() => draft.add({'start': '13:00', 'end': '14:00'})),
                 ),
-                const SizedBox(width: 22),
-              ]),
-            ),
-            const Divider(height: 1, color: AppColors.line),
-            // Body
-            Expanded(
-              child: draft.isEmpty
-                  ? Center(child: Text('No breaks added yet.', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink4)))
-                  : ListView.builder(
-                      padding: const EdgeInsets.all(20),
-                      itemCount: draft.length,
-                      itemBuilder: (ctx, i) {
-                        final b = draft[i];
-                        final startT = _parseTime(b['start'].toString());
-                        final endT = _parseTime(b['end'].toString());
-
-                        Future<void> pickBreakTime(String field) async {
-                          final current = _parseTime(b[field].toString());
-                          final picked = await showTimePicker(
-                            context: context,
-                            initialTime: current,
-                            builder: (ctx, child) => Theme(
-                              data: Theme.of(context).copyWith(
-                                colorScheme: const ColorScheme.light(primary: AppColors.evaGreen),
-                              ),
-                              child: child!,
-                            ),
-                          );
-                          if (picked != null) {
-                            setSt(() {
-                              b[field] = _formatTimeOfDay24(picked);
-                            });
-                          }
-                        }
-
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.line)),
-                          child: Row(children: [
-                            const Icon(Icons.schedule_rounded, size: 16, color: AppColors.ink4),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Row(children: [
-                                Expanded(
-                                  child: GestureDetector(
-                                    onTap: () => pickBreakTime('start'),
-                                    child: Text(_formatTimeOfDay(startT), style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                                  ),
-                                ),
-                                Text('to', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: GestureDetector(
-                                    onTap: () => pickBreakTime('end'),
-                                    child: Text(_formatTimeOfDay(endT), style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                                  ),
-                                ),
-                              ]),
-                            ),
-                            IconButton(
-                              onPressed: () => setSt(() => draft.removeAt(i)),
-                              icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.danger),
-                            ),
-                          ]),
-                        );
-                      },
-                    ),
-            ),
-            // Footer
-            Padding(
-              padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + MediaQuery.of(ctx).padding.bottom),
-              child: Column(children: [
-                OutlinedButton.icon(
-                  onPressed: () => setSt(() => draft.add({'start': '13:00', 'end': '14:00'})),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Add Break'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.evaGreenDeep,
-                    side: const BorderSide(color: AppColors.evaGreen200),
-                    minimumSize: const Size.fromHeight(45),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                FilledButton(
-                  onPressed: () {
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ProtoButton(
+                  'Save breaks',
+                  block: true,
+                  onTap: () {
                     setState(() {
                       d['breaks'] = draft;
                     });
                     Navigator.of(ctx).pop();
                     _snack('Breaks saved');
                   },
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.evaGreen,
-                    minimumSize: const Size.fromHeight(45),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: Text('Save breaks', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
                 ),
-              ]),
-            ),
-          ]),
+              ),
+            ]),
+          ],
         );
       }),
     );
@@ -376,203 +337,255 @@ class _BusinessHoursScreenState extends State<BusinessHoursScreen> {
   }
   @override
   Widget build(BuildContext context) {
-    final nav = AppNav.maybeOf(context);
+    Widget timeField(String label, String dayKey, String field) => Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _fieldLabel(label),
+            GestureDetector(
+              onTap: () => _pickTime(dayKey, field),
+              child: Container(
+                height: 48,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.line, width: 1.5),
+                ),
+                child: Row(children: [
+                  Expanded(
+                    child: Text(_formatTimeOfDay(_parseTime(_days[dayKey]![field])),
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: _inputText),
+                  ),
+                  const Icon(Icons.schedule_rounded, size: 17, color: AppColors.ink),
+                ]),
+              ),
+            ),
+          ]),
+        );
 
-    return Scaffold(
-      backgroundColor: AppColors.surface2,
+    return _SubPage(
+      title: 'Business Hours',
+      onBack: () => Navigator.of(context).pop(),
+      onTab: (i) {
+        if (i != 2) {
+          Navigator.of(context).pop(i);
+        }
+      },
       floatingActionButton: _loading
           ? null
-          : FloatingActionButton.extended(
-              onPressed: _saving ? null : _saveAll,
-              backgroundColor: AppColors.evaGreen,
-              icon: _saving
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                  : const Icon(Icons.save_outlined, color: Colors.white),
-              label: Text('Save All', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
+          : _SaveFab(
+              label: 'Save All',
+              busy: _saving,
+              onTap: _saving ? null : _saveAll,
             ),
-      body: GreenHeaderScaffold(
-        title: 'Ticketing',
-        onMenu: nav?.openDrawer,
-        headerChild: GreenSegmented(
-          items: const ['Dashboard', 'Tickets', 'Settings'],
-          selected: 2, // Settings
-          onChanged: (i) {
-            if (i != 2) {
-              Navigator.of(context).pop(i);
-            }
-          },
-        ),
-        sheet: _loading
-            ? const SkeletonForm(fields: 6, button: false, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
-            : SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 90),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Back button row
-                    GestureDetector(
-                      onTap: () => Navigator.of(context).pop(),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                        decoration: BoxDecoration(
-                            color: AppColors.evaGreen,
-                            borderRadius: BorderRadius.circular(10)),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.arrow_back_ios_new_rounded,
-                                size: 14, color: Colors.white),
+      child: _loading
+          ? const SkeletonForm(fields: 6, button: false, padding: EdgeInsets.fromLTRB(16, 10, 16, 16))
+          : SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  AppCard(
+                    child: Row(children: [
+                      Expanded(
+                        child: Text('Working Hours', style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.2)),
+                      ),
+                      ProtoChip(
+                        label: _timezone,
+                        icon: Icons.public_rounded,
+                        onTap: _showTimezoneSheet,
+                      ),
+                    ]),
+                  ),
+                  ..._days.keys.map((dayKey) {
+                    final dayVal = _days[dayKey]!;
+                    final isOpen = dayVal['enabled'] == true;
+                    final hoursStr = _calculateWorkingHours(dayKey);
+
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: AppCard(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                          Row(children: [
+                            Expanded(
+                              child: Text(_dayLabels[dayKey]!, style: AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
+                            ),
+                            Text(hoursStr, style: ProtoText.t3()),
+                            const SizedBox(width: 10),
+                            Text(isOpen ? 'Open' : 'Closed', style: ProtoText.t3()),
                             const SizedBox(width: 6),
-                            Text('Back',
-                                style: AppText.poppins(
-                                    size: 13,
-                                    weight: FontWeight.w700,
-                                    color: Colors.white)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-
-                    // Screen Title
-                    Text('Business Hours',
-                        style: AppText.poppins(
-                            size: 20,
-                            weight: FontWeight.w800,
-                            color: AppColors.ink)),
-                    const SizedBox(height: 14),
-
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppColors.line),
-                        boxShadow: AppColors.shadowSm,
-                      ),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                          Text('Working Hours', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-                          GestureDetector(
-                            onTap: _showTimezoneSheet,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                              decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.line)),
-                              child: Row(children: [
-                                Text(_timezone, style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
-                                const SizedBox(width: 4),
-                                const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: AppColors.ink3),
-                              ]),
+                            ProtoSwitch(
+                              value: isOpen,
+                              onChanged: (v) => setState(() => dayVal['enabled'] = v),
                             ),
-                          ),
-                        ]),
-                        const SizedBox(height: 16),
-                        ..._days.keys.map((dayKey) {
-                          final dayVal = _days[dayKey]!;
-                          final isOpen = dayVal['enabled'] == true;
-                          final hoursStr = _calculateWorkingHours(dayKey);
-
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 12),
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: AppColors.surface2,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AppColors.line),
-                            ),
-                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                                Text(_dayLabels[dayKey]!, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                                Text(hoursStr, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: isOpen ? AppColors.evaGreenDeep : AppColors.ink3)),
-                              ]),
-                              const SizedBox(height: 8),
-                              Row(children: [
-                                SizedBox(
-                                  height: 24,
-                                  child: Switch(
-                                    value: isOpen,
-                                    onChanged: (v) => setState(() => dayVal['enabled'] = v),
-                                    activeThumbColor: Colors.white,
-                                    activeTrackColor: AppColors.evaGreen,
-                                    inactiveThumbColor: Colors.white,
-                                    inactiveTrackColor: AppColors.line,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  isOpen ? 'Open' : 'Closed',
-                                  style: AppText.poppins(
-                                      size: 12.5,
-                                      weight: FontWeight.w700,
-                                      color: isOpen ? AppColors.evaGreenDeep : AppColors.ink3),
-                                ),
-                              ]),
-                              if (isOpen) ...[
-                                const SizedBox(height: 12),
-                                Text('Start Time', style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
-                                const SizedBox(height: 4),
-                                GestureDetector(
-                                  onTap: () => _pickTime(dayKey, 'start'),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                    decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.line)),
-                                    child: Row(children: [
-                                      const Icon(Icons.schedule_rounded, size: 15, color: AppColors.ink4),
-                                      const SizedBox(width: 8),
-                                      Text(_formatTimeOfDay(_parseTime(dayVal['start'])), style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                                      const Spacer(),
-                                      const Icon(Icons.schedule_rounded, size: 15, color: AppColors.ink4),
-                                    ]),
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                Text('End Time', style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
-                                const SizedBox(height: 4),
-                                GestureDetector(
-                                  onTap: () => _pickTime(dayKey, 'end'),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                    decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.line)),
-                                    child: Row(children: [
-                                      const Icon(Icons.schedule_rounded, size: 15, color: AppColors.ink4),
-                                      const SizedBox(width: 8),
-                                      Text(_formatTimeOfDay(_parseTime(dayVal['end'])), style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                                      const Spacer(),
-                                      const Icon(Icons.schedule_rounded, size: 15, color: AppColors.ink4),
-                                    ]),
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                Row(children: [
-                                  Text('Breaks: ', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-                                  Text(
-                                    dayVal['breaks'].length > 0 ? '${dayVal['breaks'].length} configured' : 'No breaks configured',
-                                    style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink2),
-                                  ),
-                                ]),
-                                const SizedBox(height: 8),
-                                OutlinedButton.icon(
-                                  onPressed: () => _showBreaksModal(dayKey),
-                                  icon: const Icon(Icons.edit_outlined, size: 15),
-                                  label: const Text('Configure Breaks'),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: AppColors.ink2,
-                                    side: const BorderSide(color: AppColors.line),
-                                    minimumSize: const Size.fromHeight(36),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                  ),
-                                ),
-                              ],
+                          ]),
+                          if (isOpen) ...[
+                            const SizedBox(height: 10),
+                            Row(children: [
+                              timeField('Start Time', dayKey, 'start'),
+                              const SizedBox(width: 8),
+                              timeField('End Time', dayKey, 'end'),
                             ]),
-                          );
-                        }),
-                      ]),
-                    ),
-                  ],
-                ),
+                            const SizedBox(height: 10),
+                            Row(children: [
+                              Expanded(
+                                child: Text(
+                                  dayVal['breaks'].length > 0 ? 'Breaks: ${dayVal['breaks'].length} configured' : 'Breaks: No breaks configured',
+                                  style: ProtoText.t3(),
+                                ),
+                              ),
+                              ProtoButton.outline(
+                                'Configure Breaks',
+                                small: true,
+                                onTap: () => _showBreaksModal(dayKey),
+                              ),
+                            ]),
+                          ],
+                        ]),
+                      ),
+                    );
+                  }),
+                ],
               ),
-      ),
+            ),
     );
   }
 
 }
+
+/// `.fab`: the gradient "Save All" pill; a spinner replaces the icon while saving.
+class _SaveFab extends StatelessWidget {
+  final String label;
+  final bool busy;
+  final VoidCallback? onTap;
+  const _SaveFab({required this.label, required this.busy, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    const shadow = [Shadow(color: Color(0x40235A0C), blurRadius: 1, offset: Offset(0, 1))];
+    return Container(
+      height: 56,
+      decoration: BoxDecoration(
+        gradient: AppColors.buttonGradient,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: const [BoxShadow(color: Color(0x6656C221), blurRadius: 28, offset: Offset(0, 14))],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (busy)
+                const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+              else
+                const Icon(Icons.check_rounded, size: 20, color: Colors.white, shadows: shadow),
+              const SizedBox(width: 8),
+              Text(label, style: AppText.sans(size: 14, weight: FontWeight.w700, color: Colors.white).copyWith(shadows: shadow)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Prototype sub-page kit (private copy per file; presentation only) ──────
+
+/// The new UI's settings sub-page: a back-arrow header with the page title,
+/// then the page-coloured sheet with the Ticketing tabs (Settings selected).
+class _SubPage extends StatelessWidget {
+  final String title;
+  final VoidCallback onBack;
+  final ValueChanged<int> onTab;
+  final Widget? floatingActionButton;
+  final Widget child;
+  const _SubPage({required this.title, required this.onBack, required this.onTab, this.floatingActionButton, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return Scaffold(
+      backgroundColor: AppColors.surface2,
+      floatingActionButton: floatingActionButton,
+      body: Column(children: [
+        GreenHeaderBar(
+          // Where this page sits, above its name.
+          eyebrow: 'Ticketing › Settings',
+          title: title,
+          leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: onBack),
+        ),
+        Expanded(
+          child: Transform.translate(
+            offset: const Offset(0, -22),
+            child: Container(
+              decoration: const BoxDecoration(
+                color: AppColors.surface2,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: MediaQuery(
+                data: mq.copyWith(padding: mq.padding.copyWith(top: 0)),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 18),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    AppTabBar(tabs: const ['Dashboard', 'Tickets', 'Settings'], selected: 2, onChanged: onTab),
+                    Expanded(child: child),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// `.field>span`: 12px bold label with a red asterisk when required.
+Widget _fieldLabel(String text, {bool required = false}) => Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text.rich(TextSpan(children: [
+        TextSpan(text: text, style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
+        if (required) TextSpan(text: ' *', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.danger)),
+      ])),
+    );
+
+/// `.input` text: 14px, ink.
+TextStyle get _inputText => AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink);
+
+/// `.bsheet`: white sheet, 28 top radius, grab handle, title + close square.
+class _ProtoSheet extends StatelessWidget {
+  final String title;
+  final List<Widget> children;
+  final VoidCallback? onClose;
+  const _ProtoSheet({required this.title, required this.children, this.onClose});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return Container(
+      constraints: BoxConstraints(maxHeight: mq.size.height * 0.88),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        boxShadow: [BoxShadow(color: Color(0x3309180E), blurRadius: 40, offset: Offset(0, -12))],
+      ),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const ProtoSheetHandle(),
+        ProtoSheetHeader(title, onClose: onClose),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(20, 12, 20, 28 + mq.viewInsets.bottom + mq.padding.bottom),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (var i = 0; i < children.length; i++) ...[if (i > 0) const SizedBox(height: 14), children[i]],
+            ]),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+

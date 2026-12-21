@@ -1,16 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 
+import '../api/api_client.dart' show ApiException;
 import '../api/app_scope.dart';
 import '../api/auth_repository.dart';
+import '../api/whatsapp_display_name.dart';
 import '../shell/app_nav.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import '../utils/invoice_pdf.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments;
 import '../widgets/eva_brand.dart';
+import '../widgets/profile_photo.dart';
 import '../widgets/profile_sheets.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
 import 'package:image_picker/image_picker.dart';
+import 'catalog_orders_screen.dart' show saveExportFile;
 
 /// One-shot deep-link target for the Profile sub-tab. Set this (e.g. to the
 /// Subscription index) just before navigating to the Profile route; the screen
@@ -41,26 +48,13 @@ class _Member {
   final String mobile;
   final String role;
 
-  _Member({
-    required this.id,
-    required this.name,
-    required this.countryCode,
-    required this.mobile,
-    required this.role,
-  });
+  _Member({required this.id, required this.name, required this.countryCode, required this.mobile, required this.role});
 
   String get initial => name.isEmpty ? '?' : name.characters.first.toUpperCase();
   String get fullNumber => '+$countryCode$mobile';
   Color get color {
     final hash = id.hashCode;
-    final colors = [
-      AppColors.evaGreenDeep,
-      AppColors.info,
-      const Color(0xFF8E24AA),
-      const Color(0xFFD81B60),
-      const Color(0xFFE65100),
-      const Color(0xFF00ACC1),
-    ];
+    final colors = [AppColors.evaGreenDeep, AppColors.info, const Color(0xFF8E24AA), const Color(0xFFD81B60), const Color(0xFFE65100), const Color(0xFF00ACC1)];
     return colors[hash % colors.length];
   }
 }
@@ -69,6 +63,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   int _tab = 0;
   Map<String, dynamic>? _profile;
   Map<String, dynamic>? _userAttr;
+
+  // WhatsApp Display Name card (GET /users/profile/display-name).
+  WhatsAppDisplayName? _displayName;
+  bool _displayNameRequested = false;
+  bool _displayNameLoading = true; // until the first answer
+  bool _displayStatusLoading = false;
   Future<List<Map<String, dynamic>>>? _invoices;
   UserPlan? _plan;
   bool _planRequested = false;
@@ -81,11 +81,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (index >= 3) {
         targetOffset = (index - 2) * 110.0;
       }
-      _tabScrollController.animateTo(
-        targetOffset,
-        duration: const Duration(milliseconds: 350),
-        curve: Curves.easeInOut,
-      );
+      _tabScrollController.animateTo(targetOffset, duration: const Duration(milliseconds: 350), curve: Curves.easeInOut);
     }
   }
 
@@ -130,9 +126,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (mounted) {
         setState(() {
           _countries = list;
-          final indiaIdx = list.indexWhere(
-            (c) => (c['name'] ?? '').toString().toLowerCase() == 'india',
-          );
+          final indiaIdx = list.indexWhere((c) => (c['name'] ?? '').toString().toLowerCase() == 'india');
           _selectedCountry = indiaIdx != -1 ? list[indiaIdx] : (list.isNotEmpty ? list.first : null);
           _countriesLoading = false;
         });
@@ -188,6 +182,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
     } catch (_) {}
 
+    await _loadDisplayName();
     await _loadTeam();
     await _loadCountries();
 
@@ -384,7 +379,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     677: 7, // Solomon Islands
     27: 9, // South Africa
     82: 10, // South Korea
-    94: 10, // Sri Lanka
+    94: 9, // Sri Lanka
     46: 9, // Sweden
     41: 9, // Switzerland
     963: 9, // Syria
@@ -611,26 +606,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
   };
 
   static final List<Map<String, dynamic>> _countryCodesList = _countryLengths.keys.map((code) {
-    return <String, dynamic>{
-      'code': code.toString(),
-      'name': _countryNames[code] ?? 'Unknown',
-      'label': '+$code (${_countryNames[code] ?? 'Unknown'})',
-    };
+    return <String, dynamic>{'code': code.toString(), 'name': _countryNames[code] ?? 'Unknown', 'label': '+$code (${_countryNames[code] ?? 'Unknown'})'};
   }).toList()..sort((a, b) => a['name'].toString().compareTo(b['name'].toString()));
-
-
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final svc = AppScope.of(context);
     _profile ??= svc.session.profile;
-    svc.auth.fetchProfile().then((p) {
-      if (mounted) setState(() => _profile = p);
-    }).catchError((_) {});
-    svc.auth.fetchUserAttr().then((attr) {
-      if (mounted) setState(() => _userAttr = attr);
-    }).catchError((_) {});
+    svc.auth
+        .fetchProfile()
+        .then((p) {
+          if (mounted) setState(() => _profile = p);
+        })
+        .catchError((_) {});
+    svc.auth
+        .fetchUserAttr()
+        .then((attr) {
+          if (mounted) setState(() => _userAttr = attr);
+        })
+        .catchError((_) {});
+    if (!_displayNameRequested) _loadDisplayName();
     if (_team == null && !_teamLoading) {
       _loadTeam();
     }
@@ -642,9 +638,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _invoices ??= svc.auth.fetchWalletTransactions().catchError((_) => <Map<String, dynamic>>[]);
     if (!_planRequested) {
       _planRequested = true;
-      svc.auth.fetchUserPlan().then((p) {
-        if (mounted) setState(() => _plan = p);
-      }).catchError((_) {});
+      svc.auth
+          .fetchUserPlan()
+          .then((p) {
+            if (mounted) setState(() => _plan = p);
+          })
+          .catchError((_) {});
     }
   }
 
@@ -656,14 +655,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String get _name => _editName ?? (_profile?['name'] ?? _profile?['username'] ?? AppScope.sessionOf(context).username ?? 'User').toString();
   String get _email => _editEmail ?? (_profile?['email'] ?? AppScope.sessionOf(context).email ?? '').toString();
   static const _tabs = ['Account', 'Team', 'Password', 'Pricing', 'Subscription', 'Transactions'];
-  static const _tabIcons = [
-    Icons.person_outline_rounded,
-    Icons.groups_outlined,
-    Icons.lock_outline_rounded,
-    Icons.sell_outlined,
-    Icons.card_membership_outlined,
-    Icons.receipt_long_outlined,
-  ];
 
   @override
   Widget build(BuildContext context) {
@@ -671,145 +662,95 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final mq = MediaQuery.of(context);
     final topPad = mq.padding.top;
     final bottomPad = mq.padding.bottom;
-    return Column(
-      children: [
-        Container(
-          width: double.infinity,
-          padding: EdgeInsets.fromLTRB(16, topPad + 8, 16, 24),
-          decoration: const BoxDecoration(gradient: AppColors.evaGradient),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    final company = (_userAttr?['companyName'] ?? _profile?['company'] ?? '').toString().trim();
+    // The prototype's profile: the header, the profile card overlapping its
+    // bottom by 48px, the tab chips and the panel — all in one scroll.
+    return RefreshIndicator(
+      onRefresh: _handleRefresh,
+      color: AppColors.evaGreen,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.only(bottom: bottomPad + 30),
+        children: [
+          Stack(
             children: [
-              SizedBox(
-                height: 46,
-                child: Row(
-                  children: [
-                    GlassIconButton(icon: Icons.menu_rounded, onTap: nav.openDrawer),
-                    const SizedBox(width: 12),
-                    Expanded(child: Text('Profile', style: AppText.screenTitle.copyWith(color: Colors.white))),
-                  ],
-                ),
+              GreenHeaderBar(
+                title: 'Profile',
+                leading: GlassIconButton(icon: Icons.menu_rounded, onTap: nav.openDrawer, tooltip: 'Menu'),
+                overlap: false,
+                bottomPadding: 58,
               ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(16),
-                      boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.18), blurRadius: 18, offset: const Offset(0, 8))],
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: () {
-                      final imgUrl = _profile?['profile_picture_url'] ?? _profile?['whatsAppDisplayImage'];
-                      if (imgUrl != null && imgUrl.toString().isNotEmpty) {
-                        return Image.network(
-                          imgUrl.toString(),
-                          width: 60,
-                          height: 60,
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) => const Padding(
-                            padding: EdgeInsets.all(10.0),
-                            child: EvaMark(size: 40),
-                          ),
-                        );
-                      }
-                      return const Padding(
-                        padding: EdgeInsets.all(10.0),
-                        child: EvaMark(size: 40),
-                      );
-                    }(),
+              Padding(
+                padding: EdgeInsets.fromLTRB(16, topPad + 62, 16, 0),
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: _cardDeco(),
+                  child: Row(
+                    children: [
+                      _ProfileLogo(
+                        size: 60,
+                        imageUrl: (_profile?['profile_picture_url'] ?? _profile?['whatsAppDisplayImage'])?.toString(),
+                        initials: _initials(company.isNotEmpty ? company : _name),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.display(size: 18, weight: FontWeight.w700, letterSpacing: -0.3, color: AppColors.ink, height: 1.2),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(_email, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3()),
+                            if (company.isNotEmpty) ...[const SizedBox(height: 4), ProtoPill(company, pal: (AppColors.evaGreen50, AppColors.evaGreenDark))],
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 22, weight: FontWeight.w800, color: Colors.white)),
-                        Text(_email, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.9))),
-                      ],
-                    ),
-                  ),
-                ],
+                ),
               ),
             ],
           ),
-        ),
-        Expanded(
-          child: Transform.translate(
-            offset: const Offset(0, -18),
-            child: Container(
-              decoration: const BoxDecoration(
-                color: AppColors.surface2,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: MediaQuery(
-                data: mq.copyWith(
-                  padding: mq.padding.copyWith(top: 0, bottom: bottomPad),
-                ),
-                child: Column(
-                  children: [
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      height: 38,
-                      child: ListView.separated(
-                        controller: _tabScrollController,
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        itemCount: _tabs.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 8),
-                        itemBuilder: (context, i) => _tabChip(i),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Expanded(
-                      child: RefreshIndicator(
-                        onRefresh: _handleRefresh,
-                        color: AppColors.evaGreen,
-                        child: ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPad + 30),
-                          children: _panel(nav),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 34,
+            child: ListView.separated(
+              controller: _tabScrollController,
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: _tabs.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, i) => _tabChip(i),
             ),
           ),
-        ),
-      ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: _panel(nav)),
+          ),
+        ],
+      ),
     );
   }
 
+  static String _initials(String n) {
+    final w = n.trim().split(RegExp(r'\s+')).where((x) => RegExp(r'[A-Za-z]').hasMatch(x)).toList();
+    if (w.isEmpty) return '';
+    return (w[0][0] + (w.length > 1 ? w[1][0] : '')).toUpperCase();
+  }
+
+  /// `.chip`: the prototype's profile tabs (selected = green gradient).
   Widget _tabChip(int i) {
-    final active = i == _tab;
-    return GestureDetector(
+    return ProtoChip(
+      label: _tabs[i],
+      selected: i == _tab,
       onTap: () {
         setState(() => _tab = i);
         _scrollToTab(i);
       },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: active ? AppColors.evaGreen : Colors.white,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: active ? Colors.transparent : AppColors.line),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(_tabIcons[i], size: 15, color: active ? Colors.white : AppColors.ink3),
-            const SizedBox(width: 6),
-            Text(_tabs[i], style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: active ? Colors.white : AppColors.ink3)),
-          ],
-        ),
-      ),
     );
   }
 
@@ -866,43 +807,31 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
+  /// `kv()`: muted label left, bold value right; hairlines between rows.
   Widget _profileField(String label, dynamic value, IconData icon, {bool first = false, Widget? customValue}) {
     return Container(
-      decoration: BoxDecoration(border: first ? null : const Border(top: BorderSide(color: AppColors.surface3))),
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      decoration: BoxDecoration(
+        border: first ? null : const Border(top: BorderSide(color: AppColors.line2)),
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 32,
-            height: 32,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: AppColors.evaGreen50,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, size: 16, color: AppColors.evaGreenDeep),
+          Text(
+            label,
+            style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink3),
           ),
           const SizedBox(width: 12),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4)),
-                const SizedBox(height: 3),
-                if (customValue != null)
-                  customValue
-                else
+            child: Align(
+              alignment: Alignment.topRight,
+              child:
+                  customValue ??
                   Text(
                     (value ?? '—').toString(),
-                    style: AppText.poppins(
-                      size: 13.5,
-                      weight: FontWeight.w700,
-                      color: AppColors.ink,
-                      height: 1.3,
-                    ),
+                    textAlign: TextAlign.right,
+                    style: AppText.sans(size: 13, weight: FontWeight.w800, color: AppColors.ink, height: 1.3),
                   ),
-              ],
             ),
           ),
         ],
@@ -912,69 +841,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _cardHeader(String title, IconData icon) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: AppColors.evaGreen50,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, size: 18, color: AppColors.evaGreenDeep),
-          ),
-          const SizedBox(width: 12),
-          Text(
-            title,
-            style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
-          ),
-        ],
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Text(
+        title,
+        style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.3, color: AppColors.ink),
       ),
     );
   }
 
   Widget _statusBadge(String status) {
     final isActive = status.toLowerCase() == 'active' || status.toLowerCase() == 'live';
-    final bg = isActive ? const Color(0xFFE8F8EE) : const Color(0xFFFEF3F2);
-    final fg = isActive ? AppColors.evaGreenDeep : AppColors.danger;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            status[0].toUpperCase() + status.substring(1),
-            style: AppText.poppins(size: 12, weight: FontWeight.w700, color: fg),
-          ),
-        ],
-      ),
-    );
+    return ProtoPill('● ${status[0].toUpperCase()}${status.substring(1)}', pal: isActive ? ProtoPal.green : ProtoPal.red);
   }
+
+  /// `card()`: white, padding 16.
+  Widget _pCard({required Widget child}) => Container(width: double.infinity, padding: const EdgeInsets.all(16), decoration: _cardDeco(), child: child);
 
   // ---------------- Account ----------------
   List<Widget> _accountPanel() {
     if (_profile == null || _userAttr == null) {
-      return [
-        const SkeletonDetail(rows: 8, padding: EdgeInsets.zero),
-      ];
+      return [const SkeletonDetail(rows: 8, padding: EdgeInsets.zero)];
     }
 
     final pName = _userAttr?['username'] ?? _profile?['name'] ?? _profile?['username'] ?? AppScope.sessionOf(context).username ?? '—';
     final pEmail = _profile?['email'] ?? '—';
     final pDesc = _profile?['description'] ?? '—';
-    
+    final about = (_profile?['about'] ?? _profile?['whatsAppAbout'] ?? '').toString().trim();
+
     String pWebsite = '—';
     final rawWebsites = _profile?['websites'] ?? _profile?['website'];
     if (rawWebsites is List) {
@@ -991,67 +884,44 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     return [
       // Card 1: WhatsApp Profile
-      AppCard(
+      _pCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border.all(color: AppColors.line),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: () {
-                    final imgUrl = _profile?['profile_picture_url'] ?? _profile?['whatsAppDisplayImage'];
-                    if (imgUrl != null && imgUrl.toString().isNotEmpty) {
-                      return Image.network(
-                        imgUrl.toString(),
-                        width: 48,
-                        height: 48,
-                        fit: BoxFit.cover,
-                        errorBuilder: (context, error, stackTrace) => const Padding(
-                          padding: EdgeInsets.all(8.0),
-                          child: EvaLogo(height: 32, onGreen: false),
-                        ),
-                      );
-                    }
-                    return const Padding(
-                      padding: EdgeInsets.all(8.0),
-                      child: EvaLogo(height: 32, onGreen: false),
-                    );
-                  }(),
+                _ProfileLogo(
+                  size: 52,
+                  imageUrl: (_profile?['profile_picture_url'] ?? _profile?['whatsAppDisplayImage'])?.toString(),
+                  initials: _initials((_userAttr?['companyName'] ?? _profile?['company'] ?? pName).toString()),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(pName.toString(), style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-                      Text(pEmail.toString(), style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                      Text(
+                        pName.toString(),
+                        style: AppText.sans(size: 15, weight: FontWeight.w800, color: AppColors.ink),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(pEmail.toString(), style: ProtoText.t3()),
                     ],
                   ),
                 ),
-                InkWell(
-                  onTap: _editProfile,
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppColors.evaGreen50,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.evaGreen200),
-                    ),
-                    child: const Icon(Icons.edit_note_rounded, size: 20, color: AppColors.evaGreenDeep),
+                Material(
+                  color: AppColors.evaGreen50,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    onTap: _editProfile,
+                    customBorder: const CircleBorder(),
+                    child: const SizedBox(width: 36, height: 36, child: Icon(Icons.edit_outlined, size: 16, color: AppColors.evaGreen)),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            if (about.isNotEmpty) ...[const SizedBox(height: 10), Text('“$about”', style: ProtoText.t2().copyWith(fontStyle: FontStyle.italic))],
+            const SizedBox(height: 10),
             _profileField('Description', pDesc, Icons.description_outlined, first: true),
             _profileField('Website', pWebsite, Icons.language_rounded),
             _profileField('Business Vertical', pVertical, Icons.business_center_outlined),
@@ -1059,10 +929,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ],
         ),
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
+
+      // WhatsApp Display Name (web: under the profile card)
+      _displayNameCard(),
+      const SizedBox(height: 12),
 
       // Card 2: Account Details
-      AppCard(
+      _pCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1084,10 +958,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ],
         ),
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
 
       // Card 3: Company Details
-      AppCard(
+      _pCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1107,11 +981,393 @@ class _ProfileScreenState extends State<ProfileScreen> {
     ];
   }
 
+  // ---------------- WhatsApp Display Name ----------------
+  Future<void> _loadDisplayName() async {
+    _displayNameRequested = true;
+    final auth = AppScope.of(context).auth;
+    try {
+      final d = await auth.fetchDisplayName();
+      if (mounted) setState(() => _displayName = d);
+    } catch (_) {
+      // Shown as "Not provided", as the web does when the lookup fails.
+    } finally {
+      if (mounted) setState(() => _displayNameLoading = false);
+    }
+  }
+
+  static (Color, Color) _displayNamePal(String status) => switch (WhatsAppDisplayName.tone(status)) {
+        DisplayNameTone.approved => ProtoPal.green,
+        DisplayNameTone.declined => ProtoPal.red,
+        DisplayNameTone.pending => ProtoPal.amber,
+      };
+
+  Widget _displayNamePill(String status) =>
+      ProtoPill(WhatsAppDisplayName.statusLabel(status), pal: _displayNamePal(status));
+
+  String _errorText(Object e, String fallback) =>
+      e is ApiException && e.message.trim().isNotEmpty && !e.message.startsWith('Request failed') ? e.message : fallback;
+
+  /// my.askeva.io's "Whatsapp Display Name" card: the name with its review
+  /// status, an edit button, and (with a Meta token) a status lookup.
+  Widget _displayNameCard() {
+    final d = _displayName;
+    final name = d?.displayName ?? '';
+    final status = d?.nameStatus ?? '';
+    final locked = _userAttr?['businessWhatsappNumber']?.toString() == WhatsAppDisplayName.lockedNumber;
+    final canEdit = !locked && !_displayNameLoading;
+    return _pCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'WhatsApp Display Name',
+                        style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.3, color: AppColors.ink),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    const Tooltip(
+                      message: WhatsAppDisplayName.info,
+                      triggerMode: TooltipTriggerMode.tap,
+                      showDuration: Duration(seconds: 5),
+                      child: Icon(Icons.help_outline_rounded, size: 17, color: AppColors.ink3),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Opacity(
+                opacity: canEdit ? 1 : 0.45,
+                child: Material(
+                  color: AppColors.evaGreen50,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    onTap: canEdit ? _editDisplayName : null,
+                    customBorder: const CircleBorder(),
+                    child: const Tooltip(
+                      message: 'Edit Display Name',
+                      child: SizedBox(width: 36, height: 36, child: Icon(Icons.edit_outlined, size: 16, color: AppColors.evaGreen)),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _profileField(
+            'Display Name',
+            null,
+            Icons.sell_outlined,
+            first: true,
+            customValue: Text(
+              _displayNameLoading ? 'Loading...' : (name.isEmpty ? 'Not provided' : name),
+              textAlign: TextAlign.right,
+              style: AppText.sans(
+                size: 13,
+                weight: name.isEmpty ? FontWeight.w500 : FontWeight.w800,
+                color: name.isEmpty ? AppColors.ink3 : AppColors.ink,
+                height: 1.3,
+              ),
+            ),
+          ),
+          if (!_displayNameLoading && (status.isNotEmpty || d?.hasMetaToken == true))
+            _profileField(
+              'Status',
+              null,
+              Icons.verified_outlined,
+              customValue: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (status.isNotEmpty) Flexible(child: _displayNamePill(status)),
+                  if (d?.hasMetaToken == true) ...[
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: 'View Display Name Status',
+                      child: Material(
+                        color: AppColors.evaGreen,
+                        shape: const CircleBorder(),
+                        child: InkWell(
+                          onTap: _displayStatusLoading ? null : _showDisplayNameStatus,
+                          customBorder: const CircleBorder(),
+                          child: SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: _displayStatusLoading
+                                ? const Padding(
+                                    padding: EdgeInsets.all(7),
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  )
+                                : const Icon(Icons.sync_rounded, size: 16, color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// The web's inline edit, as a sheet: Save asks "Confirm Display Name",
+  /// then PATCH /users/profile/display-name sends it to Meta for review.
+  void _editDisplayName() {
+    final auth = AppScope.of(context).auth;
+    final controller = TextEditingController(text: _displayName?.displayName ?? '');
+    var saving = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSt) {
+          Future<void> save() async {
+            final value = controller.text.trim();
+            if (value.isEmpty) {
+              appToast(ctx, 'Display name is required.', isError: true);
+              return;
+            }
+            final ok = await _confirmDisplayName(ctx, value);
+            if (ok != true || !ctx.mounted) return;
+            setSt(() => saving = true);
+            try {
+              await auth.updateDisplayName(value);
+              if (ctx.mounted) Navigator.of(ctx).pop();
+              if (mounted) appToast(context, 'Display name submitted for review.', isSuccess: true);
+              _loadDisplayName();
+            } catch (e) {
+              if (ctx.mounted) {
+                appToast(ctx, _errorText(e, 'Failed to update display name.'), isError: true);
+                setSt(() => saving = false);
+              }
+            }
+          }
+
+          return Container(
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 16),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const ProtoSheetHandle(),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Edit Display Name',
+                          style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+                        ),
+                      ),
+                      ProtoIconButton(Icons.close_rounded, onTap: () => Navigator.of(ctx).pop()),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(WhatsAppDisplayName.info, style: ProtoText.t3()),
+                  const SizedBox(height: 16),
+                  Text.rich(
+                    TextSpan(children: [
+                      const TextSpan(text: 'Display Name'),
+                      TextSpan(text: ' *', style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.danger)),
+                    ]),
+                    style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: controller,
+                    autofocus: true,
+                    maxLength: 100,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => saving ? null : save(),
+                    style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                    decoration: InputDecoration(
+                      hintText: 'Business display name',
+                      hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
+                      filled: true,
+                      fillColor: Colors.white,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: AppColors.line, width: 1.5),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ProtoButton.soft('Cancel', block: true, onTap: saving ? null : () => Navigator.of(ctx).pop()),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ProtoButton('Save', block: true, busy: saving, onTap: saving ? null : save),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// The web's "Confirm Display Name" check before the name goes to Meta.
+  Future<bool?> _confirmDisplayName(BuildContext ctx, String value) => showDialog<bool>(
+        context: ctx,
+        builder: (dctx) => AlertDialog(
+          backgroundColor: AppColors.surface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          titlePadding: const EdgeInsets.fromLTRB(22, 16, 10, 0),
+          contentPadding: const EdgeInsets.fromLTRB(22, 8, 22, 0),
+          actionsPadding: const EdgeInsets.fromLTRB(22, 16, 22, 22),
+          title: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Confirm Display Name',
+                  style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.of(dctx).pop(false),
+                icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Are you sure you want to update this display name?',
+                  style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2)),
+              const SizedBox(height: 10),
+              Text(value, style: AppText.poppins(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
+              const SizedBox(height: 10),
+              Text('Please check the spelling and spacing, then click OK to confirm.',
+                  style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink3)),
+            ],
+          ),
+          actions: [
+            ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(dctx).pop(false)),
+            ProtoButton('OK', small: true, onTap: () => Navigator.of(dctx).pop(true)),
+          ],
+        ),
+      );
+
+  /// The web's "Display Name Status": the current name and the requested one
+  /// (or "No pending change"), each with its review status.
+  Future<void> _showDisplayNameStatus() async {
+    final auth = AppScope.of(context).auth;
+    setState(() => _displayStatusLoading = true);
+    DisplayNameRequest req;
+    try {
+      req = await auth.fetchDisplayNameStatus();
+    } catch (e) {
+      if (mounted) appToast(context, _errorText(e, 'Failed to fetch status.'), isError: true);
+      return;
+    } finally {
+      if (mounted) setState(() => _displayStatusLoading = false);
+    }
+    if (!mounted) return;
+
+    Widget row(String label, String value, String status, {bool muted = false}) => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(label, style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink3)),
+                    const SizedBox(height: 2),
+                    Text(
+                      value,
+                      style: AppText.sans(
+                        size: 14.5,
+                        weight: muted ? FontWeight.w500 : FontWeight.w700,
+                        color: muted ? AppColors.ink3 : AppColors.ink,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (status.isNotEmpty) ...[const SizedBox(width: 10), _displayNamePill(status)],
+            ],
+          ),
+        );
+
+    final current = _displayName;
+    await showDialog<void>(
+      context: context,
+      builder: (dctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        titlePadding: const EdgeInsets.fromLTRB(22, 16, 10, 0),
+        contentPadding: const EdgeInsets.fromLTRB(22, 12, 22, 22),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Display Name Status',
+                style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+              ),
+            ),
+            IconButton(
+              onPressed: () => Navigator.of(dctx).pop(),
+              icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
+        content: Container(
+          decoration: BoxDecoration(
+            border: Border.all(color: AppColors.line2),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              row(
+                'Current display name',
+                (current?.displayName.isNotEmpty ?? false) ? current!.displayName : '-',
+                current?.nameStatus ?? '',
+              ),
+              const Divider(height: 1, color: AppColors.line2),
+              req.isPending
+                  ? row('Requested display name', req.newDisplayName, req.newNameStatus)
+                  : row('Requested display name', 'No pending change', '', muted: true),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _editProfile() {
     final whatsAppAbout = TextEditingController(text: _profile?['about'] ?? _profile?['whatsAppAbout'] ?? '');
     final email = TextEditingController(text: _profile?['email'] ?? '');
     final desc = TextEditingController(text: _profile?['description'] ?? '');
-    
+
     // Website cleanup: strip brackets if stored as a list string
     String initialWebsite = '';
     final rawWebsites = _profile?['websites'] ?? _profile?['website'];
@@ -1124,7 +1380,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       initialWebsite = initialWebsite.substring(1, initialWebsite.length - 1).trim();
     }
     final website = TextEditingController(text: initialWebsite);
-    
+
     final address = TextEditingController(text: _profile?['address'] ?? '');
 
     const verticalOptions = {
@@ -1163,299 +1419,304 @@ class _ProfileScreenState extends State<ProfileScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
-        Widget field(
-          String l,
-          TextEditingController c, {
-          int maxLines = 1,
-          bool required = false,
-          int? maxLen,
-        }) => Padding(
-              padding: const EdgeInsets.only(bottom: 14),
+        Widget field(String l, TextEditingController c, {int maxLines = 1, bool required = false, int? maxLen}) => Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text.rich(TextSpan(
+                style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
+                children: [
+                  TextSpan(text: l),
+                  if (required) const TextSpan(text: ' *', style: TextStyle(color: AppColors.danger)),
+                ],
+              )),
+              const SizedBox(height: 6),
+              TextField(
+                controller: c,
+                maxLines: maxLines,
+                maxLength: maxLen,
+                style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: Colors.white,
+                  counterText: '',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: AppColors.line, width: 1.5),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                  ),
+                ),
+              ),
+              if (maxLen != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: StatefulBuilder(
+                      builder: (context, setFieldSt) {
+                        c.addListener(() {
+                          if (context.mounted) setFieldSt(() {});
+                        });
+                        return Text(
+                          '${c.text.length} / $maxLen',
+                          style: AppText.sans(size: 11, weight: FontWeight.w500, color: AppColors.ink3),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+
+        return StatefulBuilder(
+          builder: (ctx, setSt) {
+            return Container(
+              height: MediaQuery.of(ctx).size.height * 0.88,
+              decoration: const BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+              padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const ProtoSheetHandle(),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
-                      Text(l, style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-                      if (required) Text(' *', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.danger)),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: c,
-                    maxLines: maxLines,
-                    maxLength: maxLen,
-                    style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                    decoration: InputDecoration(
-                      filled: true,
-                      fillColor: const Color(0xFFF5F6F8),
-                      counterText: '',
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.transparent)),
-                      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-                    ),
-                  ),
-                  if (maxLen != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: StatefulBuilder(
-                          builder: (context, setFieldSt) {
-                            c.addListener(() {
-                              if (context.mounted) setFieldSt(() {});
-                            });
-                            return Text(
-                              '${c.text.length} / $maxLen',
-                              style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4),
-                            );
-                          }
+                      Expanded(
+                        child: Text(
+                          'Edit Profile Details',
+                          style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
                         ),
                       ),
-                    ),
-                ],
-              ),
-            );
-
-        return StatefulBuilder(builder: (ctx, setSt) {
-          return Container(
-            height: MediaQuery.of(ctx).size.height * 0.90,
-            decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-            padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(child: Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)))),
-                const SizedBox(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Edit Profile Details', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-                    IconButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: const Icon(Icons.close, color: AppColors.ink3),
-                      splashRadius: 20,
-                    )
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Expanded(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 64,
-                              height: 64,
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                border: Border.all(color: AppColors.line),
-                                borderRadius: BorderRadius.circular(16),
+                      ProtoIconButton(Icons.close_rounded, onTap: () => Navigator.of(ctx).pop()),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 64,
+                                height: 64,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  border: Border.all(color: AppColors.line),
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: () {
+                                  if (uploadingLogo) {
+                                    return const Center(
+                                      child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen)),
+                                    );
+                                  }
+                                  if (tempLogoUrl != null && tempLogoUrl!.isNotEmpty) {
+                                    return Image.network(
+                                      tempLogoUrl!,
+                                      width: 64,
+                                      height: 64,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (context, error, stackTrace) =>
+                                          const Padding(padding: EdgeInsets.all(12.0), child: EvaLogo(height: 40, onGreen: false)),
+                                    );
+                                  }
+                                  return const Padding(padding: EdgeInsets.all(12.0), child: EvaLogo(height: 40, onGreen: false));
+                                }(),
                               ),
-                              clipBehavior: Clip.antiAlias,
-                              child: () {
-                                if (uploadingLogo) {
-                                  return const Center(
-                                    child: SizedBox(
-                                      width: 20,
-                                      height: 20,
-                                      child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen),
-                                    ),
-                                  );
-                                }
-                                if (tempLogoUrl != null && tempLogoUrl!.isNotEmpty) {
-                                  return Image.network(
-                                    tempLogoUrl!,
-                                    width: 64,
-                                    height: 64,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (context, error, stackTrace) => const Padding(
-                                      padding: EdgeInsets.all(12.0),
-                                      child: EvaLogo(height: 40, onGreen: false),
-                                    ),
-                                  );
-                                }
-                                return const Padding(
-                                  padding: EdgeInsets.all(12.0),
-                                  child: EvaLogo(height: 40, onGreen: false),
-                                );
-                              }(),
-                            ),
-                            const SizedBox(width: 16),
-                            ElevatedButton.icon(
-                              onPressed: uploadingLogo
-                                  ? null
-                                  : () async {
-                                      try {
-                                        final authRepo = AppScope.of(context).auth;
-                                        final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 90);
-                                        if (picked == null) return;
-                                        setSt(() => uploadingLogo = true);
-                                        final bytes = await picked.readAsBytes();
-                                        
-                                        String? mime = picked.mimeType;
-                                        if (mime == null) {
-                                          final ext = picked.name.split('.').last.toLowerCase();
-                                          if (ext == 'jpg' || ext == 'jpeg') {
-                                            mime = 'image/jpeg';
-                                          } else if (ext == 'png') {
-                                            mime = 'image/png';
-                                          } else if (ext == 'gif') {
-                                            mime = 'image/gif';
-                                          } else if (ext == 'webp') {
-                                            mime = 'image/webp';
+                              const SizedBox(width: 16),
+                              ElevatedButton.icon(
+                                onPressed: uploadingLogo
+                                    ? null
+                                    : () async {
+                                        try {
+                                          final authRepo = AppScope.of(context).auth;
+                                          final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 90);
+                                          if (picked == null) return;
+                                          setSt(() => uploadingLogo = true);
+                                          final bytes = await picked.readAsBytes();
+
+                                          String? mime = picked.mimeType;
+                                          if (mime == null) {
+                                            final ext = picked.name.split('.').last.toLowerCase();
+                                            if (ext == 'jpg' || ext == 'jpeg') {
+                                              mime = 'image/jpeg';
+                                            } else if (ext == 'png') {
+                                              mime = 'image/png';
+                                            } else if (ext == 'gif') {
+                                              mime = 'image/gif';
+                                            } else if (ext == 'webp') {
+                                              mime = 'image/webp';
+                                            }
+                                          }
+
+                                          final fileUrl = await authRepo.uploadProfilePicture(bytes, picked.name, contentType: mime);
+                                          setSt(() {
+                                            tempLogoUrl = fileUrl;
+                                            uploadingLogo = false;
+                                          });
+                                          if (ctx.mounted) {
+                                            appToast(ctx, 'Logo uploaded successfully', isSuccess: true);
+                                          }
+                                        } catch (e) {
+                                          setSt(() => uploadingLogo = false);
+                                          if (ctx.mounted) {
+                                            appToast(ctx, 'Upload failed: $e', isError: true);
                                           }
                                         }
-
-                                        final fileUrl = await authRepo.uploadProfilePicture(
-                                          bytes,
-                                          picked.name,
-                                          contentType: mime,
-                                        );
-                                        setSt(() {
-                                          tempLogoUrl = fileUrl;
-                                          uploadingLogo = false;
-                                        });
-                                        if (ctx.mounted) {
-                                          appToast(ctx, 'Logo uploaded successfully', isSuccess: true);
-                                        }
-                                      } catch (e) {
-                                        setSt(() => uploadingLogo = false);
-                                        if (ctx.mounted) {
-                                          appToast(ctx, 'Upload failed: $e', isError: true);
-                                        }
-                                      }
-                                    },
-                              icon: const Icon(Icons.edit_document, size: 16, color: AppColors.evaGreenDeep),
-                              label: Text('Change Logo', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.evaGreen50,
-                                foregroundColor: AppColors.evaGreenDeep,
-                                elevation: 0,
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        field('WhatsApp About', whatsAppAbout, maxLen: 139, required: true),
-                        field('Email', email, required: true),
-                        field('Description', desc, maxLines: 3, maxLen: 512, required: true),
-                        field('Website', website, required: false),
-                        
-                        // Business Vertical
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Text('Business Vertical', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-                                  Text(' *', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.danger)),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              DropdownButtonFormField<String>(
-                                initialValue: selectedVertical,
-                                items: verticalOptions.entries.map((e) {
-                                  return DropdownMenuItem<String>(
-                                    value: e.key,
-                                    child: Text(e.value, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
-                                  );
-                                }).toList(),
-                                onChanged: (val) {
-                                  setSt(() {
-                                    selectedVertical = val ?? selectedVertical;
-                                  });
-                                },
-                                decoration: InputDecoration(
-                                  filled: true,
-                                  fillColor: const Color(0xFFF5F6F8),
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.transparent)),
-                                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                                      },
+                                icon: const Icon(Icons.upload_rounded, size: 16, color: AppColors.evaGreenDark),
+                                label: Text(
+                                  'Change Logo',
+                                  style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.evaGreenDark),
                                 ),
-                                dropdownColor: AppColors.surface,
-                                icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.ink3),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: AppColors.evaGreenDark,
+                                  elevation: 0,
+                                  minimumSize: const Size(0, 38),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                                  shape: const StadiumBorder(side: BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                                ),
                               ),
                             ],
                           ),
-                        ),
+                          const SizedBox(height: 18),
+                          field('WhatsApp About', whatsAppAbout, maxLen: 139, required: true),
+                          field('Email', email, required: true),
+                          field('Description', desc, maxLines: 3, maxLen: 512, required: true),
+                          field('Website', website, required: false),
 
-                        field('Address', address, maxLines: 3, maxLen: 256, required: true),
-                        const SizedBox(height: 12),
-
-                        SizedBox(
-                          width: double.infinity,
-                          height: 50,
-                          child: ElevatedButton.icon(
-                            onPressed: saving
-                                ? null
-                                : () async {
-                                    final newWhatsAppAbout = whatsAppAbout.text.trim();
-                                    final newEmail = email.text.trim();
-                                    final newDesc = desc.text.trim();
-                                    final newWebsite = website.text.trim();
-                                    final newAddress = address.text.trim();
-
-                                    if (newWhatsAppAbout.isEmpty || newEmail.isEmpty) {
-                                      appToast(ctx, 'WhatsApp About and email are required', isError: true);
-                                      return;
-                                    }
-
-                                    setSt(() => saving = true);
-                                    try {
-                                      final repo = AppScope.of(context).auth;
-                                      final updated = await repo.updateProfile({
-                                        'name': _profile?['name'] ?? _profile?['username'] ?? '',
-                                        'email': newEmail,
-                                        'description': newDesc,
-                                        'websites': newWebsite,
-                                        'vertical': selectedVertical,
-                                        'address': newAddress,
-                                        'whatsAppAbout': newWhatsAppAbout,
-                                        'whatsAppDisplayImage': tempLogoUrl ?? '',
-                                      });
-                                      setState(() {
-                                        _profile = updated;
-                                      });
-                                      if (ctx.mounted) Navigator.of(ctx).pop();
-                                      _snack('Profile updated successfully');
-                                    } catch (e) {
-                                      _snack('Failed to update profile: $e');
-                                      setSt(() => saving = false);
-                                    }
+                          // Business Vertical
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text.rich(TextSpan(
+                                  style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
+                                  children: const [
+                                    TextSpan(text: 'Business Vertical'),
+                                    TextSpan(text: ' *', style: TextStyle(color: AppColors.danger)),
+                                  ],
+                                )),
+                                const SizedBox(height: 6),
+                                DropdownButtonFormField<String>(
+                                  initialValue: selectedVertical,
+                                  items: verticalOptions.entries.map((e) {
+                                    return DropdownMenuItem<String>(
+                                      value: e.key,
+                                      child: Text(
+                                        e.value,
+                                        style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                                      ),
+                                    );
+                                  }).toList(),
+                                  onChanged: (val) {
+                                    setSt(() {
+                                      selectedVertical = val ?? selectedVertical;
+                                    });
                                   },
-                            icon: saving
-                                ? const SizedBox.shrink()
-                                : const Icon(Icons.description_outlined, size: 18, color: Colors.white),
-                            label: saving
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                  )
-                                : Text('Save Changes', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: Colors.white)),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.evaGreen,
-                              foregroundColor: Colors.white,
-                              elevation: 0,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                                  decoration: InputDecoration(
+                                    filled: true,
+                                    fillColor: Colors.white,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                                    enabledBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                      borderSide: const BorderSide(color: AppColors.line, width: 1.5),
+                                    ),
+                                    focusedBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                                    ),
+                                  ),
+                                  dropdownColor: AppColors.surface,
+                                  icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.ink3),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                      ],
+
+                          field('Address', address, maxLines: 3, maxLen: 256, required: true),
+                          const SizedBox(height: 12),
+
+                          SizedBox(
+                            width: double.infinity,
+                            height: 50,
+                            child: ElevatedButton.icon(
+                              onPressed: saving
+                                  ? null
+                                  : () async {
+                                      final newWhatsAppAbout = whatsAppAbout.text.trim();
+                                      final newEmail = email.text.trim();
+                                      final newDesc = desc.text.trim();
+                                      final newWebsite = website.text.trim();
+                                      final newAddress = address.text.trim();
+
+                                      if (newWhatsAppAbout.isEmpty || newEmail.isEmpty) {
+                                        appToast(ctx, 'WhatsApp About and email are required', isError: true);
+                                        return;
+                                      }
+
+                                      setSt(() => saving = true);
+                                      try {
+                                        final repo = AppScope.of(context).auth;
+                                        final updated = await repo.updateProfile({
+                                          'name': _profile?['name'] ?? _profile?['username'] ?? '',
+                                          'email': newEmail,
+                                          'description': newDesc,
+                                          'websites': newWebsite,
+                                          'vertical': selectedVertical,
+                                          'address': newAddress,
+                                          'whatsAppAbout': newWhatsAppAbout,
+                                          'whatsAppDisplayImage': tempLogoUrl ?? '',
+                                        });
+                                        setState(() {
+                                          _profile = updated;
+                                        });
+                                        if (ctx.mounted) Navigator.of(ctx).pop();
+                                        _snack('Profile updated successfully');
+                                      } catch (e) {
+                                        _snack('Failed to update profile: $e');
+                                        setSt(() => saving = false);
+                                      }
+                                    },
+                              icon: saving ? const SizedBox.shrink() : const Icon(Icons.check_rounded, size: 18, color: Colors.white),
+                              label: saving
+                                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                                  : Text(
+                                      'Save Changes',
+                                      style: AppText.sans(size: 14, weight: FontWeight.w800, color: Colors.white),
+                                    ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.evaGreen,
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                shape: const StadiumBorder(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          );
-        });
+                ],
+              ),
+            );
+          },
+        );
       },
     );
   }
@@ -1465,153 +1726,86 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (_teamLoading && (_team == null || _team!.isEmpty)) {
       return [
         // Member count and Add Member button, then member cards.
-        const SkeletonView(children: [
-          Row(children: [
-            SkeletonBox(width: 90, height: 14),
-            Spacer(),
-            SkeletonBox(width: 116, height: 36, radius: 10),
-          ]),
-          SizedBox(height: 14),
-          SkeletonCards(count: 4, lines: 1, chips: false, padding: EdgeInsets.zero),
-        ]),
+        const SkeletonView(
+          children: [
+            Row(children: [SkeletonBox(width: 90, height: 14), Spacer(), SkeletonBox(width: 116, height: 36, radius: 10)]),
+            SizedBox(height: 14),
+            SkeletonCards(count: 4, lines: 1, chips: false, padding: EdgeInsets.zero),
+          ],
+        ),
       ];
     }
-    
+
     return [
       Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(
-            '${team.length} members',
-            style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink3),
-          ),
-          GestureDetector(
-            onTap: () => _memberForm(),
-            child: _smallButton('Add Member', Icons.add_rounded),
-          ),
+          ProtoPill('${team.length} members', pal: (AppColors.evaGreen50, AppColors.evaGreenDark)),
+          const Spacer(),
+          ProtoButton('Add Member', icon: Icons.person_add_alt_1_outlined, small: true, onTap: () => _memberForm()),
         ],
       ),
-      const SizedBox(height: 14),
+      const SizedBox(height: 12),
       if (team.isEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 40),
-          child: Center(
-            child: Column(
-              children: [
-                const Icon(Icons.people_outline_rounded, size: 48, color: AppColors.line),
-                const SizedBox(height: 12),
-                Text(
-                  'No team members added yet.\nClick "Add Member" to get started.',
-                  textAlign: TextAlign.center,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3),
-                ),
-              ],
-            ),
-          ),
-        )
+        const ProtoEmptyState(icon: Icons.people_outline_rounded, title: 'No team members added yet.', subtitle: 'Click "Add Member" to get started.')
       else
         ...team.map(_memberCard),
     ];
   }
 
+  /// `.ibtn`: 36px round, transparent.
   Widget _actionBtn(IconData icon, VoidCallback onTap, {bool danger = false}) {
-    final bg = danger ? AppColors.danger.withOpacity(0.08) : AppColors.surface2;
-    final fg = danger ? AppColors.danger : AppColors.ink3;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        width: 34,
-        height: 34,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: danger ? AppColors.danger.withOpacity(0.15) : AppColors.line),
-        ),
-        child: Icon(icon, size: 16, color: fg),
+    return SizedBox(
+      width: 36,
+      height: 36,
+      child: IconButton(
+        onPressed: onTap,
+        padding: EdgeInsets.zero,
+        splashRadius: 18,
+        icon: Icon(icon, size: 16, color: danger ? AppColors.danger : AppColors.ink3),
       ),
     );
   }
 
   Widget _memberCard(_Member a) {
+    final words = a.name.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    final ini = words.isEmpty ? a.initial : (words[0][0] + (words.length > 1 ? words[1][0] : '')).toUpperCase();
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      child: AppCard(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Left: Initials Avatar with custom background/text theme matching mockup
-            Container(
-              width: 42,
-              height: 42,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: a.color.withOpacity(0.12),
-                borderRadius: BorderRadius.circular(21),
-              ),
-              child: Text(
-                a.initial,
-                style: AppText.poppins(size: 16, weight: FontWeight.w800, color: a.color),
-              ),
+      padding: const EdgeInsets.all(12),
+      decoration: _cardDeco(),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            alignment: Alignment.center,
+            decoration: const BoxDecoration(color: AppColors.surface3, shape: BoxShape.circle),
+            child: Text(
+              ini,
+              style: AppText.display(size: 15, weight: FontWeight.w600, color: AppColors.ink),
             ),
-            const SizedBox(width: 14),
-
-            // Middle: Name, Phone, Role Badge
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    a.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      const Icon(Icons.phone_outlined, size: 14, color: AppColors.ink3),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          a.fullNumber,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Text(
-                      a.role,
-                      style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-
-            // Right: Actions (Edit, Delete)
-            Row(
-              mainAxisSize: MainAxisSize.min,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _actionBtn(Icons.edit_outlined, () => _memberForm(existing: a)),
-                const SizedBox(width: 6),
-                _actionBtn(Icons.delete_outline_rounded, () => _deleteMember(a), danger: true),
+                Text(
+                  a.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.sans(size: 15, weight: FontWeight.w800, color: AppColors.ink),
+                ),
+                const SizedBox(height: 3),
+                Text('+${a.countryCode} ${a.mobile}', maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3()),
+                const SizedBox(height: 3),
+                ProtoPill(a.role, pal: ProtoPal.blue),
               ],
             ),
-          ],
-        ),
+          ),
+          _actionBtn(Icons.edit_outlined, () => _memberForm(existing: a)),
+          _actionBtn(Icons.delete_outline_rounded, () => _deleteMember(a), danger: true),
+        ],
       ),
     );
   }
@@ -1623,13 +1817,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        titlePadding: const EdgeInsets.fromLTRB(20, 16, 10, 0),
-        contentPadding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        titlePadding: const EdgeInsets.fromLTRB(22, 16, 10, 0),
+        contentPadding: const EdgeInsets.fromLTRB(22, 8, 22, 0),
+        actionsPadding: const EdgeInsets.fromLTRB(22, 16, 22, 22),
         title: Row(
           children: [
-            Expanded(child: Text('Delete Member', style: AppText.poppins(size: 16, weight: FontWeight.w700, color: AppColors.ink))),
+            Expanded(
+              child: Text(
+                'Delete Member',
+                style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+              ),
+            ),
             IconButton(
               onPressed: () => Navigator.of(ctx).pop(false),
               icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
@@ -1642,30 +1841,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
             style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2),
             children: [
               const TextSpan(text: 'Are you sure you want to delete '),
-              TextSpan(text: a.name, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
+              TextSpan(
+                text: a.name,
+                style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+              ),
               const TextSpan(text: '?'),
             ],
           ),
         ),
         actions: [
-          OutlinedButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.ink,
-              side: const BorderSide(color: AppColors.line),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            child: Text('Cancel', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.evaGreen,
-              elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            child: Text('Delete', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
-          ),
+          ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop(false)),
+          ProtoButton.danger('Delete', small: true, onTap: () => Navigator.of(ctx).pop(true)),
         ],
       ),
     ).then((ok) async {
@@ -1688,119 +1874,112 @@ class _ProfileScreenState extends State<ProfileScreen> {
       backgroundColor: Colors.transparent,
       builder: (ctx) {
         String searchQuery = '';
-        return StatefulBuilder(builder: (ctx, setSt) {
-          final filtered = _countryCodesList.where((c) {
-            final name = c['name'].toString().toLowerCase();
-            final code = c['code'].toString().toLowerCase();
-            final q = searchQuery.toLowerCase().replaceAll('+', '').trim();
-            return name.contains(q) || code.contains(q);
-          }).toList();
+        return StatefulBuilder(
+          builder: (ctx, setSt) {
+            final filtered = _countryCodesList.where((c) {
+              final name = c['name'].toString().toLowerCase();
+              final code = c['code'].toString().toLowerCase();
+              final q = searchQuery.toLowerCase().replaceAll('+', '').trim();
+              return name.contains(q) || code.contains(q);
+            }).toList();
 
-          return Container(
-            height: MediaQuery.of(ctx).size.height * 0.70,
-            decoration: const BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-            ),
-            padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 42,
-                    height: 5,
-                    decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'Select Country Code',
-                      style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: const Icon(Icons.close, color: AppColors.ink3),
-                      splashRadius: 20,
-                    )
-                  ],
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  onChanged: (val) {
-                    setSt(() => searchQuery = val);
-                  },
-                  style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                  decoration: InputDecoration(
-                    hintText: 'Search country or code...',
-                    hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-                    prefixIcon: const Icon(Icons.search, color: AppColors.ink3),
-                    filled: true,
-                    fillColor: const Color(0xFFF5F6F8),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Colors.transparent),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+            return Container(
+              height: MediaQuery.of(ctx).size.height * 0.70,
+              decoration: const BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+              padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 5,
+                      decoration: BoxDecoration(color: const Color(0xFFD5DDD1), borderRadius: BorderRadius.circular(999)),
                     ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                Expanded(
-                  child: filtered.isEmpty
-                      ? Center(
-                          child: Text(
-                            'No countries found',
-                            style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink4),
-                          ),
-                        )
-                      : ListView.builder(
-                          itemCount: filtered.length,
-                          itemBuilder: (context, idx) {
-                            final c = filtered[idx];
-                            final code = c['code'].toString();
-                            final isSel = code == currentSelected;
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 6),
-                              decoration: BoxDecoration(
-                                color: isSel ? AppColors.evaGreen50 : Colors.transparent,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Material(
-                                color: Colors.transparent,
-                                child: ListTile(
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                  title: Text(
-                                    c['label'].toString(),
-                                    style: AppText.poppins(
-                                      size: 14,
-                                      weight: isSel ? FontWeight.w700 : FontWeight.w600,
-                                      color: isSel ? AppColors.evaGreenDeep : AppColors.ink,
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Select Country Code',
+                        style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+                      ),
+                      ProtoIconButton(Icons.close_rounded, onTap: () => Navigator.of(ctx).pop()),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    onChanged: (val) {
+                      setSt(() => searchQuery = val);
+                    },
+                    style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                    decoration: InputDecoration(
+                      hintText: 'Search country or code...',
+                      hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
+                      prefixIcon: const Icon(Icons.search, color: AppColors.ink3),
+                      filled: true,
+                      fillColor: Colors.white,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: AppColors.line, width: 1.5),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Text(
+                              'No countries found',
+                              style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink4),
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: filtered.length,
+                            itemBuilder: (context, idx) {
+                              final c = filtered[idx];
+                              final code = c['code'].toString();
+                              final isSel = code == currentSelected;
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                decoration: BoxDecoration(color: isSel ? AppColors.evaGreen50 : Colors.transparent, borderRadius: BorderRadius.circular(12)),
+                                child: Material(
+                                  color: Colors.transparent,
+                                  child: ListTile(
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                    title: Text(
+                                      c['label'].toString(),
+                                      style: AppText.poppins(
+                                        size: 14,
+                                        weight: isSel ? FontWeight.w700 : FontWeight.w600,
+                                        color: isSel ? AppColors.evaGreenDeep : AppColors.ink,
+                                      ),
                                     ),
+                                    trailing: isSel ? const Icon(Icons.check_circle_rounded, color: AppColors.evaGreenDeep) : null,
+                                    onTap: () {
+                                      onSelected(code);
+                                      Navigator.of(ctx).pop();
+                                    },
                                   ),
-                                  trailing: isSel
-                                      ? const Icon(Icons.check_circle_rounded, color: AppColors.evaGreenDeep)
-                                      : null,
-                                  onTap: () {
-                                    onSelected(code);
-                                    Navigator.of(ctx).pop();
-                                  },
                                 ),
-                              ),
-                            );
-                          },
-                        ),
-                ),
-              ],
-            ),
-          );
-        });
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
       },
     );
   }
@@ -1809,7 +1988,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final name = TextEditingController(text: existing?.name ?? '');
     final mobile = TextEditingController(text: existing?.mobile ?? '');
     final role = TextEditingController(text: existing?.role ?? '');
-    
+
     String selectedCc = existing?.countryCode ?? '91';
     bool saving = false;
 
@@ -1817,221 +1996,217 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(builder: (ctx, setSt) {
-        Widget label(String text) => Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Text(
-            text,
-            style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink),
-          ),
-        );
-
-        Widget field(String labelText, TextEditingController controller, String hint) => Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              label(labelText),
-              TextField(
-                controller: controller,
-                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                decoration: InputDecoration(
-                  hintText: hint,
-                  hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-                  filled: true,
-                  fillColor: const Color(0xFFF5F6F8),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Colors.transparent),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-
-        Widget countryCodeTriggerField(String labelText, String selectedValue, VoidCallback onTap) {
-          final matchingCountry = _countryCodesList.firstWhere(
-            (c) => c['code'].toString() == selectedValue,
-            orElse: () => <String, dynamic>{'label': '+$selectedValue'},
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSt) {
+          // Every member field is required, so each label carries a red *.
+          Widget label(String text) => Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text.rich(
+              TextSpan(children: [
+                TextSpan(text: text),
+                TextSpan(text: ' *', style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.danger)),
+              ]),
+              style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
+            ),
           );
-          final labelTextStr = matchingCountry['label'].toString();
 
-          return Padding(
+          Widget field(String labelText, TextEditingController controller, String hint) => Padding(
             padding: const EdgeInsets.only(bottom: 14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 label(labelText),
-                InkWell(
-                  onTap: onTap,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF5F6F8),
-                      borderRadius: BorderRadius.circular(12),
+                TextField(
+                  controller: controller,
+                  style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                  decoration: InputDecoration(
+                    hintText: hint,
+                    hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppColors.line, width: 1.5),
                     ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          labelTextStr,
-                          style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                        ),
-                        const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.ink3),
-                      ],
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
                     ),
                   ),
                 ),
               ],
             ),
           );
-        }
 
-        return Container(
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 16),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 42,
-                    height: 5,
-                    decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      existing != null ? 'Edit Member' : 'Add Member',
-                      style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: const Icon(Icons.close, color: AppColors.ink3),
-                      splashRadius: 20,
-                    )
-                  ],
-                ),
-                const SizedBox(height: 16),
-                field('Name', name, 'Full name'),
-                countryCodeTriggerField('Country Code', selectedCc, () {
-                  _showCountryCodePicker(ctx, selectedCc, (val) {
-                    setSt(() => selectedCc = val);
-                  });
-                }),
-                field('Mobile Number', mobile, 'Enter mobile number'),
-                field('Role', role, 'e.g. Agent'),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  height: 50,
-                  child: ElevatedButton.icon(
-                    onPressed: saving
-                        ? null
-                        : () async {
-                            final authRepo = AppScope.of(context).auth;
-                            final inputName = name.text.trim();
-                            final inputMobile = mobile.text.trim();
-                            final inputRole = role.text.trim();
+          Widget countryCodeTriggerField(String labelText, String selectedValue, VoidCallback onTap) {
+            final matchingCountry = _countryCodesList.firstWhere(
+              (c) => c['code'].toString() == selectedValue,
+              orElse: () => <String, dynamic>{'label': '+$selectedValue'},
+            );
+            final labelTextStr = matchingCountry['label'].toString();
 
-                            if (inputName.isEmpty) {
-                              appToast(ctx, 'Please enter member name', isError: true);
-                              return;
-                            }
-                            if (inputRole.isEmpty) {
-                              appToast(ctx, 'Please enter member role', isError: true);
-                              return;
-                            }
-                            if (inputRole.length < 2) {
-                              appToast(ctx, 'Role must be at least 2 characters', isError: true);
-                              return;
-                            }
-
-                            final trimmedMobile = inputMobile.replaceAll(RegExp(r'\s+'), '');
-                            if (RegExp(r'[a-zA-Z]').hasMatch(trimmedMobile)) {
-                              appToast(ctx, 'Only numbers allowed in Mobile Number', isError: true);
-                              return;
-                            }
-
-                            final rawMobile = trimmedMobile.replaceAll(RegExp(r'\D'), '');
-                            if (rawMobile.isEmpty) {
-                              appToast(ctx, 'Please enter mobile number', isError: true);
-                              return;
-                            }
-
-                            final ccInt = int.tryParse(selectedCc) ?? 91;
-                            final reqLen = _countryLengths[ccInt] ?? 10;
-
-                            if (rawMobile.length != reqLen) {
-                              final cName = _countryNames[ccInt] ?? 'Selected country';
-                              appToast(ctx, 'Mobile number for $cName (+$selectedCc) must be $reqLen digits', isError: true);
-                              return;
-                            }
-
-                            setSt(() => saving = true);
-                            try {
-                              final payload = {
-                                'name': inputName,
-                                'role': inputRole,
-                                'countryCode': selectedCc,
-                                'mobile': rawMobile,
-                                'fullNumber': '$selectedCc$rawMobile',
-                              };
-
-                              if (existing != null) {
-                                await authRepo.updateTeamMember(existing.id, payload);
-                              } else {
-                                await authRepo.addTeamMember(payload);
-                              }
-
-                              _loadTeam();
-                              if (ctx.mounted) Navigator.of(ctx).pop();
-                              _snack(existing != null ? 'Member updated successfully' : 'Member added successfully');
-                            } catch (e) {
-                              if (ctx.mounted) {
-                                appToast(ctx, 'Error saving member: $e', isError: true);
-                              }
-                              setSt(() => saving = false);
-                            }
-                          },
-                    icon: saving
-                        ? const SizedBox.shrink()
-                        : const Icon(Icons.description_outlined, size: 18, color: Colors.white),
-                    label: saving
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        : Text(existing != null ? 'Save Changes' : 'Add Member', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: Colors.white)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.evaGreen,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  label(labelText),
+                  InkWell(
+                    onTap: onTap,
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.line, width: 1.5)),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            labelTextStr,
+                            style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                          ),
+                          const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.ink3),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
+            );
+          }
+
+          return Container(
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
             ),
-          ),
-        );
-      }),
+            padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 16),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 5,
+                      decoration: BoxDecoration(color: const Color(0xFFD5DDD1), borderRadius: BorderRadius.circular(999)),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        existing != null ? 'Edit Member' : 'Add Member',
+                        style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+                      ),
+                      ProtoIconButton(Icons.close_rounded, onTap: () => Navigator.of(ctx).pop()),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  field('Name', name, 'Full name'),
+                  countryCodeTriggerField('Country Code', selectedCc, () {
+                    _showCountryCodePicker(ctx, selectedCc, (val) {
+                      setSt(() => selectedCc = val);
+                    });
+                  }),
+                  field('Mobile Number', mobile, 'Enter mobile number'),
+                  field('Role', role, 'e.g. Agent'),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton.icon(
+                      onPressed: saving
+                          ? null
+                          : () async {
+                              final authRepo = AppScope.of(context).auth;
+                              final inputName = name.text.trim();
+                              final inputMobile = mobile.text.trim();
+                              final inputRole = role.text.trim();
+
+                              if (inputName.isEmpty) {
+                                appToast(ctx, 'Please enter member name', isError: true);
+                                return;
+                              }
+                              if (inputRole.isEmpty) {
+                                appToast(ctx, 'Please enter member role', isError: true);
+                                return;
+                              }
+                              if (inputRole.length < 2) {
+                                appToast(ctx, 'Role must be at least 2 characters', isError: true);
+                                return;
+                              }
+
+                              final trimmedMobile = inputMobile.replaceAll(RegExp(r'\s+'), '');
+                              if (RegExp(r'[a-zA-Z]').hasMatch(trimmedMobile)) {
+                                appToast(ctx, 'Only numbers allowed in Mobile Number', isError: true);
+                                return;
+                              }
+
+                              final rawMobile = trimmedMobile.replaceAll(RegExp(r'\D'), '');
+                              if (rawMobile.isEmpty) {
+                                appToast(ctx, 'Please enter mobile number', isError: true);
+                                return;
+                              }
+
+                              final ccInt = int.tryParse(selectedCc) ?? 91;
+                              final reqLen = _countryLengths[ccInt] ?? 10;
+
+                              if (rawMobile.length != reqLen) {
+                                final cName = _countryNames[ccInt] ?? 'Selected country';
+                                appToast(ctx, 'Mobile number for $cName (+$selectedCc) must be $reqLen digits', isError: true);
+                                return;
+                              }
+
+                              setSt(() => saving = true);
+                              try {
+                                final payload = {
+                                  'name': inputName,
+                                  'role': inputRole,
+                                  'countryCode': selectedCc,
+                                  'mobile': rawMobile,
+                                  'fullNumber': '$selectedCc$rawMobile',
+                                };
+
+                                if (existing != null) {
+                                  await authRepo.updateTeamMember(existing.id, payload);
+                                } else {
+                                  await authRepo.addTeamMember(payload);
+                                }
+
+                                _loadTeam();
+                                if (ctx.mounted) Navigator.of(ctx).pop();
+                                _snack(existing != null ? 'Member updated successfully' : 'Member added successfully');
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  appToast(ctx, 'Error saving member: $e', isError: true);
+                                }
+                                setSt(() => saving = false);
+                              }
+                            },
+                      icon: saving ? const SizedBox.shrink() : const Icon(Icons.check_rounded, size: 18, color: Colors.white),
+                      label: saving
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          : Text(
+                              existing != null ? 'Save Changes' : 'Add Member',
+                              style: AppText.poppins(size: 15, weight: FontWeight.w800, color: Colors.white),
+                            ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.evaGreen,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: const StadiumBorder(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -2048,110 +2223,98 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(builder: (ctx, setSt) {
-        return Container(
-          height: MediaQuery.of(ctx).size.height * 0.75,
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 16),
-          child: Column(
-            children: [
-              Center(
-                child: Container(
-                  width: 42,
-                  height: 5,
-                  decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Select Country',
-                    style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    icon: const Icon(Icons.close, color: AppColors.ink3),
-                    splashRadius: 20,
-                  )
-                ],
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: searchController,
-                onChanged: (val) {
-                  setSt(() {
-                    filtered = _countries!
-                        .where((c) => (c['name'] ?? '')
-                            .toString()
-                            .toLowerCase()
-                            .contains(val.toLowerCase()))
-                        .toList();
-                  });
-                },
-                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                decoration: InputDecoration(
-                  hintText: 'Search',
-                  hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-                  prefixIcon: const Icon(Icons.search, size: 20, color: AppColors.ink3),
-                  filled: true,
-                  fillColor: AppColors.surface2,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: AppColors.line),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSt) {
+          return Container(
+            height: MediaQuery.of(ctx).size.height * 0.75,
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 16),
+            child: Column(
+              children: [
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 5,
+                    decoration: BoxDecoration(color: const Color(0xFFD5DDD1), borderRadius: BorderRadius.circular(999)),
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: filtered.length,
-                  itemBuilder: (ctx, index) {
-                    final item = filtered[index];
-                    final isSelected = _selectedCountry?['_id'] == item['_id'];
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 6),
-                      decoration: BoxDecoration(
-                        color: isSelected ? AppColors.evaGreen50 : Colors.transparent,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Material(
-                        color: Colors.transparent,
-                        child: ListTile(
-                          onTap: () {
-                            setState(() => _selectedCountry = item);
-                            Navigator.of(ctx).pop();
-                          },
-                          title: Text(
-                            (item['name'] ?? '').toString(),
-                            style: AppText.poppins(
-                              size: 14.5,
-                              weight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                              color: isSelected ? AppColors.evaGreenDeep : AppColors.ink,
-                            ),
-                          ),
-                          trailing: isSelected
-                              ? const Icon(Icons.check_rounded, color: AppColors.evaGreenDeep)
-                              : null,
-                        ),
-                      ),
-                    );
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Select Country',
+                      style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+                    ),
+                    ProtoIconButton(Icons.close_rounded, onTap: () => Navigator.of(ctx).pop()),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: searchController,
+                  onChanged: (val) {
+                    setSt(() {
+                      filtered = _countries!.where((c) => (c['name'] ?? '').toString().toLowerCase().contains(val.toLowerCase())).toList();
+                    });
                   },
+                  style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                  decoration: InputDecoration(
+                    hintText: 'Search',
+                    hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
+                    prefixIcon: const Icon(Icons.search, size: 20, color: AppColors.ink3),
+                    filled: true,
+                    fillColor: AppColors.surface2,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: AppColors.line),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                    ),
+                  ),
                 ),
-              ),
-            ],
-          ),
-        );
-      }),
+                const SizedBox(height: 16),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: filtered.length,
+                    itemBuilder: (ctx, index) {
+                      final item = filtered[index];
+                      final isSelected = _selectedCountry?['_id'] == item['_id'];
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        decoration: BoxDecoration(color: isSelected ? AppColors.evaGreen50 : Colors.transparent, borderRadius: BorderRadius.circular(10)),
+                        child: Material(
+                          color: Colors.transparent,
+                          child: ListTile(
+                            onTap: () {
+                              setState(() => _selectedCountry = item);
+                              Navigator.of(ctx).pop();
+                            },
+                            title: Text(
+                              (item['name'] ?? '').toString(),
+                              style: AppText.poppins(
+                                size: 14.5,
+                                weight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                                color: isSelected ? AppColors.evaGreenDeep : AppColors.ink,
+                              ),
+                            ),
+                            trailing: isSelected ? const Icon(Icons.check_rounded, color: AppColors.evaGreenDeep) : null,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -2159,26 +2322,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (_countriesLoading && _countries == null) {
       return [
         // The pricing card: title, country picker, service area and four price tiles.
-        const SkeletonView(children: [
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(children: [
-                  SkeletonBox.circle(34),
-                  SizedBox(width: 12),
-                  SkeletonBox(width: 170, height: 15),
-                ]),
-                SizedBox(height: 16),
-                SkeletonBox(height: 50, radius: 12),
-                SizedBox(height: 14),
-                Align(alignment: Alignment.centerLeft, child: SkeletonBox(width: 190, height: 12)),
-                SizedBox(height: 14),
-                SkeletonStats(count: 4, padding: EdgeInsets.zero),
-              ],
+        const SkeletonView(
+          children: [
+            AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(children: [SkeletonBox.circle(34), SizedBox(width: 12), SkeletonBox(width: 170, height: 15)]),
+                  SizedBox(height: 16),
+                  SkeletonBox(height: 50, radius: 12),
+                  SizedBox(height: 14),
+                  Align(alignment: Alignment.centerLeft, child: SkeletonBox(width: 190, height: 12)),
+                  SizedBox(height: 14),
+                  SkeletonStats(count: 4, padding: EdgeInsets.zero),
+                ],
+              ),
             ),
-          ),
-        ]),
+          ],
+        ),
       ];
     }
 
@@ -2190,102 +2351,92 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final dynamic utilityCost = _selectedCountry?['utility'] ?? 0.0;
     final dynamic serviceCost = _selectedCountry?['service'] ?? 0.0;
 
-    Widget pricingCard(String label, dynamic val) => Expanded(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-            decoration: BoxDecoration(
-              color: AppColors.surface2,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink4),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  val.toString(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.poppins(
-                    size: val.toString().length > 8 ? 13.0 : 17.0,
-                    weight: FontWeight.w800,
-                    color: AppColors.ink,
-                  ),
-                ),
-              ],
-            ),
+    Widget pricingCard(String label, dynamic val, IconData icon, (Color, Color) pal) {
+      final raw = val.toString();
+      final shown = num.tryParse(raw) != null ? '₹$raw' : raw;
+      return Expanded(
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: _cardDeco(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ProtoTile(icon, size: 36, pal: pal),
+              const SizedBox(height: 8),
+              Text(label, style: ProtoText.t3()),
+              const SizedBox(height: 8),
+              Text(shown, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.num(shown.length > 9 ? 17 : 23)),
+              const SizedBox(height: 8),
+              Text('per conversation', style: ProtoText.t3()),
+            ],
           ),
-        );
+        ),
+      );
+    }
 
     return [
-      AppCard(
+      _pCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: const BoxDecoration(
-                    color: AppColors.evaGreen50,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.credit_card_rounded, size: 18, color: AppColors.evaGreenDeep),
-                ),
-                const SizedBox(width: 12),
-                Text(
-                  'Conversation Pricing',
-                  style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
-                ),
-              ],
+            Text(
+              'Conversation Pricing',
+              style: AppText.display(size: 17, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 10),
             GestureDetector(
               onTap: _selectCountrySheet,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
+                height: 34,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
                 decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(12),
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(999),
                   border: Border.all(color: AppColors.line),
                 ),
                 child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Expanded(
+                    const Icon(Icons.public_rounded, size: 14, color: AppColors.ink2),
+                    const SizedBox(width: 6),
+                    Flexible(
                       child: Text(
                         activeCountryName,
-                        style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2),
                       ),
                     ),
-                    const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                    const SizedBox(width: 6),
+                    const Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: AppColors.ink2),
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 14),
-            Text(
-              'Service Area: $activeCountryName ${isIndia ? '( Home Town )' : ''}',
-              style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3),
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                pricingCard('Authentication', authCost),
-                const SizedBox(width: 12),
-                pricingCard('Marketing', marketingCost),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                pricingCard('Utility', utilityCost),
-                const SizedBox(width: 12),
-                pricingCard('Session', serviceCost),
-              ],
-            ),
+            const SizedBox(height: 10),
+            Text('Service Area: $activeCountryName ${isIndia ? '( Home Town )' : ''}', style: ProtoText.t3()),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            pricingCard('Authentication', authCost, Icons.shield_outlined, ProtoPal.blue),
+            const SizedBox(width: 12),
+            pricingCard('Marketing', marketingCost, Icons.flag_outlined, ProtoPal.purple),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            pricingCard('Utility', utilityCost, Icons.bolt_rounded, ProtoPal.amber),
+            const SizedBox(width: 12),
+            pricingCard('Session', serviceCost, Icons.chat_bubble_outline_rounded, ProtoPal.green),
           ],
         ),
       ),
@@ -2341,62 +2492,85 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final isEcommerceUnlimited = isEcommercePlan || sess.isEcommerceUnlimited;
     final isLowerUnlimited = isUnlimitedPlan && !isEcommercePlan;
 
+    const shadow = GlassIconButton.onGreenShadow;
+    final white = Colors.white;
     return [
+      // `.gcard`: the current plan on the green gradient.
       Container(
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(gradient: AppColors.evaGradient, borderRadius: BorderRadius.circular(22), boxShadow: AppColors.shadowEva),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          gradient: AppColors.evaGradient,
+          borderRadius: BorderRadius.circular(22),
+          boxShadow: const [BoxShadow(color: Color(0x4056C221), blurRadius: 24, offset: Offset(0, 10))],
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(children: [_glassPill('Current Plan'), const Spacer(), _glassPill('● Active')]),
-            const SizedBox(height: 14),
-            Text(planName, style: AppText.poppins(size: 26, weight: FontWeight.w800, color: Colors.white)),
-            const SizedBox(height: 16),
-            Row(children: [Expanded(child: _planFact('Started On', startStr)), Expanded(child: _planFact('End Date', endStr))]),
-            const SizedBox(height: 14),
-            Row(children: [Expanded(child: _planFact('Duration', durationStr)), Expanded(child: _planFact('Price', priceStr))]),
-            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Current Plan',
+                    style: AppText.sans(size: 11.5, weight: FontWeight.w700, color: white.withValues(alpha: 0.85)).copyWith(shadows: shadow),
+                  ),
+                ),
+                _glassPill('● Active'),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              planName,
+              style: AppText.display(size: 25, weight: FontWeight.w700, letterSpacing: -0.4, color: white).copyWith(shadows: shadow),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(child: _planFact('Started On', startStr)),
+                const SizedBox(width: 8),
+                Expanded(child: _planFact('End Date', endStr)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(child: _planFact('Duration', durationStr)),
+                const SizedBox(width: 8),
+                Expanded(child: _planFact('Price', priceStr)),
+              ],
+            ),
+            const SizedBox(height: 10),
             Text(
               isEcommerceUnlimited
                   ? 'Unlimited Ecommerce plan — no renewal needed'
-                  : (isLowerUnlimited
-                      ? 'Unlimited $planName plan — Upgrade to Ecommerce available'
-                      : (endStr != '—' ? 'Next billing on $endStr' : ' ')),
-              style: AppText.poppins(size: 12, weight: FontWeight.w600, color: Colors.white.withValues(alpha: 0.9)),
+                  : (isLowerUnlimited ? 'Unlimited $planName plan — Upgrade to Ecommerce available' : (endStr != '—' ? 'Next billing on $endStr' : ' ')),
+              style: AppText.sans(size: 11.5, weight: FontWeight.w500, color: white.withValues(alpha: 0.85)).copyWith(shadows: shadow),
             ),
-            if (!isEcommerceUnlimited) ...[ // shown on iOS too: see kInAppPayments
-              const SizedBox(height: 14),
-              GestureDetector(
-                onTap: () async {
-                  await showRenewPlanSheet(context, planName: isLowerUnlimited ? 'ecommerce' : rawName);
-                  if (mounted) _handleRefresh();
-                },
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(
-                        Icons.refresh_rounded,
-                        size: 18,
-                        color: AppColors.evaGreenDeep,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        isLowerUnlimited ? 'Upgrade to Ecommerce Plan' : 'Renew Now',
-                        style: AppText.poppins(
-                          size: 14,
-                          weight: FontWeight.w800,
-                          color: AppColors.evaGreenDeep,
+            if (!isEcommerceUnlimited) ...[
+              // shown on iOS too: see kInAppPayments
+              const SizedBox(height: 10),
+              Material(
+                color: Colors.white,
+                shape: const StadiumBorder(),
+                child: InkWell(
+                  customBorder: const StadiumBorder(),
+                  onTap: () async {
+                    await showRenewPlanSheet(context, planName: isLowerUnlimited ? 'ecommerce' : rawName);
+                    if (mounted) _handleRefresh();
+                  },
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.refresh_rounded, size: 18, color: AppColors.evaGreenDark),
+                        const SizedBox(width: 8),
+                        Text(
+                          isLowerUnlimited ? 'Upgrade to Ecommerce Plan' : 'Renew Now',
+                          style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.evaGreenDark),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -2405,39 +2579,79 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
       ),
       const SizedBox(height: 12),
-      Row(children: [
-        if (kInAppPayments) ...[
-          Expanded(child: OutlinedButton.icon(onPressed: _compare, icon: const Icon(Icons.compare_arrows_rounded, size: 18), label: const Text('Check other plans'), style: OutlinedButton.styleFrom(foregroundColor: AppColors.evaGreenDeep, side: const BorderSide(color: AppColors.evaGreen200), padding: const EdgeInsets.symmetric(vertical: 13), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))))),
-          const SizedBox(width: 10),
-        ],
-        Expanded(child: OutlinedButton.icon(onPressed: _billingHistory, icon: const Icon(Icons.receipt_long_outlined, size: 18), label: const Text('Billing'), style: OutlinedButton.styleFrom(foregroundColor: AppColors.ink2, side: const BorderSide(color: AppColors.line), padding: const EdgeInsets.symmetric(vertical: 13), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))))),
-      ]),
-      const SizedBox(height: 14),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(Icons.cloud_done_outlined, size: 14, color: AppColors.ink4),
-          const SizedBox(width: 6),
-          Flexible(child: Text('Plan details are loaded live from your billing account.', style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink4))),
-        ],
+      IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (kInAppPayments) ...[
+              Expanded(child: _linkCard(Icons.layers_outlined, 'Check other plans', 'Compare & upgrade', ProtoPal.green, _compare)),
+              const SizedBox(width: 12),
+            ],
+            Expanded(child: _linkCard(Icons.receipt_long_outlined, 'Billing', 'Invoices & history', ProtoPal.blue, _billingHistory)),
+          ],
+        ),
       ),
+      const SizedBox(height: 12),
+      Text('Plan details are loaded live from your billing account.', textAlign: TextAlign.center, style: ProtoText.t3()),
     ];
   }
 
+  /// A tappable card with a tinted tile, a title and a hint.
+  Widget _linkCard(IconData icon, String title, String sub, (Color, Color) pal, VoidCallback onTap) {
+    return Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: Color(0xFFE9EFE6)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ProtoTile(icon, size: 38, pal: pal),
+              const SizedBox(height: 8),
+              Text(
+                title,
+                style: AppText.sans(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
+              ),
+              const SizedBox(height: 8),
+              Text(sub, style: ProtoText.t3()),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _glassPill(String text) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(20)),
-        child: Text(text, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: Colors.white)),
-      );
+    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+    decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(999)),
+    child: Text(
+      text,
+      style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: Colors.white),
+    ),
+  );
 
   Widget _planFact(String label, String value) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.8))),
-          const SizedBox(height: 3),
-          Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 15, weight: FontWeight.w800, color: Colors.white)),
-        ],
-      );
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        label,
+        style: AppText.sans(size: 10.5, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.75)).copyWith(shadows: GlassIconButton.onGreenShadow),
+      ),
+      const SizedBox(height: 2),
+      Text(
+        value,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: AppText.sans(size: 13.5, weight: FontWeight.w800, color: Colors.white).copyWith(shadows: GlassIconButton.onGreenShadow),
+      ),
+    ],
+  );
 
   void _compare() async {
     final p = _plan;
@@ -2462,69 +2676,107 @@ class _ProfileScreenState extends State<ProfileScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => Container(
-        decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
         constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.8),
         padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(context).padding.bottom + 20),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Center(child: Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)))),
-          const SizedBox(height: 14),
-          Text('Billing History', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-          const SizedBox(height: 12),
-          if (records.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 28),
-              child: Center(child: Text('No billing records yet.', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3))),
-            )
-          else
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: records.length,
-                itemBuilder: (_, i) {
-                  final r = records[i];
-                  final name = r.name.isEmpty ? 'Plan' : '${r.name[0].toUpperCase()}${r.name.substring(1)}';
-                  final d = DateTime.tryParse(r.startDate);
-                  final dateStr = d != null ? _fmtDate(d) : r.startDate;
-                  final sub = [r.status, if ((r.invoiceNumber ?? '').isNotEmpty) r.invoiceNumber, dateStr].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.all(13),
-                    decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(12)),
-                    child: Row(children: [
-                      const Icon(Icons.receipt_long_rounded, size: 18, color: AppColors.evaGreenDeep),
-                      const SizedBox(width: 11),
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text('$name Plan', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                        Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                      ])),
-                      Text(r.amount != null ? inr(r.amount!) : '—', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                    ]),
-                  );
-                },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 42,
+                height: 5,
+                decoration: BoxDecoration(color: const Color(0xFFD5DDD1), borderRadius: BorderRadius.circular(999)),
               ),
             ),
-        ]),
+            const SizedBox(height: 14),
+            Text(
+              'Billing History',
+              style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+            ),
+            const SizedBox(height: 12),
+            if (records.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 28),
+                child: Center(
+                  child: Text(
+                    'No billing records yet.',
+                    style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
+                  ),
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: records.length,
+                  itemBuilder: (_, i) {
+                    final r = records[i];
+                    final name = r.name.isEmpty ? 'Plan' : '${r.name[0].toUpperCase()}${r.name.substring(1)}';
+                    final d = DateTime.tryParse(r.startDate);
+                    final dateStr = d != null ? _fmtDate(d) : r.startDate;
+                    final sub = [
+                      r.status,
+                      if ((r.invoiceNumber ?? '').isNotEmpty) r.invoiceNumber,
+                      dateStr,
+                    ].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(16)),
+                      child: Row(
+                        children: [
+                          const ProtoTile(Icons.receipt_long_outlined, size: 40, pal: ProtoPal.blue),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '$name Plan',
+                                  style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  sub,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppText.sans(size: 11, weight: FontWeight.w500, color: AppColors.ink3),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            r.amount != null ? inr(r.amount!) : '—',
+                            style: AppText.display(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
-
-
 
   // ---------------- Transactions (live invoices) ----------------
   String _fmtTxnDate(dynamic raw) {
     if (raw == null) return '';
     DateTime? dt;
     if (raw is num) {
-      dt = DateTime.fromMillisecondsSinceEpoch(
-        raw.toInt() < 10000000000 ? raw.toInt() * 1000 : raw.toInt(),
-      );
+      dt = DateTime.fromMillisecondsSinceEpoch(raw.toInt() < 10000000000 ? raw.toInt() * 1000 : raw.toInt());
     } else {
       final str = raw.toString().trim();
       final parsed = int.tryParse(str);
       if (parsed != null) {
-        dt = DateTime.fromMillisecondsSinceEpoch(
-          parsed < 10000000000 ? parsed * 1000 : parsed,
-        );
+        dt = DateTime.fromMillisecondsSinceEpoch(parsed < 10000000000 ? parsed * 1000 : parsed);
       } else {
         dt = DateTime.tryParse(str);
       }
@@ -2538,18 +2790,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return '${dt.day} ${months[dt.month - 1]} ${dt.year}, $hour:$min:$sec';
   }
 
-  void _downloadInvoice(String? invoiceId) {
+  /// Builds the transaction's invoice PDF the way my.askeva.io does (the
+  /// AskEVA template filled with the invoice no., date, amounts and the
+  /// account's name/address/PIN from /userattr) and saves it with the
+  /// system save dialog. Like the web, only paid (success/approved)
+  /// transactions with an invoice id have an invoice.
+  Future<void> _downloadInvoice(Map<String, dynamic> txn, String? invoiceId) async {
+    final status = (txn['status'] ?? '').toString().trim().toLowerCase();
     if (invoiceId == null ||
         invoiceId.trim().isEmpty ||
         invoiceId.trim().toLowerCase() == 'no data' ||
-        invoiceId.trim().toLowerCase() == 'null') {
+        invoiceId.trim().toLowerCase() == 'null' ||
+        !const {'success', 'approved', 'paid'}.contains(status)) {
       _snack('No invoice available for this transaction');
       return;
     }
-    _snack('Downloading invoice Invoice-$invoiceId.pdf...');
-    Future.delayed(const Duration(seconds: 1), () {
-      _snack('Invoice-$invoiceId.pdf saved to Downloads');
-    });
+    final svc = AppScope.of(context);
+    try {
+      final template = (await rootBundle.load(kWalletInvoiceTemplateAsset)).buffer.asUint8List();
+      var account = _userAttr;
+      if (account == null) {
+        try {
+          account = await svc.auth.fetchUserAttr();
+        } catch (_) {}
+      }
+      final bytes = buildWalletInvoicePdf(template: template, invoiceId: invoiceId, txn: txn, account: account);
+      if (!mounted) return;
+      await saveExportFile(context: context, filename: walletInvoiceFileName(invoiceId), fileBytes: bytes, savedLabel: 'Invoice saved');
+    } catch (e) {
+      debugPrint('Invoice download failed: $e');
+      if (mounted) appToast(context, 'Failed to download invoice', isError: true);
+    }
   }
 
   List<Widget> _transactionsPanel() {
@@ -2564,20 +2835,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
             return Padding(
               padding: const EdgeInsets.only(top: 30),
               child: Center(
-                child: Text(
-                  snap.error.toString().replaceFirst('Exception: ', ''),
-                  textAlign: TextAlign.center,
-                  style: AppText.caption,
-                ),
+                child: Text(snap.error.toString().replaceFirst('Exception: ', ''), textAlign: TextAlign.center, style: AppText.caption),
               ),
             );
           }
           final txns = snap.data ?? const [];
           if (txns.isEmpty) {
-            return Padding(
-              padding: const EdgeInsets.only(top: 40),
-              child: Center(child: Text('No transactions yet', style: AppText.body)),
-            );
+            return const ProtoEmptyState(icon: Icons.receipt_long_outlined, title: 'No transactions yet');
           }
 
           final int totalItems = txns.length;
@@ -2594,79 +2858,68 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               for (final t in paginatedTxns) _invoiceCard(t),
               if (totalPages > 1) ...[
-                const SizedBox(height: 16),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      GestureDetector(
-                        onTap: _txnPage > 1
-                            ? () => setState(() => _txnPage--)
-                            : null,
-                        child: Container(
-                          width: 32,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: Icon(
-                            Icons.keyboard_arrow_left_rounded,
-                            size: 18,
-                            color: _txnPage > 1 ? AppColors.ink : AppColors.ink4,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      for (int p = 1; p <= totalPages; p++) ...[
-                        GestureDetector(
-                          onTap: () => setState(() => _txnPage = p),
-                          child: Container(
-                            width: 32,
-                            height: 32,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: _txnPage == p ? AppColors.evaGreen : AppColors.surface,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: _txnPage == p ? Colors.transparent : AppColors.line,
+                const SizedBox(height: 6),
+                // `.pager`: "Page x of n", then ‹ 1 2 3 ›.
+                Row(
+                  children: [
+                    Text('Page $_txnPage of $totalPages', style: ProtoText.t3()),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        reverse: true,
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 36,
+                              height: 36,
+                              child: IconButton(
+                                padding: EdgeInsets.zero,
+                                tooltip: 'Previous page',
+                                onPressed: _txnPage > 1 ? () => setState(() => _txnPage--) : null,
+                                icon: Icon(Icons.chevron_left_rounded, size: 18, color: _txnPage > 1 ? AppColors.ink3 : AppColors.ink4.withValues(alpha: 0.5)),
                               ),
                             ),
-                            child: Text(
-                              p.toString(),
-                              style: AppText.poppins(
-                                size: 13,
-                                weight: FontWeight.w800,
-                                color: _txnPage == p ? Colors.white : AppColors.ink2,
+                            for (int p = 1; p <= totalPages; p++) ...[
+                              const SizedBox(width: 6),
+                              GestureDetector(
+                                onTap: () => setState(() => _txnPage = p),
+                                child: Container(
+                                  constraints: const BoxConstraints(minWidth: 32),
+                                  height: 32,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: _txnPage == p ? AppColors.ink : Colors.white,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: _txnPage == p ? AppColors.ink : AppColors.line),
+                                  ),
+                                  child: Text(
+                                    p.toString(),
+                                    style: AppText.sans(size: 12, weight: FontWeight.w800, color: _txnPage == p ? Colors.white : AppColors.ink),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 6),
+                            SizedBox(
+                              width: 36,
+                              height: 36,
+                              child: IconButton(
+                                padding: EdgeInsets.zero,
+                                tooltip: 'Next page',
+                                onPressed: _txnPage < totalPages ? () => setState(() => _txnPage++) : null,
+                                icon: Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 18,
+                                  color: _txnPage < totalPages ? AppColors.ink3 : AppColors.ink4.withValues(alpha: 0.5),
+                                ),
                               ),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      GestureDetector(
-                        onTap: _txnPage < totalPages
-                            ? () => setState(() => _txnPage++)
-                            : null,
-                        child: Container(
-                          width: 32,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: Icon(
-                            Icons.keyboard_arrow_right_rounded,
-                            size: 18,
-                            color: _txnPage < totalPages ? AppColors.ink : AppColors.ink4,
-                          ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ],
             ],
@@ -2792,153 +3045,125 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final double gstAmount = double.tryParse((t['gstAmount'] ?? '').toString()) ?? 0.0;
     final double gateCharges = double.tryParse((t['paymentGateway'] ?? '').toString()) ?? 0.0;
 
-    Widget detailRow(String k, String v) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(k, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  v,
-                  textAlign: TextAlign.right,
-                  softWrap: true,
-                  style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink),
-                ),
-              ),
-            ],
+    Widget detailRow(String k, String v, {bool last = false}) => Container(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      decoration: BoxDecoration(
+        border: last ? null : const Border(bottom: BorderSide(color: AppColors.line2)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            k,
+            style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink3),
           ),
-        );
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              v,
+              textAlign: TextAlign.right,
+              softWrap: true,
+              style: AppText.sans(size: 13, weight: FontWeight.w800, color: AppColors.ink),
+            ),
+          ),
+        ],
+      ),
+    );
 
     Widget gridBox(String label, String value) => Expanded(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-            decoration: BoxDecoration(
-              color: AppColors.surface2,
-              borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: ProtoText.t3()),
+            const SizedBox(height: 2),
+            Text(
+              value,
+              style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                const SizedBox(height: 4),
-                Text(value, style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-              ],
-            ),
-          ),
-        );
+          ],
+        ),
+      ),
+    );
+
+    // The status pill's colour pair, from the status colour above.
+    final pal = statusColor == AppColors.danger
+        ? ProtoPal.red
+        : statusColor == const Color(0xFFFAAD14)
+        ? ProtoPal.amber
+        : statusColor == const Color(0xFFFF6A13)
+        ? ProtoPal.orange
+        : ProtoPal.green;
+    void toggle() {
+      setState(() {
+        if (isExpanded) {
+          _expandedTxns.remove(id);
+        } else {
+          _expandedTxns.add(id);
+        }
+      });
+    }
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.line),
-      ),
+      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+      decoration: _cardDeco(),
       child: Column(
         children: [
           GestureDetector(
-            onTap: () {
-              setState(() {
-                if (isExpanded) {
-                  _expandedTxns.remove(id);
-                } else {
-                  _expandedTxns.add(id);
-                }
-              });
-            },
+            onTap: toggle,
             behavior: HitTestBehavior.opaque,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              child: Row(
-                children: [
-                  GestureDetector(
-                    onTap: () => _downloadInvoice(invoiceId),
-                    child: Container(
-                      width: 36,
-                      height: 36,
-                      decoration: const BoxDecoration(
-                        color: AppColors.evaGreen50,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.download_rounded,
-                        size: 18,
-                        color: AppColors.evaGreenDeep,
-                      ),
-                    ),
+            child: Row(
+              children: [
+                Material(
+                  color: AppColors.surface3,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () => _downloadInvoice(t, invoiceId),
+                    child: const SizedBox(width: 36, height: 36, child: Icon(Icons.download_rounded, size: 16, color: AppColors.ink2)),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          reason,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          dateStr,
-                          style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink3),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '₹${displayAmount.toStringAsFixed(2)}',
-                        style: AppText.poppins(
-                          size: 14.5,
-                          weight: FontWeight.w800,
-                          color: isDeducted ? const Color(0xFFFF6A13) : AppColors.evaGreenDeep,
-                        ),
+                        reason,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.sans(size: 13, weight: FontWeight.w800, color: AppColors.ink),
                       ),
-                      const SizedBox(height: 4),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            label,
-                            style: AppText.poppins(size: 11, weight: FontWeight.w700, color: statusColor),
-                          ),
-                        ],
-                      ),
+                      const SizedBox(height: 2),
+                      Text(dateStr, style: ProtoText.t3()),
                     ],
                   ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                    size: 20,
-                    color: AppColors.ink3,
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text('₹${displayAmount.toStringAsFixed(2)}', style: ProtoText.num(14, color: isDeducted ? const Color(0xFFC2410C) : AppColors.evaGreen)),
+                    const SizedBox(height: 4),
+                    ProtoPill(label, pal: pal),
+                  ],
+                ),
+                const SizedBox(width: 4),
+                Icon(isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+              ],
             ),
           ),
           if (isExpanded)
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              padding: const EdgeInsets.only(top: 8, right: 6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Divider(color: AppColors.line, height: 1),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       gridBox('Previous Balance', '₹${prevBal.toStringAsFixed(2)}'),
@@ -2946,49 +3171,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       gridBox('Current Balance', '₹${currBal.toStringAsFixed(2)}'),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      children: [
-                        detailRow('Description', reason),
-                        detailRow('Date', dateStr),
-                        detailRow('Status', label),
-                        detailRow('Account No', accountNo),
-                        detailRow('Payer Name', payerName),
-                        detailRow('Amount Deducted', isDeducted ? deductedAmount.toStringAsFixed(2) : '—'),
-                        detailRow('Recharge Amount', !isDeducted ? totalAmount.toStringAsFixed(2) : '—'),
-                        detailRow('GST', gstAmount > 0 ? gstAmount.toStringAsFixed(2) : 'N/A'),
-                        detailRow('Payment Gateway', gateCharges.toStringAsFixed(2)),
-                        detailRow('Payment Method', payMethod),
-                        detailRow('Grand Total', '₹${displayAmount.toStringAsFixed(2)}'),
-                      ],
-                    ),
-                  ),
+                  const SizedBox(height: 4),
+                  detailRow('Description', reason),
+                  detailRow('Date', dateStr),
+                  detailRow('Status', label),
+                  detailRow('Account No', accountNo),
+                  detailRow('Payer Name', payerName),
+                  detailRow('Amount Deducted', isDeducted ? deductedAmount.toStringAsFixed(2) : '—'),
+                  detailRow('Recharge Amount', !isDeducted ? totalAmount.toStringAsFixed(2) : '—'),
+                  detailRow('GST', gstAmount > 0 ? gstAmount.toStringAsFixed(2) : 'N/A'),
+                  detailRow('Payment Gateway', gateCharges.toStringAsFixed(2)),
+                  detailRow('Payment Method', payMethod),
+                  detailRow('Grand Total', '₹${displayAmount.toStringAsFixed(2)}', last: true),
                 ],
               ),
             ),
-        ],
-      ),
-    );
-  }
-
-
-
-  Widget _smallButton(String label, IconData icon) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-      decoration: BoxDecoration(gradient: AppColors.evaGradient, borderRadius: BorderRadius.circular(11), boxShadow: AppColors.shadowXs),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: Colors.white),
-          const SizedBox(width: 6),
-          Text(label, style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: Colors.white)),
         ],
       ),
     );
@@ -3057,22 +3254,19 @@ class _PasswordPanelState extends State<_PasswordPanel> {
     }
   }
 
+  /// A required field's label with a red * (all three password fields are required).
   Widget labelWithStar(String text) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Row(
-      children: [
-        Text(
-          '* ',
-          style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger),
-        ),
-        Text(
-          text,
-          style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
-        ),
-      ],
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Text.rich(
+      TextSpan(children: [
+        TextSpan(text: text),
+        TextSpan(text: ' *', style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.danger)),
+      ]),
+      style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
     ),
   );
 
+  /// `.field` with `.pwrap`: label, a 48px input and the eye button.
   Widget _field(String label, TextEditingController c, bool show, VoidCallback toggle, String hint) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3081,23 +3275,25 @@ class _PasswordPanelState extends State<_PasswordPanel> {
         TextField(
           controller: c,
           obscureText: !show,
-          style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
+          style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
           decoration: InputDecoration(
             hintText: hint,
-            hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
+            hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
+            isDense: true,
             filled: true,
-            fillColor: const Color(0xFFF5F6F8),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-            suffixIcon: InkWell(
-              onTap: toggle,
-              child: Icon(show ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 18, color: AppColors.ink4),
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            suffixIcon: IconButton(
+              onPressed: toggle,
+              splashRadius: 18,
+              icon: Icon(show ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 18, color: AppColors.ink3),
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Colors.transparent),
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: AppColors.line, width: 1.5),
             ),
             focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
               borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
             ),
           ),
@@ -3108,64 +3304,77 @@ class _PasswordPanelState extends State<_PasswordPanel> {
 
   @override
   Widget build(BuildContext context) {
-    return AppCard(
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: _cardDeco(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: AppColors.evaGreen50,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(Icons.shield_outlined, size: 18, color: AppColors.evaGreenDeep),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                'Change Password',
-                style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
+          const ProtoTile(Icons.lock_outline_rounded, size: 44),
+          const SizedBox(height: 10),
           Text(
-            'Use at least 8 characters with a mix of letters, numbers & symbols.',
-            style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink3),
+            'Change Password',
+            style: AppText.display(size: 17, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 10),
+          Text('Use at least 8 characters with a mix of letters, numbers & symbols.', style: ProtoText.t3()),
+          const SizedBox(height: 10),
           _field('Old Password', _old, _showOld, () => setState(() => _showOld = !_showOld), 'Old Password'),
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
           _field('New Password', _new, _showNew, () => setState(() => _showNew = !_showNew), 'New Password'),
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
           _field('Retype New Password', _confirm, _showConf, () => setState(() => _showConf = !_showConf), 'Retype New Password'),
-          const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            height: 50,
-            child: ElevatedButton.icon(
-              onPressed: _saving ? null : _save,
-              icon: _saving
-                  ? const SizedBox.shrink()
-                  : const Icon(Icons.description_outlined, size: 18, color: Colors.white),
-              label: _saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : Text('Save Changes', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: Colors.white)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
-              ),
-            ),
-          ),
+          const SizedBox(height: 10),
+          ProtoButton(_saving ? 'Saving…' : 'Save Changes', icon: Icons.check_rounded, block: true, busy: _saving, onTap: _saving ? null : _save),
         ],
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// New-UI pieces (prototype `.card`, `.pflogo`).
+// ---------------------------------------------------------------------------
+
+/// `.card`: white, r20, hairline, faint shadow.
+BoxDecoration _cardDeco({Color color = Colors.white, Color border = const Color(0xFFE9EFE6)}) => BoxDecoration(
+  color: color,
+  borderRadius: BorderRadius.circular(20),
+  border: Border.all(color: border),
+  boxShadow: const [BoxShadow(color: Color(0x0A15231A), blurRadius: 2, offset: Offset(0, 1))],
+);
+
+/// `.pflogo`: the business logo — the uploaded picture, else lime initials
+/// on the brand gradient (else the EVA mark).
+class _ProfileLogo extends StatelessWidget {
+  final double size;
+  final String? imageUrl;
+  final String initials;
+  const _ProfileLogo({required this.size, required this.imageUrl, required this.initials});
+
+  @override
+  Widget build(BuildContext context) {
+    final fallback = initials.isNotEmpty
+        ? Text(
+            initials,
+            style: AppText.display(size: size * 0.35, weight: FontWeight.w700, color: AppColors.evaLimeGlow),
+          )
+        : Padding(
+            padding: EdgeInsets.all(size * 0.18),
+            child: EvaMark(size: size * 0.64),
+          );
+    final url = imageUrl ?? '';
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        gradient: AppColors.evaGradient,
+        borderRadius: BorderRadius.circular(size * 0.3),
+        boxShadow: const [BoxShadow(color: Color(0x40123F15), blurRadius: 18, offset: Offset(0, 8))],
+      ),
+      child: url.isNotEmpty ? ProfilePhoto(url: url, width: size, height: size, fallback: fallback) : fallback,
     );
   }
 }

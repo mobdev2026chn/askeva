@@ -2,16 +2,20 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../api/app_scope.dart';
 import '../api/auth_repository.dart' show AuthRepository;
+import '../api/profile_photo_cache.dart' show profilePhotoUrlOf;
 import '../shell/app_nav.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'common.dart';
 import 'dashboard_sheets.dart';
+import 'media_viewer.dart' show MediaKind, openMedia, saveBytesToDownloads;
+import 'profile_photo.dart';
+import 'proto_ui.dart';
 import 'skeleton.dart';
 
 /// App-wide dark-mode flag. The shell binds MaterialApp.themeMode to this.
@@ -21,33 +25,152 @@ final ValueNotifier<bool> kDarkMode = ValueNotifier<bool>(false);
 // Shared back-bar scaffold for settings sub-pages.
 // ---------------------------------------------------------------------------
 
+/// The prototype's sub-page (`appbar({back:true})`): the green header bar
+/// with a back arrow and the page below it on the page background. With
+/// [tabs], the page curves up over the header and the tabs sit at its top
+/// (`.hdr + .ltabs`).
 class SettingsSubScaffold extends StatelessWidget {
   final String title;
   final Widget body;
   final Widget? fab;
-  const SettingsSubScaffold({super.key, required this.title, required this.body, this.fab});
+  final Widget? tabs;
+  const SettingsSubScaffold({super.key, required this.title, required this.body, this.fab, this.tabs});
 
   @override
   Widget build(BuildContext context) {
-    final topPad = MediaQuery.of(context).padding.top;
+    final inferred = HeaderArtKind.fromTitle(title);
+    final header = GreenHeaderBar(
+      title: title,
+      headerArt: inferred == HeaderArtKind.standard ? HeaderArtKind.settings : inferred,
+      leading: GlassIconButton(icon: Icons.arrow_back_rounded, onTap: () => Navigator.of(context).pop(), tooltip: 'Back'),
+      overlap: tabs != null,
+    );
+    final page = MediaQuery.removePadding(context: context, removeTop: true, child: body);
     return Scaffold(
       backgroundColor: AppColors.surface2,
       floatingActionButton: fab,
-      body: Column(children: [
-        Container(
-          color: AppColors.surface,
-          padding: EdgeInsets.fromLTRB(6, topPad + 8, 12, 14),
-          child: Row(children: [
-            IconButton(onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.chevron_left_rounded, size: 28, color: AppColors.ink)),
-            Expanded(child: Text(title, style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink))),
-          ]),
-        ),
-        const Divider(height: 1, color: AppColors.line),
-        Expanded(child: body),
-      ]),
+      body: Column(
+        children: [
+          header,
+          Expanded(
+            child: tabs == null
+                ? page
+                : Transform.translate(
+                    offset: const Offset(0, -22),
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        color: AppColors.surface2,
+                        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      padding: const EdgeInsets.only(top: 18),
+                      child: Column(
+                        children: [
+                          tabs!,
+                          Expanded(child: page),
+                        ],
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }
+
+/// `.sno`: the small grey serial-number pill.
+class _SNo extends StatelessWidget {
+  final String text;
+  const _SNo(this.text);
+  @override
+  Widget build(BuildContext context) => Container(
+    constraints: const BoxConstraints(minWidth: 26),
+    height: 26,
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    alignment: Alignment.center,
+    decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(999)),
+    child: Text(
+      text,
+      style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink),
+    ),
+  );
+}
+
+/// `.card`: white, r20, hairline, faint shadow.
+BoxDecoration _cardDeco({Color color = Colors.white, Color border = const Color(0xFFE9EFE6)}) => BoxDecoration(
+  color: color,
+  borderRadius: BorderRadius.circular(20),
+  border: Border.all(color: border),
+  boxShadow: const [BoxShadow(color: Color(0x0A15231A), blurRadius: 2, offset: Offset(0, 1))],
+);
+
+/// `fmtPhone`: "+91 98765 43210" for a 12-digit Indian number, else as given.
+String _fmtPhone(String raw) {
+  final d = raw.replaceAll(RegExp(r'\D'), '');
+  if (d.length == 12 && d.startsWith('91')) return '+91 ${d.substring(2, 7)} ${d.substring(7)}';
+  return raw;
+}
+
+/// `.av`: round paper avatar with initials in the heading font.
+Widget _roundAvatar(String name, double size) {
+  final w = name.trim().split(RegExp(r'\s+')).where((x) => RegExp(r'[A-Za-z]').hasMatch(x)).toList();
+  final ini = w.isEmpty ? '' : (w[0][0] + (w.length > 1 ? w[1][0] : '')).toUpperCase();
+  return Container(
+    width: size,
+    height: size,
+    alignment: Alignment.center,
+    decoration: const BoxDecoration(color: AppColors.surface3, shape: BoxShape.circle),
+    child: ini.isEmpty
+        ? Icon(Icons.person_outline_rounded, size: size * 0.5, color: AppColors.ink)
+        : Text(
+            ini,
+            style: AppText.display(size: (size * 0.36).roundToDouble() - 1, weight: FontWeight.w600, color: AppColors.ink),
+          ),
+  );
+}
+
+/// `.input`: 48px white box, r14, 1.5px hairline, green when focused.
+InputDecoration _protoInput(String hint, {Widget? suffix, String? counter}) => InputDecoration(
+  hintText: hint,
+  hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
+  isDense: true,
+  filled: true,
+  fillColor: Colors.white,
+  counterText: counter,
+  suffixIcon: suffix,
+  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+  enabledBorder: OutlineInputBorder(
+    borderRadius: BorderRadius.circular(14),
+    borderSide: const BorderSide(color: AppColors.line, width: 1.5),
+  ),
+  focusedBorder: OutlineInputBorder(
+    borderRadius: BorderRadius.circular(14),
+    borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+  ),
+  border: OutlineInputBorder(
+    borderRadius: BorderRadius.circular(14),
+    borderSide: const BorderSide(color: AppColors.line, width: 1.5),
+  ),
+);
+
+/// Sheet heading of the new UI (`.bs-head`) with the grab handle above it.
+Widget _sheetTop(BuildContext context, String title, {String? sub}) => Column(
+  mainAxisSize: MainAxisSize.min,
+  crossAxisAlignment: CrossAxisAlignment.start,
+  children: [
+    const ProtoSheetHandle(),
+    ProtoSheetHeader(title, onClose: () => Navigator.of(context).pop()),
+    if (sub != null && sub.isNotEmpty)
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+        child: Text(
+          sub,
+          style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
+        ),
+      ),
+  ],
+);
 
 void _snack(BuildContext c, String m, {bool isError = false}) => appToast(c, m, isError: isError);
 
@@ -69,13 +192,7 @@ String _toCamelCase(String text) {
 // Agents & Roles (RBAC)
 // ---------------------------------------------------------------------------
 
-typedef RoleRecord = ({
-  String id,
-  String name,
-  String description,
-  bool active,
-  Map<String, dynamic> permissions,
-});
+typedef RoleRecord = ({String id, String name, String description, bool active, Map<String, dynamic> permissions});
 
 class AgentsRolesScreen extends StatefulWidget {
   const AgentsRolesScreen({super.key});
@@ -87,22 +204,25 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
   int _tab = 0; // Agents / Role Configuration
   bool _loading = true;
 
-  List<({
-    String id,
-    String name,
-    String email,
-    String role,
-    String mobile,
-    String password,
-    bool active,
-    bool locked,
-    bool chatAgent,
-    bool leads,
-    bool appointment,
-    bool ticketing,
-    bool partialAccess,
-    bool intervenedOpen,
-  })> _agents = [];
+  List<
+    ({
+      String id,
+      String name,
+      String email,
+      String role,
+      String mobile,
+      String password,
+      bool active,
+      bool locked,
+      bool chatAgent,
+      bool leads,
+      bool appointment,
+      bool ticketing,
+      bool partialAccess,
+      bool intervenedOpen,
+    })
+  >
+  _agents = [];
 
   List<RoleRecord> _roles = [];
 
@@ -135,7 +255,8 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
 
           final hasChat = typeList.any((t) => t.contains('chat')) || agentType['chatAgent'] == true || agentType['chatAgent'] == 'true';
           final hasLeads = typeList.any((t) => t.contains('lead')) || agentType['leads'] == true || agentType['leads'] == 'true';
-          final hasAppt = typeList.any((t) => t.contains('appointment') || t.contains('booking')) || agentType['appointment'] == true || agentType['appointment'] == 'true';
+          final hasAppt =
+              typeList.any((t) => t.contains('appointment') || t.contains('booking')) || agentType['appointment'] == true || agentType['appointment'] == 'true';
           final hasTicket = typeList.any((t) => t.contains('ticket')) || agentType['ticketing'] == true || agentType['ticketing'] == 'true';
 
           final lockRaw = m['lock'] ?? m['locked'] ?? m['isLocked'] ?? m['loginRestricted'] ?? m['lockUser'];
@@ -162,9 +283,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
         }).toList();
 
         _roles = r.map((m) {
-          final Map<String, dynamic> perms = m['permissions'] is Map
-              ? Map<String, dynamic>.from(m['permissions'] as Map)
-              : const {};
+          final Map<String, dynamic> perms = m['permissions'] is Map ? Map<String, dynamic>.from(m['permissions'] as Map) : const {};
           return (
             id: (m['_id'] ?? m['id'] ?? '').toString(),
             name: (m['role_name'] ?? m['name'] ?? 'Role').toString(),
@@ -184,277 +303,162 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
   Widget build(BuildContext context) {
     return SettingsSubScaffold(
       title: 'Agents',
-      body: _loading
-          ? const SkeletonCards(count: 5, padding: EdgeInsets.fromLTRB(16, 12, 16, 24))
-          : Column(children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Row(children: [
-                  _seg('Agents', 0),
-                  const SizedBox(width: 24),
-                  _seg('Role Configuration', 1),
-                ]),
-              ),
-              Expanded(child: _tab == 0 ? _agentsList() : _rolesList()),
-            ]),
-    );
-  }
-
-  Widget _seg(String t, int i) {
-    final active = _tab == i;
-    return GestureDetector(
-      onTap: () => setState(() => _tab = i),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            t,
-            style: AppText.poppins(
-              size: 14.5,
-              weight: active ? FontWeight.w800 : FontWeight.w600,
-              color: active ? AppColors.evaGreenDeep : AppColors.ink3,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Container(
-            height: 2.5,
-            width: 36,
-            color: active ? AppColors.evaGreen : Colors.transparent,
-          ),
-        ],
-      ),
+      tabs: AppTabBar(tabs: const ['Agents', 'Role Configuration'], selected: _tab, onChanged: (i) => setState(() => _tab = i)),
+      body: _loading ? const SkeletonCards(count: 5, padding: EdgeInsets.fromLTRB(16, 12, 16, 24)) : (_tab == 0 ? _agentsList() : _rolesList()),
     );
   }
 
   Widget _agentTypeBadge(String label, Color color) {
-    return Container(
-      margin: const EdgeInsets.only(right: 6, bottom: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        label,
-        style: AppText.poppins(
-          size: 11,
-          weight: FontWeight.w700,
-          color: color,
-        ),
-      ),
-    );
+    // Every agent type is the prototype's green pill.
+    return ProtoPill(label);
+  }
+
+  void _toggleAgentAt(int i) {
+    final a = _agents[i];
+    setState(() {
+      _agents[i] = (
+        id: a.id,
+        name: a.name,
+        email: a.email,
+        role: a.role,
+        mobile: a.mobile,
+        password: a.password,
+        active: !a.active,
+        locked: a.locked,
+        chatAgent: a.chatAgent,
+        leads: a.leads,
+        appointment: a.appointment,
+        ticketing: a.ticketing,
+        partialAccess: a.partialAccess,
+        intervenedOpen: a.intervenedOpen,
+      );
+    });
+    if (a.id.isNotEmpty) {
+      AppScope.of(context).agents
+          .toggleAgent(a.id)
+          .then((_) {
+            if (mounted) _load();
+          })
+          .catchError((_) {
+            // Revert on failure
+            if (mounted) _load();
+          });
+    }
   }
 
   Widget _agentsList() => ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        children: [
-          for (var i = 0; i < _agents.length; i++)
-            Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.line),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+    children: [
+      for (var i = 0; i < _agents.length; i++)
+        Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(14),
+          decoration: _cardDeco(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      Text(
-                        '${i + 1} ',
-                        style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3),
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                _agents[i].name,
-                                style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            if (_agents[i].locked) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFEE2E2),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.lock_rounded, size: 11, color: AppColors.danger),
-                                    const SizedBox(width: 3),
-                                    Text('Locked', style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.danger)),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ],
+                  _SNo('${i + 1}'),
+                  const SizedBox(width: 8),
+                  _roundAvatar(_agents[i].name, 36),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _agents[i].name,
+                            style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                      ),
-                      _toggle(_agents[i].active, () {
-                        final a = _agents[i];
-                        setState(() {
-                          _agents[i] = (
-                            id: a.id,
-                            name: a.name,
-                            email: a.email,
-                            role: a.role,
-                            mobile: a.mobile,
-                            password: a.password,
-                            active: !a.active,
-                            locked: a.locked,
-                            chatAgent: a.chatAgent,
-                            leads: a.leads,
-                            appointment: a.appointment,
-                            ticketing: a.ticketing,
-                            partialAccess: a.partialAccess,
-                            intervenedOpen: a.intervenedOpen,
-                          );
-                        });
-                        if (a.id.isNotEmpty) {
-                          AppScope.of(context).agents.toggleAgent(a.id).then((_) {
-                            if (mounted) _load();
-                          }).catchError((_) {
-                            // Revert on failure
-                            if (mounted) _load();
-                          });
-                        }
-                      }),
-                      const SizedBox(width: 6),
-                      IconButton(
-                        icon: const Icon(Icons.more_vert_rounded, color: AppColors.ink3),
-                        onPressed: () => _showAgentActions(_agents[i]),
-                        splashRadius: 20,
-                        constraints: const BoxConstraints(),
-                        padding: EdgeInsets.zero,
-                      ),
-                    ],
+                        if (_agents[i].locked) ...[const SizedBox(width: 8), const ProtoPill('Locked', pal: ProtoPal.red, icon: Icons.lock_rounded)],
+                      ],
+                    ),
                   ),
-                  const Divider(color: AppColors.line, height: 20),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Email', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                            const SizedBox(height: 3),
-                            Text(_agents[i].email, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Mobile', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                            const SizedBox(height: 3),
-                            Text(
-                              _agents[i].mobile.isNotEmpty ? _agents[i].mobile : '—',
-                              style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Text('Role: ', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-                      Text(
-                        _agents[i].role,
-                        style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Type: ', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-                      Expanded(
-                        child: Wrap(
-                          children: [
-                            if (_agents[i].chatAgent) _agentTypeBadge('Chat Agent', const Color(0xFF3B82F6)),
-                            if (_agents[i].leads) _agentTypeBadge('Leads', const Color(0xFF10B981)),
-                            if (_agents[i].appointment) _agentTypeBadge('Appointment', const Color(0xFFF59E0B)),
-                            if (_agents[i].ticketing) _agentTypeBadge('Ticketing', const Color(0xFFEF4444)),
-                          ],
-                        ),
-                      ),
-                    ],
+                  const SizedBox(width: 8),
+                  _toggle(_agents[i].active, () => _toggleAgentAt(i)),
+                  const SizedBox(width: 2),
+                  SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: IconButton(
+                      icon: const Icon(Icons.more_vert_rounded, color: AppColors.ink3, size: 18),
+                      onPressed: () => _showAgentActions(_agents[i]),
+                      splashRadius: 18,
+                      padding: EdgeInsets.zero,
+                    ),
                   ),
                 ],
               ),
-            ),
-        ],
-      );
+              const SizedBox(height: 8),
+              ProtoKV('Email', value: _agents[i].email),
+              ProtoKV('Mobile', value: _agents[i].mobile.isNotEmpty ? _fmtPhone(_agents[i].mobile) : '—'),
+              ProtoKV('Role', value: _agents[i].role),
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      'Type:',
+                      style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (_agents[i].chatAgent) _agentTypeBadge('Chat Agent', const Color(0xFF3B82F6)),
+                        if (_agents[i].leads) _agentTypeBadge('Leads', const Color(0xFF10B981)),
+                        if (_agents[i].appointment) _agentTypeBadge('Appointment', const Color(0xFFF59E0B)),
+                        if (_agents[i].ticketing) _agentTypeBadge('Ticketing', const Color(0xFFEF4444)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+    ],
+  );
 
   Widget _rolesList() {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Role Access Management',
-                    style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '${_roles.length} roles · 65 permissions available',
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3),
-                  ),
-                ],
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: _cardDeco(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Role Access Management',
+                style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.3, color: AppColors.ink),
               ),
-            ),
-          ],
+              const SizedBox(height: 10),
+              Text('${_roles.length} roles · 65 permissions available', style: ProtoText.t3()),
+            ],
+          ),
         ),
-        const SizedBox(height: 16),
-        for (var i = 0; i < _roles.length; i++) ...[
-          _roleCard(i, _roles[i]),
-          const SizedBox(height: 12),
-        ],
+        const SizedBox(height: 12),
+        for (var i = 0; i < _roles.length; i++) ...[_roleCard(i, _roles[i]), const SizedBox(height: 12)],
       ],
     );
   }
 
-  Widget _toggle(bool on, VoidCallback? onTap) => GestureDetector(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          width: 44,
-          height: 26,
-          padding: const EdgeInsets.all(3),
-          alignment: on ? Alignment.centerRight : Alignment.centerLeft,
-          decoration: BoxDecoration(
-            color: onTap == null
-                ? (on ? AppColors.evaGreen.withValues(alpha: 0.5) : AppColors.surface3.withValues(alpha: 0.5))
-                : (on ? AppColors.evaGreen : AppColors.surface3),
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Container(
-            width: 20,
-            height: 20,
-            decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-          ),
-        ),
-      );
-
+  /// `.switch`: 52×30 grey / green track (dimmed when not tappable).
+  Widget _toggle(bool on, VoidCallback? onTap) => Opacity(
+    opacity: onTap == null ? 0.5 : 1,
+    child: ProtoSwitch(value: on, onChanged: onTap == null ? null : (_) => onTap()),
+  );
 
   void _showAgentActions(dynamic agent) {
     showModalBottomSheet(
@@ -464,33 +468,19 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
         return Container(
           decoration: const BoxDecoration(
             color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
           ),
-          padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).padding.bottom + 20),
+          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).padding.bottom + 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Center(child: Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)))),
-              const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      agent.name,
-                      style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    agent.email,
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3),
-                  ),
-                ],
+              _sheetTop(ctx, agent.name),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
+                child: Text(agent.email, style: ProtoText.t3()),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 6),
               _actionRow(Icons.badge_outlined, 'User Credentials', () {
                 Navigator.of(ctx).pop();
                 _showUserCredentials(agent);
@@ -503,14 +493,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                 Navigator.of(ctx).pop();
                 _showChangePassword(agent);
               }),
-              _actionRow(
-                agent.locked ? Icons.lock_open_rounded : Icons.lock_person_outlined,
-                agent.locked ? 'Unlock User' : 'Lock User',
-                () {
-                  Navigator.of(ctx).pop();
-                  _confirmLockToggle(agent);
-                },
-              ),
+              _actionRow(agent.locked ? Icons.lock_open_rounded : Icons.lock_person_outlined, agent.locked ? 'Unlock User' : 'Lock User', () {
+                Navigator.of(ctx).pop();
+                _confirmLockToggle(agent);
+              }),
               _actionRow(Icons.delete_outline_rounded, 'Delete', () {
                 Navigator.of(ctx).pop();
                 _confirmDelete(agent);
@@ -523,34 +509,22 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
   }
 
   Widget _actionRow(IconData icon, String label, VoidCallback onTap, {bool isDestructive = false}) {
+    final fg = isDestructive ? AppColors.danger : AppColors.ink;
     return InkWell(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         child: Row(
           children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: isDestructive ? const Color(0xFFFEE2E2) : AppColors.evaGreen50,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                icon,
-                size: 18,
-                color: isDestructive ? AppColors.danger : AppColors.evaGreenDeep,
+            ProtoTile(icon, size: 38, pal: (isDestructive ? AppColors.dangerBg : AppColors.surface3, fg)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                label,
+                style: AppText.sans(size: 14, weight: FontWeight.w800, color: fg),
               ),
             ),
-            const SizedBox(width: 14),
-            Text(
-              label,
-              style: AppText.poppins(
-                size: 14.5,
-                weight: FontWeight.w700,
-                color: isDestructive ? AppColors.danger : AppColors.ink,
-              ),
-            ),
+            Icon(Icons.chevron_right_rounded, size: 18, color: isDestructive ? AppColors.danger : AppColors.ink3),
           ],
         ),
       ),
@@ -565,101 +539,103 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
-        Widget row(String label, String value, {Widget? trailing}) {
-          return Padding(
-            padding: EdgeInsets.symmetric(vertical: trailing != null ? 0 : 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  label,
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3),
-                ),
-                const SizedBox(width: 12),
-                Flexible(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          value,
-                          textAlign: TextAlign.right,
-                          style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+          Widget row(String label, String value, {Widget? trailing}) {
+            return Padding(
+              padding: EdgeInsets.symmetric(vertical: trailing != null ? 0 : 10),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    label,
+                    style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3),
+                  ),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            value,
+                            textAlign: TextAlign.right,
+                            style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                          ),
                         ),
-                      ),
-                      ?trailing,
-                    ],
+                        ?trailing,
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return Container(
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).padding.bottom + 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 5,
+                    decoration: BoxDecoration(color: const Color(0xFFD5DDD1), borderRadius: BorderRadius.circular(999)),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'User Credentials',
+                  style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+                ),
+                const SizedBox(height: 12),
+                const Divider(color: AppColors.line),
+                row('Email', agent.email),
+                if (password.isEmpty)
+                  row('Password', '—')
+                else
+                  row(
+                    'Password',
+                    showPassword ? password : '••••••••',
+                    trailing: IconButton(
+                      onPressed: () => setSheet(() => showPassword = !showPassword),
+                      tooltip: showPassword ? 'Hide password' : 'Show password',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(showPassword ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 20, color: AppColors.evaGreenDeep),
+                    ),
+                  ),
+                row('Mobile', agent.mobile.isNotEmpty ? agent.mobile : '—'),
+                row('Role', agent.role),
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: 'https://my.askeva.io/login?email=${agent.email}')).then((_) {
+                        Navigator.of(ctx).pop();
+                        _snack(context, 'Login link copied to clipboard');
+                      });
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.evaGreen,
+                      foregroundColor: Colors.white,
+                      shape: const StadiumBorder(),
+                      elevation: 0,
+                    ),
+                    child: Text(
+                      'Copy login link',
+                      style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: Colors.white),
+                    ),
                   ),
                 ),
               ],
             ),
           );
-        }
-
-        return Container(
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).padding.bottom + 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(child: Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)))),
-              const SizedBox(height: 14),
-              Text(
-                'User Credentials',
-                style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-              const SizedBox(height: 12),
-              const Divider(color: AppColors.line),
-              row('Email', agent.email),
-              if (password.isEmpty)
-                row('Password', '—')
-              else
-                row(
-                  'Password',
-                  showPassword ? password : '••••••••',
-                  trailing: IconButton(
-                    onPressed: () => setSheet(() => showPassword = !showPassword),
-                    tooltip: showPassword ? 'Hide password' : 'Show password',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(
-                      showPassword ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                      size: 20,
-                      color: AppColors.evaGreenDeep,
-                    ),
-                  ),
-                ),
-              row('Mobile', agent.mobile.isNotEmpty ? agent.mobile : '—'),
-              row('Role', agent.role),
-              const SizedBox(height: 20),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: ElevatedButton(
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: 'https://my.askeva.io/login?email=${agent.email}')).then((_) {
-                      Navigator.of(ctx).pop();
-                      _snack(context, 'Login link copied to clipboard');
-                    });
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.evaGreen,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    elevation: 0,
-                  ),
-                  child: Text(
-                    'Copy login link',
-                    style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: Colors.white),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
         },
       ),
     );
@@ -670,12 +646,21 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Delete Agent', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.danger)),
-        content: Text('Are you sure you want to delete agent "${agent.name}"? This action cannot be undone.', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2)),
+        title: Text(
+          'Delete Agent',
+          style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.danger),
+        ),
+        content: Text(
+          'Are you sure you want to delete agent "${agent.name}"? This action cannot be undone.',
+          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+            child: Text(
+              'Cancel',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3),
+            ),
           ),
           TextButton(
             onPressed: () async {
@@ -690,7 +675,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                 setState(() => _loading = false);
               }
             },
-            child: Text('Delete', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger)),
+            child: Text(
+              'Delete',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger),
+            ),
           ),
         ],
       ),
@@ -709,7 +697,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
           children: [
             Icon(lock ? Icons.lock_person_outlined : Icons.lock_open_rounded, size: 20, color: lock ? AppColors.danger : AppColors.evaGreenDeep),
             const SizedBox(width: 8),
-            Text(lock ? 'Lock User' : 'Unlock User', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+            Text(
+              lock ? 'Lock User' : 'Unlock User',
+              style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink),
+            ),
           ],
         ),
         content: Column(
@@ -722,9 +713,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
             ),
             const SizedBox(height: 10),
             Text(
-              lock
-                  ? 'Locking this user will prevent them from logging in to the system.'
-                  : 'Unlocking this user will restore their access to the system.',
+              lock ? 'Locking this user will prevent them from logging in to the system.' : 'Unlocking this user will restore their access to the system.',
               style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
             ),
           ],
@@ -732,7 +721,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+            child: Text(
+              'Cancel',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3),
+            ),
           ),
           ElevatedButton(
             onPressed: () async {
@@ -751,9 +743,12 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
               backgroundColor: lock ? AppColors.danger : AppColors.evaGreen,
               foregroundColor: Colors.white,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              shape: const StadiumBorder(),
             ),
-            child: Text(lock ? 'Lock' : 'Unlock', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
+            child: Text(
+              lock ? 'Lock' : 'Unlock',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white),
+            ),
           ),
         ],
       ),
@@ -775,7 +770,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
           return Container(
             decoration: const BoxDecoration(
               color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
             ),
             padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 20),
             child: Column(
@@ -786,10 +781,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                   child: Container(
                     width: 42,
                     height: 5,
-                    decoration: BoxDecoration(
-                      color: AppColors.surface3,
-                      borderRadius: BorderRadius.circular(3),
-                    ),
+                    decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)),
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -798,7 +790,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                   children: [
                     Text(
                       'Change Password',
-                      style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
+                      style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
                     ),
                     Text(
                       agent.name.toString(),
@@ -828,8 +820,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                     filled: true,
                     fillColor: AppColors.surface2,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: AppColors.line),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -852,8 +850,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                     filled: true,
                     fillColor: AppColors.surface2,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: AppColors.line),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 24),
@@ -881,11 +885,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                       Navigator.of(ctx).pop();
                       setState(() => _loading = true);
                       try {
-                        await AppScope.of(context).agents.changeAgentPassword({
-                          'email': agent.email,
-                          'newPassword': newPass,
-                          'password': newPass,
-                        });
+                        await AppScope.of(context).agents.changeAgentPassword({'email': agent.email, 'newPassword': newPass, 'password': newPass});
                         _snack(context, 'Password updated successfully');
                         _load();
                       } catch (e) {
@@ -897,7 +897,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                       backgroundColor: AppColors.evaGreen,
                       foregroundColor: Colors.white,
                       elevation: 0,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: const StadiumBorder(),
                     ),
                     child: Text(
                       'Update password',
@@ -1000,7 +1000,15 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setSt) {
-          Widget field(String label, TextEditingController ctrl, IconData icon, {bool obscure = false, bool isRequired = false, String hint = '', Widget? suffix}) {
+          Widget field(
+            String label,
+            TextEditingController ctrl,
+            IconData icon, {
+            bool obscure = false,
+            bool isRequired = false,
+            String hint = '',
+            Widget? suffix,
+          }) {
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: Column(
@@ -1008,8 +1016,15 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                 children: [
                   Row(
                     children: [
-                      Text(label, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-                      if (isRequired) Text(' *', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
+                      Text(
+                        label,
+                        style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
+                      ),
+                      if (isRequired)
+                        Text(
+                          ' *',
+                          style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 6),
@@ -1024,8 +1039,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                       prefixIcon: Icon(icon, color: AppColors.ink3, size: 20),
                       suffixIcon: suffix,
                       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: AppColors.line),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                      ),
                     ),
                   ),
                 ],
@@ -1041,8 +1062,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                 children: [
                   Row(
                     children: [
-                      Text(label, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-                      Text(' *', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
+                      Text(
+                        label,
+                        style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
+                      ),
+                      Text(
+                        ' *',
+                        style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 6),
@@ -1064,11 +1091,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                               const SizedBox(width: 12),
                               Text(
                                 value.isEmpty ? 'Select role' : value,
-                                style: AppText.poppins(
-                                  size: 14,
-                                  weight: FontWeight.w600,
-                                  color: value.isEmpty ? AppColors.ink3 : AppColors.ink,
-                                ),
+                                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: value.isEmpty ? AppColors.ink3 : AppColors.ink),
                               ),
                             ],
                           ),
@@ -1086,18 +1109,27 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
             height: MediaQuery.of(ctx).size.height * 0.85,
             decoration: const BoxDecoration(
               color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
             ),
             padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Center(child: Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)))),
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 5,
+                    decoration: BoxDecoration(color: const Color(0xFFD5DDD1), borderRadius: BorderRadius.circular(999)),
+                  ),
+                ),
                 const SizedBox(height: 14),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(isEdit ? 'Edit Agent' : 'Create New Agent', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
+                    Text(
+                      isEdit ? 'Edit Agent' : 'Create New Agent',
+                      style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+                    ),
                     IconButton(
                       icon: const Icon(Icons.close, color: AppColors.ink3),
                       onPressed: () => Navigator.of(ctx).pop(),
@@ -1129,8 +1161,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                           children: [
                             Row(
                               children: [
-                                Text('Mobile Number', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-                                Text(' *', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
+                                Text(
+                                  'Mobile Number',
+                                  style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
+                                ),
+                                Text(
+                                  ' *',
+                                  style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger),
+                                ),
                               ],
                             ),
                             const SizedBox(height: 6),
@@ -1175,10 +1213,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                         controller: phoneCtrl,
                                         keyboardType: TextInputType.number,
                                         maxLength: maxDigits,
-                                        inputFormatters: [
-                                          FilteringTextInputFormatter.digitsOnly,
-                                          LengthLimitingTextInputFormatter(maxDigits),
-                                        ],
+                                        inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(maxDigits)],
                                         style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
                                         decoration: InputDecoration(
                                           hintText: 'Enter $maxDigits digit number',
@@ -1186,8 +1221,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                           filled: true,
                                           fillColor: AppColors.surface2,
                                           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                                          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                                          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                                          enabledBorder: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(12),
+                                            borderSide: const BorderSide(color: AppColors.line),
+                                          ),
+                                          focusedBorder: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(14),
+                                            borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                                          ),
                                         ),
                                       );
                                     },
@@ -1204,12 +1245,11 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                         const SizedBox(height: 12),
                         Row(
                           children: [
-                            Checkbox(
-                              value: partialAccess,
-                              activeColor: AppColors.evaGreen,
-                              onChanged: (val) => setSt(() => partialAccess = val ?? false),
+                            Checkbox(value: partialAccess, activeColor: AppColors.evaGreen, onChanged: (val) => setSt(() => partialAccess = val ?? false)),
+                            Text(
+                              'Partial Access',
+                              style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
                             ),
-                            Text('Partial Access', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
                             const SizedBox(width: 6),
                             const Icon(Icons.help_outline_rounded, color: AppColors.evaGreen, size: 16),
                           ],
@@ -1219,18 +1259,20 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                           const SizedBox(height: 16),
                           Row(
                             children: [
-                              Text('Type', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-                              Text(' *', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
+                              Text(
+                                'Type',
+                                style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
+                              ),
+                              Text(
+                                ' *',
+                                style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger),
+                              ),
                             ],
                           ),
                           const SizedBox(height: 4),
                           Text(
                             'Type configuration is view-only in edit mode',
-                            style: AppText.poppins(
-                              size: 12,
-                              weight: FontWeight.w500,
-                              color: AppColors.ink4,
-                            ).copyWith(fontStyle: FontStyle.italic),
+                            style: AppText.poppins(size: 12, weight: FontWeight.w500, color: AppColors.ink4).copyWith(fontStyle: FontStyle.italic),
                           ),
                           const SizedBox(height: 10),
                           // Ticketing toggle row
@@ -1250,10 +1292,13 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                 onPressed: () => Navigator.of(ctx).pop(),
                                 style: OutlinedButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(vertical: 14),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  shape: const StadiumBorder(),
                                   side: const BorderSide(color: AppColors.line),
                                 ),
-                                child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink2)),
+                                child: Text(
+                                  'Cancel',
+                                  style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink2),
+                                ),
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -1271,7 +1316,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                           _snack(context, 'Please fill all required fields', isError: true);
                                           return;
                                         }
-                                        
+
                                         final int codeVal = int.tryParse(countryCode) ?? 91;
                                         final int expectedDigits = CountryCodesHelper.countryLengths[codeVal] ?? 10;
 
@@ -1303,12 +1348,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                             'email': email,
                                             'mobilenumber': cleanPhone,
                                             'role': roleToSend,
-                                            'agentType': {
-                                              'chatAgent': chatAgent,
-                                              'leads': leads,
-                                              'appointment': appointment,
-                                              'ticketing': ticketing,
-                                            },
+                                            'agentType': {'chatAgent': chatAgent, 'leads': leads, 'appointment': appointment, 'ticketing': ticketing},
                                             'partialAccess': partialAccess,
                                             'IntevenedOpen': false,
                                           };
@@ -1333,11 +1373,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                         }
                                       },
                                 icon: const Icon(Icons.check_rounded, color: Colors.white, size: 16),
-                                label: Text(isEdit ? 'Save' : 'Create', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
+                                label: Text(
+                                  isEdit ? 'Save' : 'Create',
+                                  style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white),
+                                ),
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: AppColors.evaGreen,
                                   padding: const EdgeInsets.symmetric(vertical: 14),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  shape: const StadiumBorder(),
                                 ),
                               ),
                             ),
@@ -1367,9 +1410,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
         const coreRoles = ['Admin', 'Super Agent', 'Agent'];
         final rolesToUse = <String>[...coreRoles];
         for (final r in _roles) {
-          final alreadyAdded = coreRoles.any(
-            (c) => c.toLowerCase() == r.name.toLowerCase(),
-          );
+          final alreadyAdded = coreRoles.any((c) => c.toLowerCase() == r.name.toLowerCase());
           if (!alreadyAdded) {
             rolesToUse.add(r.name);
           }
@@ -1383,17 +1424,23 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
           builder: (_, scrollController) => Container(
             decoration: const BoxDecoration(
               color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
             ),
             padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).padding.bottom + 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Center(child: Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)))),
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 5,
+                    decoration: BoxDecoration(color: const Color(0xFFD5DDD1), borderRadius: BorderRadius.circular(999)),
+                  ),
+                ),
                 const SizedBox(height: 14),
                 Text(
                   'Select role',
-                  style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
+                  style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
                 ),
                 const SizedBox(height: 12),
                 const Divider(color: AppColors.line),
@@ -1416,9 +1463,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                           decoration: BoxDecoration(
                             color: isSelected ? AppColors.evaGreen50 : AppColors.surface2,
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: isSelected ? AppColors.evaGreen200 : AppColors.line,
-                            ),
+                            border: Border.all(color: isSelected ? AppColors.evaGreen200 : AppColors.line),
                           ),
                           child: Text(
                             roleName,
@@ -1450,11 +1495,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
       decoration: BoxDecoration(
         color: AppColors.surface2,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: active
-              ? (disabled ? AppColors.evaGreen200.withValues(alpha: 0.5) : AppColors.evaGreen200)
-              : AppColors.line,
-        ),
+        border: Border.all(color: active ? (disabled ? AppColors.evaGreen200.withValues(alpha: 0.5) : AppColors.evaGreen200) : AppColors.line),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1464,9 +1505,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
             style: AppText.poppins(
               size: 14,
               weight: FontWeight.w700,
-              color: active
-                  ? (disabled ? AppColors.evaGreenDeep.withValues(alpha: 0.6) : AppColors.evaGreenDeep)
-                  : AppColors.ink3,
+              color: active ? (disabled ? AppColors.evaGreenDeep.withValues(alpha: 0.6) : AppColors.evaGreenDeep) : AppColors.ink3,
             ),
           ),
           _toggle(active, disabled ? null : () => onChanged(!active)),
@@ -1475,14 +1514,9 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
     );
   }
 
-
   bool _isCoreRole(String roleName) {
     final name = roleName.toLowerCase();
-    return name == 'admin' ||
-        name == 'superagent' ||
-        name == 'super agent' ||
-        name == 'agent' ||
-        name == 'chat agent';
+    return name == 'admin' || name == 'superagent' || name == 'super agent' || name == 'agent' || name == 'chat agent';
   }
 
   String _roleDescription(dynamic role) {
@@ -1510,88 +1544,37 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
     });
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.line),
-      ),
+      padding: const EdgeInsets.all(14),
+      decoration: _cardDeco(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                width: 26,
-                height: 26,
-                alignment: Alignment.center,
-                decoration: const BoxDecoration(
-                  color: AppColors.surface2,
-                  shape: BoxShape.circle,
-                ),
-                child: Text(
-                  '${index + 1}',
-                  style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink3),
-                ),
-              ),
-              const SizedBox(width: 10),
+              _SNo('${index + 1}'),
+              const SizedBox(width: 8),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Row(
                   children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            role.name,
-                            style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (isCore)
-                          Container(
-                            margin: const EdgeInsets.only(left: 6),
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFE8F5E9),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              'core',
-                              style: AppText.poppins(size: 9.5, weight: FontWeight.w800, color: Colors.green.shade700),
-                            ),
-                          ),
-                      ],
-                    ),
-                    if (desc.isNotEmpty) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        desc,
-                        style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3),
+                    Flexible(
+                      child: Text(
+                        role.name,
+                        style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    ],
+                    ),
+                    if (isCore) ...[const SizedBox(width: 8), const ProtoPill('core', pal: ProtoPal.blue)],
                   ],
                 ),
               ),
               const SizedBox(width: 8),
               _toggle(role.active, () async {
                 setState(() {
-                  _roles[index] = (
-                    id: role.id,
-                    name: role.name,
-                    description: role.description,
-                    active: !role.active,
-                    permissions: role.permissions,
-                  );
+                  _roles[index] = (id: role.id, name: role.name, description: role.description, active: !role.active, permissions: role.permissions);
                 });
                 try {
-                  await AppScope.of(context).agents.updateRole(
-                    role.id,
-                    {
-                      'role_name': role.name,
-                      'status': !role.active,
-                    },
-                  );
+                  await AppScope.of(context).agents.updateRole(role.id, {'role_name': role.name, 'status': !role.active});
                   _snack(context, 'Role status updated successfully');
                   _load();
                 } catch (e) {
@@ -1600,39 +1583,28 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
               }),
             ],
           ),
-          const SizedBox(height: 12),
+          if (desc.isNotEmpty) ...[const SizedBox(height: 8), Text(desc, style: ProtoText.t2())],
+          const SizedBox(height: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE8F5E9),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  '$permCount ${permCount == 1 ? 'permission' : 'permissions'}',
-                  style: AppText.poppins(size: 11, weight: FontWeight.w800, color: Colors.green.shade800),
-                ),
+              ProtoPill('$permCount ${permCount == 1 ? 'permission' : 'permissions'}'),
+              const Spacer(),
+              ProtoButton.outline(
+                'Edit',
+                icon: Icons.edit_outlined,
+                small: true,
+                onTap: () => _showCreateEditRole(editingRole: role),
               ),
-              Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.edit_outlined, color: AppColors.evaGreenDeep, size: 20),
-                    onPressed: () => _showCreateEditRole(editingRole: role),
-                    splashRadius: 20,
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      color: isCore ? AppColors.line : AppColors.danger,
-                      size: 20,
-                    ),
-                    onPressed: isCore ? null : () => _confirmDeleteRole(role),
-                    splashRadius: 20,
-                  ),
-                ],
+              const SizedBox(width: 4),
+              SizedBox(
+                width: 36,
+                height: 36,
+                child: IconButton(
+                  icon: Icon(Icons.delete_outline_rounded, color: isCore ? AppColors.line : AppColors.danger, size: 18),
+                  onPressed: isCore ? null : () => _confirmDeleteRole(role),
+                  splashRadius: 18,
+                  padding: EdgeInsets.zero,
+                ),
               ),
             ],
           ),
@@ -1646,12 +1618,21 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Delete Role', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.danger)),
-        content: Text('Are you sure you want to delete role "${role.name}"? This action cannot be undone.', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2)),
+        title: Text(
+          'Delete Role',
+          style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.danger),
+        ),
+        content: Text(
+          'Are you sure you want to delete role "${role.name}"? This action cannot be undone.',
+          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+            child: Text(
+              'Cancel',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3),
+            ),
           ),
           TextButton(
             onPressed: () async {
@@ -1666,7 +1647,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                 setState(() => _loading = false);
               }
             },
-            child: Text('Delete', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger)),
+            child: Text(
+              'Delete',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger),
+            ),
           ),
         ],
       ),
@@ -1739,20 +1723,26 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
             height: MediaQuery.of(ctx).size.height * 0.9,
             decoration: const BoxDecoration(
               color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
             ),
             padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.of(ctx).padding.bottom + 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Center(child: Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)))),
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 5,
+                    decoration: BoxDecoration(color: const Color(0xFFD5DDD1), borderRadius: BorderRadius.circular(999)),
+                  ),
+                ),
                 const SizedBox(height: 14),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
                       isEdit ? 'Edit Role' : 'Create New Role',
-                      style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink),
+                      style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
                     ),
                     IconButton(
                       icon: const Icon(Icons.close, color: AppColors.ink3),
@@ -1768,8 +1758,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                       children: [
                         Row(
                           children: [
-                            Text('Role Name', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-                            Text(' *', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
+                            Text(
+                              'Role Name',
+                              style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
+                            ),
+                            Text(
+                              ' *',
+                              style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 6),
@@ -1781,12 +1777,21 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                             filled: true,
                             fillColor: AppColors.surface2,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: const BorderSide(color: AppColors.line),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                            ),
                           ),
                         ),
                         const SizedBox(height: 14),
-                        Text('Description', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
+                        Text(
+                          'Description',
+                          style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
+                        ),
                         const SizedBox(height: 6),
                         TextField(
                           controller: descCtrl,
@@ -1797,8 +1802,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                             filled: true,
                             fillColor: AppColors.surface2,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: const BorderSide(color: AppColors.line),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                            ),
                           ),
                         ),
                         const SizedBox(height: 14),
@@ -1815,7 +1826,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text('Status', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
+                                  Text(
+                                    'Status',
+                                    style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink),
+                                  ),
                                   Text(
                                     roleStatus ? 'Active' : 'Inactive',
                                     style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
@@ -1827,7 +1841,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                           ),
                         ),
                         const SizedBox(height: 20),
-                        Text('Module Permissions', style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
+                        Text(
+                          'Module Permissions',
+                          style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
+                        ),
                         const SizedBox(height: 3),
                         Text(
                           'Configure access levels for each system module · $totalSelected of $totalPermissionsCount selected',
@@ -1847,10 +1864,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                               Container(
                                 width: 38,
                                 height: 38,
-                                decoration: const BoxDecoration(
-                                  color: Color(0xFFE8F5E9),
-                                  shape: BoxShape.circle,
-                                ),
+                                decoration: const BoxDecoration(color: Color(0xFFE8F5E9), shape: BoxShape.circle),
                                 child: const Icon(Icons.security_rounded, color: Color(0xFF558B2F), size: 20),
                               ),
                               const SizedBox(width: 12),
@@ -1858,7 +1872,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text('All permissions', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
+                                    Text(
+                                      'All permissions',
+                                      style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
+                                    ),
                                     Text(
                                       'Enable or disable every permission at once',
                                       style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
@@ -1898,10 +1915,13 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                         onPressed: () => Navigator.of(ctx).pop(),
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          shape: const StadiumBorder(),
                           side: const BorderSide(color: AppColors.line),
                         ),
-                        child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink2)),
+                        child: Text(
+                          'Cancel',
+                          style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink2),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -1921,9 +1941,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                 setSt(() => saving = true);
                                 try {
                                   final repo = AppScope.of(context).agents;
-                                  final Map<String, dynamic> permissionsPayload = isEdit
-                                      ? Map<String, dynamic>.from(editingRole.permissions)
-                                      : {};
+                                  final Map<String, dynamic> permissionsPayload = isEdit ? Map<String, dynamic>.from(editingRole.permissions) : {};
 
                                   for (final item in permItems) {
                                     for (final sub in item.subModules) {
@@ -1945,12 +1963,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                     permissionsPayload['flows'] = permissionsPayload['whatsappFlows'];
                                   }
 
-                                  final payload = {
-                                    'role_name': name,
-                                    'description': desc,
-                                    'status': roleStatus,
-                                    'permissions': permissionsPayload,
-                                  };
+                                  final payload = {'role_name': name, 'description': desc, 'status': roleStatus, 'permissions': permissionsPayload};
 
                                   if (isEdit) {
                                     await repo.updateRole(editingRole.id, payload);
@@ -1968,11 +1981,14 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                                 }
                               },
                         icon: const Icon(Icons.save_outlined, color: Colors.white, size: 16),
-                        label: Text(isEdit ? 'Save Role' : 'Create Role', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
+                        label: Text(
+                          isEdit ? 'Save Role' : 'Create Role',
+                          style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white),
+                        ),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppColors.evaGreen,
                           padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          shape: const StadiumBorder(),
                         ),
                       ),
                     ),
@@ -1986,13 +2002,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
     );
   }
 
-  Widget _moduleCard(
-    PermItem item,
-    Map<String, List<String>> selectedPerms,
-    Set<String> expandedCards,
-    bool isAllSelected,
-    StateSetter setSt,
-  ) {
+  Widget _moduleCard(PermItem item, Map<String, List<String>> selectedPerms, Set<String> expandedCards, bool isAllSelected, StateSetter setSt) {
     final isExpanded = expandedCards.contains(item.key);
     int totalPerms = item.subModules.fold(0, (sum, sub) => sum + sub.permissions.length);
     int selectedCount = item.subModules.fold(0, (sum, sub) {
@@ -2025,10 +2035,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                   Container(
                     width: 36,
                     height: 36,
-                    decoration: const BoxDecoration(
-                      color: AppColors.surface2,
-                      shape: BoxShape.circle,
-                    ),
+                    decoration: const BoxDecoration(color: AppColors.surface2, shape: BoxShape.circle),
                     child: Icon(item.icon, color: AppColors.evaGreenDeep, size: 18),
                   ),
                   const SizedBox(width: 12),
@@ -2036,7 +2043,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(item.label, style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
+                        Text(
+                          item.label,
+                          style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
+                        ),
                         Text(
                           '$selectedCount of $totalPerms permissions selected',
                           style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
@@ -2048,7 +2058,10 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('Select All', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                      Text(
+                        'Select All',
+                        style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                      ),
                       const SizedBox(width: 6),
                       _toggle(isAllSelected, () {
                         setSt(() {
@@ -2064,11 +2077,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                         });
                       }),
                       const SizedBox(width: 8),
-                      Icon(
-                        isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                        color: AppColors.ink3,
-                        size: 20,
-                      ),
+                      Icon(isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded, color: AppColors.ink3, size: 20),
                     ],
                   ),
                 ],
@@ -2093,10 +2102,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
                         ),
                       ),
                     ],
-                    for (final perm in sub.permissions) ...[
-                      _permissionToggleRow(sub.moduleKey, perm, selectedPerms, setSt),
-                      const SizedBox(height: 6),
-                    ],
+                    for (final perm in sub.permissions) ...[_permissionToggleRow(sub.moduleKey, perm, selectedPerms, setSt), const SizedBox(height: 6)],
                   ],
                 ],
               ),
@@ -2107,12 +2113,7 @@ class _AgentsRolesScreenState extends State<AgentsRolesScreen> {
     );
   }
 
-  Widget _permissionToggleRow(
-    String moduleKey,
-    String perm,
-    Map<String, List<String>> selectedPerms,
-    StateSetter setSt,
-  ) {
+  Widget _permissionToggleRow(String moduleKey, String perm, Map<String, List<String>> selectedPerms, StateSetter setSt) {
     final list = selectedPerms[moduleKey] ?? [];
     final active = list.contains(perm);
 
@@ -2359,17 +2360,28 @@ class _SecurityScreenState extends State<SecurityScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(title, style: AppText.poppins(size: 16, weight: FontWeight.w800, color: danger ? AppColors.danger : AppColors.ink)),
-        content: Text(body, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2)),
+        title: Text(
+          title,
+          style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: danger ? AppColors.danger : AppColors.ink),
+        ),
+        content: Text(
+          body,
+          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('Keep', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+            child: Text(
+              'Keep',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3),
+            ),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(action,
-                style: AppText.poppins(size: 14, weight: FontWeight.w800, color: danger ? AppColors.danger : AppColors.evaGreenDeep)),
+            child: Text(
+              action,
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: danger ? AppColors.danger : AppColors.evaGreenDeep),
+            ),
           ),
         ],
       ),
@@ -2485,10 +2497,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   Container(
                     width: 36,
                     height: 36,
-                    decoration: const BoxDecoration(
-                      color: AppColors.evaGreen,
-                      shape: BoxShape.circle,
-                    ),
+                    decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
                     child: const Icon(Icons.verified_user_rounded, color: Colors.white, size: 18),
                   ),
                   const SizedBox(width: 12),
@@ -2573,8 +2582,11 @@ class _SecurityScreenState extends State<SecurityScreen> {
                         Expanded(
                           child: Text(
                             code,
-                            style: AppText.poppins(size: 12, weight: FontWeight.w700, color: isUsed ? AppColors.ink4 : AppColors.ink)
-                                .copyWith(decoration: isUsed ? TextDecoration.lineThrough : null),
+                            style: AppText.poppins(
+                              size: 12,
+                              weight: FontWeight.w700,
+                              color: isUsed ? AppColors.ink4 : AppColors.ink,
+                            ).copyWith(decoration: isUsed ? TextDecoration.lineThrough : null),
                           ),
                         ),
                         GestureDetector(
@@ -2624,7 +2636,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       style: OutlinedButton.styleFrom(
                         side: const BorderSide(color: AppColors.line),
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                        shape: const StadiumBorder(),
                       ),
                     ),
                   ),
@@ -2643,7 +2655,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       style: OutlinedButton.styleFrom(
                         side: const BorderSide(color: AppColors.line),
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                        shape: const StadiumBorder(),
                       ),
                     ),
                   ),
@@ -2659,7 +2671,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.evaGreen,
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                        shape: const StadiumBorder(),
                       ),
                     ),
                   ),
@@ -2674,6 +2686,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final on = _enabled;
     return SettingsSubScaffold(
       title: 'Securities',
       body: _loadingStatus
@@ -2681,28 +2694,21 @@ class _SecurityScreenState extends State<SecurityScreen> {
           : Column(
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
                   child: Container(
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: _enabled ? const Color(0xFFE8F5E9) : const Color(0xFFFFFDE7),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: _enabled ? const Color(0xFFA5D6A7) : const Color(0xFFFFF59D)),
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: on ? const [Color(0xFFF1FBE7), Color(0xFFF5FBEE)] : const [Color(0xFFFFF6E0), Color(0xFFFFFBF0)],
+                      ),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: const Color(0xFFE9EFE6)),
                     ),
                     child: Row(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: _enabled ? const Color(0xFFC8E6C9) : const Color(0xFFFFF9C4),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            _enabled ? Icons.shield_rounded : Icons.shield_outlined,
-                            color: _enabled ? AppColors.evaGreenDeep : const Color(0xFFFBC02D),
-                            size: 20,
-                          ),
-                        ),
+                        ProtoTile(Icons.shield_outlined, size: 46, pal: (on ? AppColors.evaGreen : const Color(0xFFF59E0B), Colors.white)),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Column(
@@ -2710,70 +2716,53 @@ class _SecurityScreenState extends State<SecurityScreen> {
                             children: [
                               Text(
                                 'Two-Factor Authentication',
-                                style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
+                                style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.3, color: AppColors.ink),
                               ),
-                              const SizedBox(height: 2),
+                              const SizedBox(height: 3),
+                              ProtoPill('● ${on ? 'Enabled' : 'Not Enabled'}', pal: (Colors.white, on ? AppColors.evaGreenDark : const Color(0xFF8A5A00))),
+                              const SizedBox(height: 3),
                               Text(
-                                _enabled
-                                    ? 'Add an extra layer of security to your account'
-                                    : 'Your account is not yet protected — enable 2FA to stay secure',
-                                style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                                on ? 'Add an extra layer of security to your account' : 'Your account is not yet protected — enable 2FA to stay secure',
+                                style: ProtoText.t3(),
                               ),
                             ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: _enabled ? const Color(0xFFC8E6C9) : const Color(0xFFFFE082),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            _enabled ? 'Enabled' : 'Not Enabled',
-                            style: AppText.poppins(
-                              size: 10.5,
-                              weight: FontWeight.w800,
-                              color: _enabled ? AppColors.evaGreenDeep : const Color(0xFFF57F17),
-                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
                 ),
-                Expanded(
-                  child: _enabled && !_adding ? _enabledView() : _wizardView(),
-                ),
+                Expanded(child: _enabled && !_adding ? _enabledView() : _wizardView()),
               ],
             ),
     );
   }
 
+  /// A white `.card` (padding 16) used by every block on this page.
+  Widget _secCard(List<Widget> children) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(16),
+    decoration: _cardDeco(),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+  );
+
+  Widget _secTitle(String t, {double size = 16}) => Text(
+    t,
+    style: AppText.display(size: size, weight: FontWeight.w700, letterSpacing: -0.3, color: AppColors.ink),
+  );
+
   Widget _enabledView() {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
       children: [
         Row(
           children: [
-            const Icon(Icons.verified_user_rounded, color: AppColors.evaGreenDeep, size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text('Enabled Authenticators', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-            ),
-            if (_enabledAuths.length < 2)
-              TextButton.icon(
-                onPressed: _busy ? null : _startAdding,
-                icon: const Icon(Icons.add_rounded, size: 16, color: AppColors.evaGreenDeep),
-                label: Text('Add Authenticator', style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
-              ),
+            Expanded(child: _secTitle('Enabled Authenticators')),
+            if (_enabledAuths.length < 2) ProtoButton.soft('Add Authenticator', icon: Icons.add_rounded, small: true, onTap: _busy ? null : _startAdding),
           ],
         ),
-        const SizedBox(height: 10),
-        for (final a in _enabledAuths) ...[
-          _authenticatorCard(a),
-          const SizedBox(height: 12),
-        ],
+        const SizedBox(height: 12),
+        for (final a in _enabledAuths) ...[_authenticatorCard(a), const SizedBox(height: 12)],
         ..._disabledSection(),
       ],
     );
@@ -2784,109 +2773,72 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final total = raw is List ? raw.length : 0;
     final remaining = raw is List ? raw.where((e) => !(e is Map && e['used'] == true)).length : 0;
     final lastUsed = a['lastUsed'];
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.line),
+    return _secCard([
+      Row(
+        children: [
+          const ProtoTile(Icons.smartphone_rounded, size: 40),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '${a['deviceName'] ?? ''}',
+              style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+            ),
+          ),
+          const ProtoPill('✓ Active'),
+        ],
       ),
+      const SizedBox(height: 10),
+      Row(
+        children: [
+          Expanded(child: _infoCell(Icons.calendar_today_rounded, 'Added date', Text(_formatDate(a['setupAt']), style: _infoValue))),
+          const SizedBox(width: 12),
+          Expanded(child: _infoCell(Icons.key_rounded, 'Backup codes', Text('$remaining/$total available', style: _infoValue))),
+        ],
+      ),
+      if (lastUsed != null && '$lastUsed'.isNotEmpty) ...[
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            const Icon(Icons.history_rounded, size: 13, color: AppColors.ink3),
+            const SizedBox(width: 4),
+            Text('Last used: ${_formatDate(lastUsed)}', style: ProtoText.t3()),
+          ],
+        ),
+      ],
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          ProtoButton.outline('View Backup Codes', icon: Icons.visibility_outlined, small: true, onTap: _busy ? null : () => _viewBackupCodes(a)),
+          ProtoButton.outline('Generate New Codes', icon: Icons.refresh_rounded, small: true, onTap: _busy ? null : () => _regenerateBackupCodes(a)),
+          ProtoButton.danger('Disable', icon: Icons.block_rounded, small: true, onTap: _busy ? null : () => _disable(a)),
+        ],
+      ),
+    ]);
+  }
+
+  TextStyle get _infoValue => AppText.sans(size: 13, weight: FontWeight.w800, color: AppColors.ink);
+
+  /// `.cstat`: a page-coloured tile with a small label over a bold value.
+  Widget _infoCell(IconData icon, String label, Widget value) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: const BoxDecoration(
-                  color: AppColors.surface2,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.lock_outline_rounded, color: AppColors.ink3, size: 18),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  '${a['deviceName'] ?? ''}',
-                  style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                ),
-              ),
-              IconButton(
-                onPressed: _busy ? null : () => _viewBackupCodes(a),
-                icon: const Icon(Icons.shield_outlined, color: AppColors.evaGreenDeep, size: 18),
-                tooltip: 'View Backup Codes',
-                constraints: const BoxConstraints(),
-                padding: const EdgeInsets.all(6),
-              ),
-              IconButton(
-                onPressed: _busy ? null : () => _regenerateBackupCodes(a),
-                icon: const Icon(Icons.refresh_rounded, color: AppColors.evaGreenDeep, size: 18),
-                tooltip: 'Generate New Codes',
-                constraints: const BoxConstraints(),
-                padding: const EdgeInsets.all(6),
-              ),
-              IconButton(
-                onPressed: _busy ? null : () => _disable(a),
-                icon: const Icon(Icons.remove_circle_outline_rounded, color: AppColors.danger, size: 18),
-                tooltip: 'Disable Authenticator',
-                constraints: const BoxConstraints(),
-                padding: const EdgeInsets.all(6),
-              ),
+              Icon(icon, size: 13, color: AppColors.ink3),
+              const SizedBox(width: 4),
+              Flexible(child: Text(label, style: ProtoText.t3())),
             ],
           ),
-          const SizedBox(height: 16),
-          const Divider(height: 1, color: AppColors.line),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(child: _infoCell(Icons.calendar_today_rounded, 'Added date', Text(_formatDate(a['setupAt']), style: _infoValue))),
-              Expanded(child: _infoCell(Icons.key_rounded, 'Backup codes', Text('$remaining/$total available', style: _infoValue))),
-              Expanded(
-                child: _infoCell(
-                  Icons.check_circle_outline_rounded,
-                  'Status',
-                  Row(
-                    children: [
-                      const Icon(Icons.check_rounded, color: AppColors.evaGreenDeep, size: 14),
-                      const SizedBox(width: 2),
-                      Text('Active', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (lastUsed != null && '$lastUsed'.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                const Icon(Icons.history_rounded, size: 13, color: AppColors.ink3),
-                const SizedBox(width: 4),
-                Text('Last used: ${_formatDate(lastUsed)}', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-              ],
-            ),
-          ],
+          const SizedBox(height: 2),
+          value,
         ],
       ),
-    );
-  }
-
-  TextStyle get _infoValue => AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink);
-
-  Widget _infoCell(IconData icon, String label, Widget value) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(icon, size: 12, color: AppColors.ink3),
-            const SizedBox(width: 4),
-            Text(label, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-          ],
-        ),
-        const SizedBox(height: 4),
-        value,
-      ],
     );
   }
 
@@ -2895,36 +2847,27 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final disabled = _disabledAuths;
     if (disabled.isEmpty) return const [];
     return [
-      const SizedBox(height: 10),
-      Row(
-        children: [
-          const Icon(Icons.lock_open_rounded, color: AppColors.ink3, size: 18),
-          const SizedBox(width: 8),
-          Text('Disabled Authenticators', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-        ],
-      ),
+      const SizedBox(height: 4),
+      _secTitle('Disabled Authenticators'),
       const SizedBox(height: 10),
       for (final a in disabled) ...[
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          decoration: BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.line),
-          ),
+          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+          decoration: _cardDeco(),
           child: Row(
             children: [
-              const Icon(Icons.lock_open_rounded, color: AppColors.ink4, size: 18),
+              const ProtoTile(Icons.lock_open_rounded, size: 38, pal: ProtoPal.grey),
               const SizedBox(width: 12),
               Expanded(
-                child: Text('${a['deviceName'] ?? ''}', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),
+                child: Text(
+                  '${a['deviceName'] ?? ''}',
+                  style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink2),
+                ),
               ),
               IconButton(
                 onPressed: _busy ? null : () => _remove(a),
                 icon: const Icon(Icons.delete_outline_rounded, color: AppColors.danger, size: 18),
                 tooltip: 'Remove Authenticator',
-                constraints: const BoxConstraints(),
-                padding: const EdgeInsets.all(6),
               ),
             ],
           ),
@@ -2934,154 +2877,119 @@ class _SecurityScreenState extends State<SecurityScreen> {
     ];
   }
 
+  /// `.steps`: three numbered circles joined by short lines, labels under.
   Widget _wizardView() {
+    Widget dot(int i) {
+      final on = i <= _step;
+      return Container(
+        width: 30,
+        height: 30,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: on ? AppColors.evaGreen : Colors.white,
+          shape: BoxShape.circle,
+          border: Border.all(color: on ? AppColors.evaGreen : AppColors.line, width: 2),
+        ),
+        child: i < _step
+            ? const Icon(Icons.check_rounded, size: 14, color: Colors.white)
+            : Text(
+                '${i + 1}',
+                style: AppText.sans(size: 12, weight: FontWeight.w800, color: on ? Colors.white : AppColors.ink3),
+              ),
+      );
+    }
+
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 6, 28, 12),
-          child: Row(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
             children: [
-              for (var i = 0; i < 3; i++) ...[
-                Column(
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (var i = 0; i < 3; i++) ...[if (i > 0) Container(width: 34, height: 2, color: i <= _step ? AppColors.evaGreen : AppColors.line), dot(i)],
+                ],
+              ),
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Container(
-                      width: 26,
-                      height: 26,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: i <= _step ? AppColors.evaGreen : AppColors.surface3,
-                        shape: BoxShape.circle,
+                    for (var i = 0; i < 3; i++)
+                      Text(
+                        i == 0 ? 'Device Name' : (i == 1 ? 'Scan QR' : 'Verify'),
+                        style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3),
                       ),
-                      child: i < _step
-                          ? const Icon(Icons.check_rounded, size: 14, color: Colors.white)
-                          : Text(
-                              '${i + 1}',
-                              style: AppText.poppins(
-                                size: 11.5,
-                                weight: FontWeight.w800,
-                                color: i == _step ? Colors.white : AppColors.ink4,
-                              ),
-                            ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      i == 0 ? 'Device Name' : (i == 1 ? 'Scan QR' : 'Verify'),
-                      style: AppText.poppins(
-                        size: 10,
-                        weight: i == _step ? FontWeight.w800 : FontWeight.w600,
-                        color: i == _step ? AppColors.ink : AppColors.ink3,
-                      ),
-                    ),
                   ],
                 ),
-                if (i < 2)
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Container(
-                        height: 2,
-                        color: i < _step ? AppColors.evaGreen : AppColors.line,
-                      ),
-                    ),
-                  ),
-              ],
+              ),
             ],
           ),
         ),
         Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
-            child: _stepBody(),
-          ),
+          child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 40), child: _stepBody()),
         ),
       ],
     );
   }
+
+  Widget _fieldLabel(String t, {bool required = false}) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Text.rich(
+      TextSpan(
+        style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
+        children: [
+          TextSpan(text: t),
+          if (required)
+            const TextSpan(
+              text: ' *',
+              style: TextStyle(color: AppColors.danger),
+            ),
+        ],
+      ),
+    ),
+  );
 
   Widget _stepBody() {
     if (_step == 0) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.line),
+          _secCard([
+            _secTitle('Setup New Authenticator'),
+            const SizedBox(height: 10),
+            _fieldLabel('Device Name', required: true),
+            TextField(
+              controller: _deviceCtrl,
+              style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+              decoration: _protoInput('e.g., Google Auth on iPhone'),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.info_outline_rounded, color: AppColors.evaGreenDeep, size: 18),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Setup New Authenticator',
-                      style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Text('Device Name', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                    Text(' *', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.danger)),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _deviceCtrl,
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                  decoration: InputDecoration(
-                    hintText: 'e.g., Google Auth on iPhone',
-                    filled: true,
-                    fillColor: AppColors.surface2,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Give this authenticator a descriptive name to identify it later.',
-                  style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-                ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: ElevatedButton.icon(
-                    onPressed: _deviceCtrl.text.trim().isEmpty || _busy ? null : _startSetup,
-                    icon: _busy
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                        : const Icon(Icons.lock_outline_rounded, size: 16),
-                    label: Text(
-                      'Generate Secret & QR',
-                      style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.evaGreen,
-                      disabledBackgroundColor: AppColors.surface3,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                ),
-                if (_adding) ...[
-                  const SizedBox(height: 8),
-                  Center(
-                    child: TextButton(
-                      onPressed: _busy ? null : _cancelSetup,
-                      child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
-                    ),
-                  ),
-                ],
-              ],
+            const SizedBox(height: 6),
+            Text('Give this authenticator a descriptive name to identify it later.', style: ProtoText.t3()),
+            const SizedBox(height: 12),
+            ProtoButton(
+              'Generate Secret & QR',
+              icon: Icons.qr_code_2_rounded,
+              block: true,
+              busy: _busy,
+              onTap: _deviceCtrl.text.trim().isEmpty || _busy ? null : _startSetup,
             ),
-          ),
-          if (!_enabled) ..._disabledSection(),
+            if (_adding) ...[
+              const SizedBox(height: 8),
+              Center(
+                child: TextButton(
+                  onPressed: _busy ? null : _cancelSetup,
+                  child: Text(
+                    'Cancel',
+                    style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.ink3),
+                  ),
+                ),
+              ),
+            ],
+          ]),
+          if (!_enabled) ...[const SizedBox(height: 12), ..._disabledSection()],
           _stepperGuide(),
           _supportedApps(),
           const SizedBox(height: 24),
@@ -3094,21 +3002,11 @@ class _SecurityScreenState extends State<SecurityScreen> {
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.line),
-            ),
+            decoration: _cardDeco(),
             child: Column(
               children: [
-                Row(
-                  children: [
-                    const Icon(Icons.qr_code_scanner_rounded, color: AppColors.evaGreenDeep, size: 18),
-                    const SizedBox(width: 8),
-                    Text('Scan QR Code', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                  ],
-                ),
-                const SizedBox(height: 14),
+                Align(alignment: Alignment.centerLeft, child: _secTitle('Scan QR Code')),
+                const SizedBox(height: 12),
                 Center(
                   child: Container(
                     width: 160,
@@ -3162,35 +3060,9 @@ class _SecurityScreenState extends State<SecurityScreen> {
                 const SizedBox(height: 18),
                 Row(
                   children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: _busy ? null : _cancelSetup,
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: AppColors.line),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                        ),
-                        child: Text(
-                          'Cancel',
-                          style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink2),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ElevatedButton(
-                        onPressed: _busy ? null : _toVerifyStep,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                        ),
-                        child: Text(
-                          'Continue',
-                          style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white),
-                        ),
-                      ),
-                    ),
+                    Expanded(child: ProtoButton.soft('Cancel', block: true, onTap: _busy ? null : _cancelSetup)),
+                    const SizedBox(width: 8),
+                    Expanded(child: ProtoButton('Continue', block: true, onTap: _busy ? null : _toVerifyStep)),
                   ],
                 ),
               ],
@@ -3207,22 +3079,12 @@ class _SecurityScreenState extends State<SecurityScreen> {
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.line),
-            ),
+            decoration: _cardDeco(),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    const Icon(Icons.security_rounded, color: AppColors.evaGreenDeep, size: 18),
-                    const SizedBox(width: 8),
-                    Text('Verify', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                  ],
-                ),
-                const SizedBox(height: 12),
+                _secTitle('Verify'),
+                const SizedBox(height: 10),
                 Text(
                   'Enter the 6-digit code shown in your authenticator app for $_deviceName.',
                   style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
@@ -3247,8 +3109,14 @@ class _SecurityScreenState extends State<SecurityScreen> {
                           filled: true,
                           fillColor: AppColors.surface2,
                           contentPadding: EdgeInsets.zero,
-                          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.6)),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: const BorderSide(color: AppColors.line),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.6),
+                          ),
                         ),
                         onChanged: (v) {
                           if (v.isNotEmpty) {
@@ -3278,37 +3146,15 @@ class _SecurityScreenState extends State<SecurityScreen> {
                 const SizedBox(height: 20),
                 Row(
                   children: [
+                    Expanded(child: ProtoButton.soft('Back', block: true, onTap: _busy ? null : () => setState(() => _step = 1))),
+                    const SizedBox(width: 8),
                     Expanded(
-                      child: OutlinedButton(
-                        onPressed: _busy ? null : () => setState(() => _step = 1),
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: AppColors.line),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                        ),
-                        child: Text(
-                          'Back',
-                          style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink2),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: otpComplete && !_busy ? _verifyAndEnable : null,
-                        icon: _busy
-                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                            : const Icon(Icons.check_rounded, color: Colors.white, size: 18),
-                        label: Text(
-                          'Verify & Enable',
-                          style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white),
-                        ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          disabledBackgroundColor: AppColors.surface3,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                        ),
+                      child: ProtoButton(
+                        'Verify & Enable',
+                        icon: Icons.shield_outlined,
+                        block: true,
+                        busy: _busy,
+                        onTap: otpComplete && !_busy ? _verifyAndEnable : null,
                       ),
                     ),
                   ],
@@ -3325,111 +3171,67 @@ class _SecurityScreenState extends State<SecurityScreen> {
   Widget _stepperGuide() {
     final guides = [
       (Icons.edit_outlined, '1. Name It', 'Choose a friendly name for your authenticator device.'),
-      (Icons.qr_code_scanner_rounded, '2. Scan QR Code', 'Open your authenticator app and scan the QR code shown.'),
-      (Icons.search_rounded, '3. Manual Entry', 'Alternatively, enter the secret key manually into your app.'),
-      (Icons.security_rounded, '4. Verify', 'Enter the 6-digit code from your authenticator app to verify.'),
+      (Icons.qr_code_2_rounded, '2. Scan QR Code', 'Open your authenticator app and scan the QR code shown.'),
+      (Icons.key_rounded, '3. Manual Entry', 'Alternatively, enter the secret key manually into your app.'),
+      (Icons.check_circle_outline_rounded, '4. Verify', 'Enter the 6-digit code from your authenticator app to verify.'),
       (Icons.list_alt_rounded, '5. Save Backup Codes', 'Download or copy your backup codes and keep them secure.'),
     ];
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 16),
-        Text('Setup Guide', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-        const SizedBox(height: 8),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childAspectRatio: 1.45,
+    Widget cell((IconData, String, String) g) => Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ProtoTile(g.$1, size: 32, radius: 999),
+          const SizedBox(height: 6),
+          Text(
+            g.$2,
+            style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink),
           ),
-          itemCount: guides.length,
-          itemBuilder: (context, idx) {
-            final g = guides[idx];
-            return Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.line),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFE8F5E9),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(g.$1, color: AppColors.evaGreenDeep, size: 16),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(g.$2, style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink)),
-                  const SizedBox(height: 2),
-                  Expanded(
-                    child: Text(
-                      g.$3,
-                      style: AppText.poppins(size: 9.5, weight: FontWeight.w600, color: AppColors.ink3),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
+          const SizedBox(height: 2),
+          Text(g.$3, style: ProtoText.t3()),
+        ],
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: _secCard([
+        Text(
+          'Setup Guide',
+          style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink),
         ),
-      ],
+        const SizedBox(height: 10),
+        for (var r = 0; r < guides.length; r += 2) ...[
+          if (r > 0) const SizedBox(height: 12),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: cell(guides[r])),
+                const SizedBox(width: 12),
+                Expanded(child: r + 1 < guides.length ? cell(guides[r + 1]) : const SizedBox()),
+              ],
+            ),
+          ),
+        ],
+      ]),
     );
   }
 
   Widget _supportedApps() {
-    final apps = [
-      (Icons.security_rounded, 'Google Authenticator', const Color(0xFF1E88E5)),
-      (Icons.lock_outline_rounded, 'Microsoft Authenticator', const Color(0xFF1565C0)),
-      (Icons.vpn_key_outlined, 'Authy', const Color(0xFFE53935)),
-      (Icons.verified_user_outlined, 'Duo Mobile', const Color(0xFF43A047)),
-      (Icons.access_time_rounded, 'Any TOTP-Compatible App', const Color(0xFF2E7D32)),
-    ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 18),
-        Text('Supported Authenticator Apps', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-        const SizedBox(height: 8),
-        SizedBox(
-          height: 36,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: apps.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (context, idx) {
-              final app = apps[idx];
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: Row(
-                  children: [
-                    Icon(app.$1, color: app.$3, size: 15),
-                    const SizedBox(width: 6),
-                    Text(app.$2, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink)),
-                  ],
-                ),
-              );
-            },
-          ),
+    const apps = ['Google Authenticator', 'Microsoft Authenticator', 'Authy', 'Duo Mobile', 'Any TOTP-Compatible App'];
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: _secCard([
+        Text(
+          'Supported Authenticator Apps',
+          style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink),
         ),
-        const SizedBox(height: 30),
-      ],
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, runSpacing: 8, children: [for (final a in apps) ProtoPill(a, pal: ProtoPal.grey)]),
+      ]),
     );
   }
 }
@@ -3437,6 +3239,13 @@ class _SecurityScreenState extends State<SecurityScreen> {
 // ---------------------------------------------------------------------------
 // QR Code generator
 // ---------------------------------------------------------------------------
+
+/// The page numbers User Attributes shows: up to five, round [current].
+List<int> attributePageWindow(int current, int total) {
+  if (total <= 5) return [for (var p = 1; p <= total; p++) p];
+  var start = (current - 2).clamp(1, total - 4);
+  return [for (var p = start; p < start + 5; p++) p];
+}
 
 class QrCodeScreen extends StatefulWidget {
   final AppNav nav;
@@ -3446,7 +3255,8 @@ class QrCodeScreen extends StatefulWidget {
 }
 
 class _QrCodeScreenState extends State<QrCodeScreen> {
-  final _msgCtrl = TextEditingController(text: 'Hi! I would like to know more.');
+  // Empty: the QR carries only what the user types (as on the web).
+  final _msgCtrl = TextEditingController();
   String _format = 'PNG';
   bool _loading = true;
   bool _generating = false;
@@ -3454,6 +3264,7 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
 
   String? _newQrCodeUrl;
   String? _newDeepLinkUrl;
+  String _newQrMessage = ''; // the message of the QR on show (the box is cleared after Generate)
 
   @override
   void initState() {
@@ -3470,47 +3281,16 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
   Future<void> _loadHistory() async {
     setState(() => _loading = true);
     try {
-      var res = await AppScope.of(context).agents.fetchQrCodes();
-      if (res.isEmpty) {
-        res = [
-          {
-            '_id': 'qr_1',
-            'prefilledMessage': 'Hi! I want to request details about your services.',
-            'createdAt': '2026-07-30T14:20:00Z',
-            'qrCodeUrl': '',
-            'deepLinkUrl': 'https://wa.me/917904532349?text=Hi!%20I%20want%20to%20request%20details',
-          },
-          {
-            '_id': 'qr_2',
-            'prefilledMessage': 'Hello, requesting pricing and subscription info.',
-            'createdAt': '2026-07-28T11:15:00Z',
-            'qrCodeUrl': '',
-            'deepLinkUrl': 'https://wa.me/917904532349?text=Hello,%20requesting%20pricing',
-          },
-        ];
-      }
+      final res = await AppScope.of(context).agents.fetchQrCodes();
+      if (!mounted) return;
       setState(() {
         _qrCodes = res;
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
+      if (!mounted) return;
       setState(() {
-        _qrCodes = [
-          {
-            '_id': 'qr_1',
-            'prefilledMessage': 'Hi! I want to request details about your services.',
-            'createdAt': '2026-07-30T14:20:00Z',
-            'qrCodeUrl': '',
-            'deepLinkUrl': 'https://wa.me/917904532349?text=Hi!%20I%20want%20to%20request%20details',
-          },
-          {
-            '_id': 'qr_2',
-            'prefilledMessage': 'Hello, requesting pricing and subscription info.',
-            'createdAt': '2026-07-28T11:15:00Z',
-            'qrCodeUrl': '',
-            'deepLinkUrl': 'https://wa.me/917904532349?text=Hello,%20requesting%20pricing',
-          },
-        ];
+        _qrCodes = [];
         _loading = false;
       });
     }
@@ -3530,42 +3310,6 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
     } catch (_) {
       return dateStr;
     }
-  }
-
-
-  void _showFormatPicker() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: const BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-        ),
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(child: Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3)))),
-            const SizedBox(height: 14),
-            Text('Select Format', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 12),
-            const Divider(color: AppColors.line),
-            const SizedBox(height: 8),
-            for (final f in const ['PNG', 'SVG'])
-              ListTile(
-                title: Text(f, style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink)),
-                trailing: _format == f ? const Icon(Icons.check_rounded, color: AppColors.evaGreen) : null,
-                onTap: () {
-                  setState(() => _format = f);
-                  Navigator.of(ctx).pop();
-                },
-              ),
-          ],
-        ),
-      ),
-    );
   }
 
   Future<void> _generateQrCode() async {
@@ -3588,6 +3332,7 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
       setState(() {
         _newQrCodeUrl = (existing?['qrCodeUrl'] ?? '').toString();
         _newDeepLinkUrl = (existing?['deepLinkUrl'] ?? '').toString();
+        _newQrMessage = (existing?['prefilledMessage'] ?? msg).toString();
         _generating = false;
       });
       _snack(context, 'Prefilled message already exists. Showing the existing QR code.');
@@ -3596,15 +3341,15 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
 
     setState(() => _generating = true);
     try {
-      final res = await AppScope.of(context).agents.createQrCode({
-        'prefilledMessage': msg,
-        'generateQrImage': _format,
-      });
+      final res = await AppScope.of(context).agents.createQrCode({'prefilledMessage': msg, 'generateQrImage': _format});
       setState(() {
         _newQrCodeUrl = res['qr_image_url'];
         _newDeepLinkUrl = res['deep_link_url'];
+        _newQrMessage = msg;
         _generating = false;
       });
+      // Generated: empty the box for the next message.
+      _msgCtrl.clear();
       _loadHistory();
       _snack(context, 'QR Code generated successfully');
     } catch (e) {
@@ -3613,26 +3358,40 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
     }
   }
 
+  /// Saves the QR image to Downloads as `whatsapp_qr_code.<format>`, as
+  /// the web names it.
   Future<void> _downloadQrCode(String url) async {
+    if (url.isEmpty) {
+      _snack(context, 'Failed to download QR code.', isError: true);
+      return;
+    }
     try {
-      final uri = Uri.parse(url);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-        _snack(context, 'Opening QR code image in browser');
-      } else {
-        await Clipboard.setData(ClipboardData(text: url));
-        _snack(context, 'QR image link copied to clipboard');
-      }
+      final resp = await http.get(Uri.parse(url));
+      if (resp.statusCode < 200 || resp.statusCode >= 300 || resp.bodyBytes.isEmpty) throw Exception('HTTP ${resp.statusCode}');
+      final lower = url.toLowerCase().split('?').first;
+      final ext = lower.endsWith('.svg') ? 'svg' : (lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'jpg' : _format.toLowerCase());
+      final saved = await saveBytesToDownloads(resp.bodyBytes, 'whatsapp_qr_code.$ext');
+      if (mounted) _snack(context, 'QR code downloaded. Saved to ${saved.place}');
     } catch (_) {
-      await Clipboard.setData(ClipboardData(text: url));
-      _snack(context, 'QR image link copied to clipboard');
+      if (mounted) _snack(context, 'Failed to download QR code.', isError: true);
     }
   }
 
-  void _showSendQrCodeDialog(String deepLinkUrl) {
-    kSendQrCodeTarget.value = deepLinkUrl;
-    Navigator.of(context).popUntil((route) => route.isFirst);
-    widget.nav.goTo(AppRoute.chats);
+  /// Copy: the QR's WhatsApp link, as on the web.
+  Future<void> _copyQrLink(String link) async {
+    if (link.isEmpty) {
+      _snack(context, 'Failed to copy link.', isError: true);
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: link));
+    if (mounted) _snack(context, 'Link copied to clipboard!');
+  }
+
+  /// View: the QR image full screen (pinch to zoom).
+  void _viewQrCode(String url) {
+    if (url.isEmpty) return;
+    // Download lives in QR Code History, not in the view.
+    openMedia(context, url, kind: MediaKind.image, fileName: 'whatsapp_qr_code.${_format.toLowerCase()}', showDownload: false);
   }
 
   void _showEditQrCodeDialog(Map<String, dynamic> item) {
@@ -3644,15 +3403,24 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (context, setSt) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text('Edit Message', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+          title: Text(
+            'Edit Message',
+            style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  Text('Edit Message', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-                  Text(' *', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
+                  Text(
+                    'Edit Message',
+                    style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
+                  ),
+                  Text(
+                    ' *',
+                    style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger),
+                  ),
                 ],
               ),
               const SizedBox(height: 6),
@@ -3666,8 +3434,14 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
                   filled: true,
                   fillColor: AppColors.surface2,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: AppColors.line),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                  ),
                 ),
               ),
             ],
@@ -3675,7 +3449,10 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+              child: Text(
+                'Cancel',
+                style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3),
+              ),
             ),
             TextButton(
               onPressed: saving
@@ -3689,10 +3466,7 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
 
                       setSt(() => saving = true);
                       try {
-                        await AppScope.of(context).agents.editQrCode(
-                          item['_id'] ?? '',
-                          {'prefilledMessage': updated},
-                        );
+                        await AppScope.of(context).agents.editQrCode(item['_id'] ?? '', {'prefilledMessage': updated});
                         _snack(context, 'QR Code updated successfully');
                         Navigator.of(ctx).pop();
                         _loadHistory();
@@ -3701,7 +3475,10 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
                         _snack(context, 'Failed to update QR Code: $e', isError: true);
                       }
                     },
-              child: Text('Update', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
+              child: Text(
+                'Update',
+                style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
+              ),
             ),
           ],
         ),
@@ -3714,12 +3491,21 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Delete Confirmation', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.danger)),
-        content: Text('Are you sure you want to delete this QR Code?', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2)),
+        title: Text(
+          'Delete Confirmation',
+          style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.danger),
+        ),
+        content: Text(
+          'Are you sure you want to delete this QR Code?',
+          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+            child: Text(
+              'Cancel',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3),
+            ),
           ),
           TextButton(
             onPressed: () async {
@@ -3734,7 +3520,10 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
                 setState(() => _loading = false);
               }
             },
-            child: Text('Delete', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger)),
+            child: Text(
+              'Delete',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger),
+            ),
           ),
         ],
       ),
@@ -3743,11 +3532,16 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    TextStyle label() => AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink2);
+    Widget secTitle(String t) => Text(
+      t,
+      style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.3, color: AppColors.ink),
+    );
     return SettingsSubScaffold(
       title: 'QR Code',
       body: _loading && _qrCodes.isEmpty
           ? const SkeletonView(
-              padding: EdgeInsets.fromLTRB(16, 12, 16, 30),
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 30),
               children: [
                 SkeletonForm(fields: 2, padding: EdgeInsets.zero),
                 SizedBox(height: 24),
@@ -3758,208 +3552,165 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
               onRefresh: _loadHistory,
               color: AppColors.evaGreen,
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 30),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
                 children: [
                   Container(
                     padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.line),
-                    ),
+                    decoration: _cardDeco(),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Generate WhatsApp QR Code',
-                          style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-                        ),
-                        const SizedBox(height: 14),
-                        Row(
-                          children: [
-                            Text('Enter Message', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-                            Text(' *', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.danger)),
-                          ],
+                        secTitle('Generate WhatsApp QR Code'),
+                        const SizedBox(height: 10),
+                        Text.rich(
+                          TextSpan(
+                            style: label(),
+                            children: const [
+                              TextSpan(text: 'Enter Message'),
+                              TextSpan(
+                                text: ' *',
+                                style: TextStyle(color: AppColors.danger),
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 6),
                         TextField(
                           controller: _msgCtrl,
                           maxLength: 140,
-                          style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                          decoration: InputDecoration(
-                            hintText: 'Enter message for QR',
-                            filled: true,
-                            fillColor: AppColors.surface2,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                          minLines: 3,
+                          maxLines: 3,
+                          style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink, height: 1.45),
+                          decoration: _protoInput(
+                            'Enter message for QR',
+                          ).copyWith(counterStyle: label(), contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12)),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Select Format',
+                          style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3),
+                        ),
+                        const SizedBox(height: 10),
+                        // `.segmini`: PNG / SVG.
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(12)),
+                          child: Row(
+                            children: [
+                              for (final fmt in const ['PNG', 'SVG'])
+                                GestureDetector(
+                                  onTap: () => setState(() => _format = fmt),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 200),
+                                    height: 30,
+                                    constraints: const BoxConstraints(minWidth: 34),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: _format == fmt ? Colors.white : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(9),
+                                      boxShadow: _format == fmt ? const [BoxShadow(color: Color(0x1F15231A), blurRadius: 4, offset: Offset(0, 1))] : null,
+                                    ),
+                                    child: Text(
+                                      fmt,
+                                      style: AppText.sans(size: 11.5, weight: FontWeight.w800, color: _format == fmt ? AppColors.ink : AppColors.ink3),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: 10),
-                        Text('Select Format', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-                        const SizedBox(height: 6),
-                        GestureDetector(
-                          onTap: _showFormatPicker,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                            decoration: BoxDecoration(
-                              color: AppColors.surface2,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AppColors.line),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(_format, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
-                                const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.ink3),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            onPressed: _generating ? null : _generateQrCode,
-                            icon: _generating
-                                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                                : const Icon(Icons.qr_code_rounded, color: Colors.white, size: 18),
-                            label: Text('Generate QR Code', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.evaGreen,
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                          ),
+                        ProtoButton(
+                          'Generate QR Code',
+                          icon: Icons.qr_code_2_rounded,
+                          block: true,
+                          busy: _generating,
+                          onTap: _generating ? null : _generateQrCode,
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
                   if (_newQrCodeUrl != null) ...[
                     Container(
                       padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: AppColors.line),
-                      ),
+                      decoration: _cardDeco(),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              'Generated QR Code',
-                              style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-                            ),
-                          ),
-                          const SizedBox(height: 16),
+                          Align(alignment: Alignment.centerLeft, child: secTitle('Generated QR Code')),
+                          const SizedBox(height: 10),
                           Container(
                             padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: AppColors.line),
-                            ),
-                            child: Image.network(
-                              _newQrCodeUrl!,
-                              width: 160,
-                              height: 160,
-                              fit: BoxFit.contain,
-                              errorBuilder: (_, __, ___) => const Icon(Icons.qr_code_rounded, size: 100, color: AppColors.ink4),
+                            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+                            child: GestureDetector(
+                              onTap: () => _viewQrCode(_newQrCodeUrl!),
+                              child: Image.network(
+                                _newQrCodeUrl!,
+                                width: 170,
+                                height: 170,
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) => const Icon(Icons.qr_code_2_rounded, size: 100, color: AppColors.ink4),
+                              ),
                             ),
                           ),
                           const SizedBox(height: 10),
-                          Text(
-                            _msgCtrl.text.trim(),
-                            style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 16),
+                          Text(_newQrMessage, style: ProtoText.t2(), textAlign: TextAlign.center),
+                          const SizedBox(height: 10),
                           Row(
                             children: [
                               Expanded(
-                                child: ElevatedButton.icon(
-                                  onPressed: () => _showSendQrCodeDialog(_newDeepLinkUrl!),
-                                  icon: const Icon(Icons.chat_bubble_outline_rounded, color: Colors.white, size: 16),
-                                  label: Text('Chat', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white)),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: AppColors.evaGreen,
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                  ),
+                                child: ProtoButton.outline(
+                                  'View',
+                                  icon: Icons.visibility_outlined,
+                                  small: true,
+                                  block: true,
+                                  onTap: () => _viewQrCode(_newQrCodeUrl!),
                                 ),
                               ),
-                              const SizedBox(width: 12),
+                              const SizedBox(width: 8),
                               Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed: () => _downloadQrCode(_newQrCodeUrl!),
-                                  icon: const Icon(Icons.download_rounded, color: AppColors.ink2, size: 16),
-                                  label: Text('Download', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink2)),
-                                  style: OutlinedButton.styleFrom(
-                                    side: const BorderSide(color: AppColors.line),
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                  ),
+                                child: ProtoButton.outline(
+                                  'Copy',
+                                  icon: Icons.copy_rounded,
+                                  small: true,
+                                  block: true,
+                                  onTap: () => _copyQrLink(_newDeepLinkUrl ?? ''),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: ProtoButton.soft(
+                                  'Clear',
+                                  icon: Icons.close_rounded,
+                                  small: true,
+                                  block: true,
+                                  onTap: () {
+                                    setState(() {
+                                      _newQrCodeUrl = null;
+                                      _newDeepLinkUrl = null;
+                                      _newQrMessage = '';
+                                    });
+                                  },
                                 ),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 12),
-                          TextButton(
-                            onPressed: () {
-                              setState(() {
-                                _newQrCodeUrl = null;
-                                _newDeepLinkUrl = null;
-                              });
-                            },
-                            child: Text(
-                              'Clear',
-                              style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.danger),
-                            ),
-                          ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 12),
                   ],
-                  Row(
-                    children: [
-                      const Icon(Icons.access_time_rounded, color: AppColors.evaGreenDeep, size: 18),
-                      const SizedBox(width: 8),
-                      Text(
-                        'QR Code History',
-                        style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
+                  Padding(padding: const EdgeInsets.only(top: 4, bottom: 12), child: secTitle('QR Code History')),
                   if (_qrCodes.isEmpty)
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        'No QR codes generated yet',
-                        style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3),
-                      ),
-                    )
+                    const ProtoEmptyState(icon: Icons.qr_code_2_rounded, title: 'No QR codes generated yet')
                   else
                     Wrap(
                       spacing: 12,
                       runSpacing: 12,
-                      children: [
-                        for (final item in _qrCodes)
-                          SizedBox(
-                            width: (MediaQuery.of(context).size.width - 44) / 2,
-                            child: _historyCard(item),
-                          ),
-                      ],
+                      children: [for (final item in _qrCodes) SizedBox(width: (MediaQuery.of(context).size.width - 44) / 2, child: _historyCard(item))],
                     ),
                 ],
               ),
@@ -3974,110 +3725,78 @@ class _QrCodeScreenState extends State<QrCodeScreen> {
     final qrUrl = (item['qrCodeUrl'] ?? '').toString();
     final deepLink = (item['deepLinkUrl'] ?? '').toString();
 
+    // Five icons share the card's width, so the row fits any phone.
+    Widget ibtn(IconData icon, VoidCallback onTap, {bool danger = false}) => Expanded(
+      child: SizedBox(
+        height: 34,
+        child: IconButton(
+          onPressed: onTap,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 0, minHeight: 34),
+          splashRadius: 18,
+          icon: Icon(icon, size: 18, color: danger ? AppColors.danger : AppColors.ink3),
+        ),
+      ),
+    );
+
     return Container(
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.line),
-      ),
+      decoration: _cardDeco(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Center(
             child: Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.line),
-              ),
-              child: Image.network(
-                qrUrl,
-                width: 100,
-                height: 100,
-                fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => const Icon(Icons.qr_code_rounded, size: 60, color: AppColors.ink4),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+              child: GestureDetector(
+                onTap: () => _viewQrCode(qrUrl),
+                child: Image.network(
+                  qrUrl,
+                  width: 96,
+                  height: 96,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => const Icon(Icons.qr_code_2_rounded, size: 80, color: AppColors.ink),
+                ),
               ),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           RichText(
             text: TextSpan(
-              style: AppText.poppins(size: 12, color: AppColors.ink),
+              style: AppText.sans(size: 11.5, weight: FontWeight.w500, color: AppColors.ink),
               children: [
-                TextSpan(text: 'Message: ', style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink)),
-                TextSpan(text: msg, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink)),
+                TextSpan(
+                  text: 'Message: ',
+                  style: AppText.sans(size: 11.5, weight: FontWeight.w800, color: AppColors.ink),
+                ),
+                TextSpan(text: msg),
               ],
             ),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 8),
           RichText(
             text: TextSpan(
-              style: AppText.poppins(size: 11.5, color: AppColors.ink3),
+              style: ProtoText.t3(),
               children: [
-                TextSpan(text: 'Created: ', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink3)),
-                TextSpan(text: formattedDate, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                TextSpan(
+                  text: 'Created: ',
+                  style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3),
+                ),
+                TextSpan(text: formattedDate),
               ],
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              InkWell(
-                onTap: () => _showSendQrCodeDialog(deepLink),
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: AppColors.evaGreen,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(Icons.chat_bubble_outline_rounded, color: Colors.white, size: 14),
-                ),
-              ),
-              InkWell(
-                onTap: () => _downloadQrCode(qrUrl),
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border.all(color: AppColors.line),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(Icons.download_rounded, color: AppColors.ink2, size: 14),
-                ),
-              ),
-              InkWell(
-                onTap: () => _showEditQrCodeDialog(item),
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border.all(color: AppColors.line),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(Icons.edit_outlined, color: AppColors.ink2, size: 14),
-                ),
-              ),
-              InkWell(
-                onTap: () => _confirmDeleteQrCode(item),
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border.all(color: AppColors.danger.withValues(alpha: 0.1)),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(Icons.delete_outline_rounded, color: AppColors.danger, size: 14),
-                ),
-              ),
+              ibtn(Icons.visibility_outlined, () => _viewQrCode(qrUrl)),
+              ibtn(Icons.copy_rounded, () => _copyQrLink(deepLink)),
+              ibtn(Icons.download_rounded, () => _downloadQrCode(qrUrl)),
+              ibtn(Icons.edit_outlined, () => _showEditQrCodeDialog(item)),
+              ibtn(Icons.delete_outline_rounded, () => _confirmDeleteQrCode(item), danger: true),
             ],
           ),
         ],
@@ -4102,7 +3821,7 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
   bool _loading = true;
   List<Map<String, dynamic>> _attrs = [];
   int _currentPage = 1;
-  final int _pageSize = 10;
+  int _pageSize = 10;
 
   @override
   void initState() {
@@ -4140,7 +3859,7 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
 
   void _showCreateEditAttributeDialog(Map<String, dynamic>? existing) {
     final isEdit = existing != null;
-    
+
     String cleanText(dynamic text) {
       if (text == null) return '';
       final s = text.toString();
@@ -4148,12 +3867,8 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
       return s;
     }
 
-    final nameCtrl = TextEditingController(
-      text: isEdit ? cleanText(existing['key']) : '',
-    );
-    final valCtrl = TextEditingController(
-      text: isEdit ? cleanText(existing['val']) : '',
-    );
+    final nameCtrl = TextEditingController(text: isEdit ? cleanText(existing['key']) : '');
+    final valCtrl = TextEditingController(text: isEdit ? cleanText(existing['val']) : '');
     bool saving = false;
 
     showModalBottomSheet(
@@ -4162,13 +3877,11 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setSt) => Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.of(context).viewInsets.bottom,
-          ),
+          padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
           child: Container(
             decoration: const BoxDecoration(
               color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
             ),
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
             child: Column(
@@ -4180,10 +3893,7 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                     width: 40,
                     height: 4,
                     margin: const EdgeInsets.only(bottom: 20),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface3,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
+                    decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(2)),
                   ),
                 ),
                 Text(
@@ -4193,8 +3903,14 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                 const SizedBox(height: 20),
                 Row(
                   children: [
-                    Text('Name', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                    Text(' *', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.danger)),
+                    Text(
+                      'Name',
+                      style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2),
+                    ),
+                    Text(
+                      ' *',
+                      style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.danger),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -4208,13 +3924,25 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                     filled: true,
                     fillColor: isEdit ? AppColors.surface3 : AppColors.surface2,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                    disabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: AppColors.line),
+                    ),
+                    disabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: AppColors.line),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 16),
-                Text('Value (Optional)', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),
+                Text(
+                  'Value (Optional)',
+                  style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2),
+                ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: valCtrl,
@@ -4226,8 +3954,14 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                     filled: true,
                     fillColor: AppColors.surface2,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: AppColors.line),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 24),
@@ -4239,7 +3973,7 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                         style: OutlinedButton.styleFrom(
                           side: const BorderSide(color: AppColors.line),
                           padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          shape: const StadiumBorder(),
                         ),
                         child: Text(
                           'Cancel',
@@ -4266,16 +4000,10 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                                 setSt(() => saving = true);
                                 try {
                                   if (isEdit) {
-                                    await AppScope.of(context).agents.updateUserAttribute({
-                                      'key': name,
-                                      'value': val,
-                                    });
+                                    await AppScope.of(context).agents.updateUserAttribute({'key': name, 'value': val});
                                     _snack(context, 'Attribute updated successfully');
                                   } else {
-                                    await AppScope.of(context).agents.createUserAttribute({
-                                      'attrName': name,
-                                      'attrValue': val,
-                                    });
+                                    await AppScope.of(context).agents.createUserAttribute({'attrName': name, 'attrValue': val});
                                     _snack(context, 'Attribute created successfully');
                                   }
                                   Navigator.of(ctx).pop();
@@ -4288,7 +4016,7 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppColors.evaGreen,
                           padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          shape: const StadiumBorder(),
                         ),
                         child: saving
                             ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
@@ -4313,12 +4041,21 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Confirmation', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.danger)),
-        content: Text('Are you sure you want to delete this attribute !!!', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2)),
+        title: Text(
+          'Confirmation',
+          style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.danger),
+        ),
+        content: Text(
+          'Are you sure you want to delete this attribute !!!',
+          style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink2),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3)),
+            child: Text(
+              'Cancel',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3),
+            ),
           ),
           TextButton(
             onPressed: () async {
@@ -4333,7 +4070,10 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                 setState(() => _loading = false);
               }
             },
-            child: Text('OK', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger)),
+            child: Text(
+              'OK',
+              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.danger),
+            ),
           ),
         ],
       ),
@@ -4344,9 +4084,13 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
   Widget build(BuildContext context) {
     final filtered = _query.isEmpty
         ? _attrs
-        : _attrs.where((a) =>
-            (a['key'] ?? '').toString().toLowerCase().contains(_query.toLowerCase()) ||
-            (a['val'] ?? '').toString().toLowerCase().contains(_query.toLowerCase())).toList();
+        : _attrs
+              .where(
+                (a) =>
+                    (a['key'] ?? '').toString().toLowerCase().contains(_query.toLowerCase()) ||
+                    (a['val'] ?? '').toString().toLowerCase().contains(_query.toLowerCase()),
+              )
+              .toList();
 
     final totalPages = (filtered.length / _pageSize).ceil();
     final actualTotalPages = totalPages == 0 ? 1 : totalPages;
@@ -4355,108 +4099,69 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
     }
 
     final startIndex = (_currentPage - 1) * _pageSize;
-    final endIndex = startIndex + _pageSize > filtered.length
-        ? filtered.length
-        : startIndex + _pageSize;
+    final endIndex = startIndex + _pageSize > filtered.length ? filtered.length : startIndex + _pageSize;
     final pageList = filtered.isEmpty ? <Map<String, dynamic>>[] : filtered.sublist(startIndex, endIndex);
 
     return SettingsSubScaffold(
-      title: 'Manage User Attributes',
+      title: 'User Attributes',
       body: _loading && _attrs.isEmpty
           ? const SkeletonTable(rows: 10, columns: 4, padding: EdgeInsets.fromLTRB(16, 14, 16, 16))
           : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                  child: Text(
+                    'Manage User Attributes',
+                    style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.3, color: AppColors.ink),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                   child: Row(
                     children: [
                       Expanded(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(30),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.search_rounded, size: 18, color: AppColors.ink4),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: TextField(
-                                  controller: _searchCtrl,
-                                  onChanged: (v) => setState(() {
-                                    _query = v;
-                                    _currentPage = 1;
-                                  }),
-                                  decoration: const InputDecoration(
-                                    isDense: true,
-                                    border: InputBorder.none,
-                                    hintText: 'Search by name or value',
-                                  ),
-                                  style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                                ),
-                              ),
-                            ],
-                          ),
+                        child: ProtoSearchBox(
+                          controller: _searchCtrl,
+                          hint: 'Search by name or value',
+                          onChanged: (v) => setState(() {
+                            _query = v;
+                            _currentPage = 1;
+                          }),
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      ElevatedButton.icon(
-                        onPressed: () => _showCreateEditAttributeDialog(null),
-                        icon: const Icon(Icons.add, color: Colors.white, size: 16),
-                        label: Text('Create', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white)),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
-                        ),
-                      ),
+                      const SizedBox(width: 8),
+                      ProtoButton('Create', icon: Icons.add_rounded, small: true, onTap: () => _showCreateEditAttributeDialog(null)),
                     ],
                   ),
                 ),
-                Expanded(
+                Flexible(
                   child: Container(
                     margin: const EdgeInsets.symmetric(horizontal: 16),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.line),
-                    ),
+                    decoration: _cardDeco(),
+                    clipBehavior: Clip.antiAlias,
                     child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          padding: const EdgeInsets.fromLTRB(6, 8, 6, 8),
                           child: Row(
                             children: [
-                              SizedBox(
-                                width: 45,
-                                child: Text('S.No', style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink4)),
-                              ),
-                              Expanded(
-                                flex: 3,
-                                child: Text('Name', style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink4)),
-                              ),
-                              Expanded(
-                                flex: 3,
-                                child: Text('Value', style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink4)),
-                              ),
-                              SizedBox(
-                                width: 80,
-                                child: Align(
-                                  alignment: Alignment.centerRight,
-                                  child: Text('Actions', style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink4)),
-                                ),
-                              ),
+                              SizedBox(width: 44, child: Text('S.No', style: _thStyle)),
+                              Expanded(flex: 3, child: Text('Name', style: _thStyle)),
+                              Expanded(flex: 3, child: Text('Value', style: _thStyle)),
+                              SizedBox(width: 86, child: Text('Actions', style: _thStyle)),
                             ],
                           ),
                         ),
                         const Divider(height: 1, color: AppColors.line),
-                        Expanded(
+                        Flexible(
                           child: RefreshIndicator(
                             onRefresh: _loadData,
                             color: AppColors.evaGreen,
                             child: ListView.builder(
+                              shrinkWrap: true,
+                              padding: EdgeInsets.zero,
                               physics: const AlwaysScrollableScrollPhysics(),
                               itemCount: pageList.length,
                               itemBuilder: (context, index) {
@@ -4464,24 +4169,25 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                                 final sNo = startIndex + index + 1;
 
                                 return Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  padding: const EdgeInsets.fromLTRB(6, 10, 6, 10),
                                   decoration: const BoxDecoration(
-                                    border: Border(bottom: BorderSide(color: AppColors.line)),
+                                    border: Border(bottom: BorderSide(color: AppColors.line2)),
                                   ),
                                   child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       SizedBox(
-                                        width: 45,
+                                        width: 44,
                                         child: Text(
                                           '$sNo',
-                                          style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
+                                          style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink),
                                         ),
                                       ),
                                       Expanded(
                                         flex: 3,
                                         child: Text(
                                           _formatAttrText(a['key']),
-                                          style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink),
+                                          style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                         ),
@@ -4490,41 +4196,18 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                                         flex: 3,
                                         child: Text(
                                           _formatAttrText(a['val']),
-                                          style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3),
+                                          style: AppText.mono(size: 11.5, color: AppColors.ink),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                         ),
                                       ),
                                       SizedBox(
-                                        width: 80,
+                                        width: 86,
                                         child: Row(
-                                          mainAxisAlignment: MainAxisAlignment.end,
                                           children: [
-                                            GestureDetector(
-                                              onTap: () => _showCreateEditAttributeDialog(a),
-                                              child: Container(
-                                                width: 30,
-                                                height: 30,
-                                                decoration: BoxDecoration(
-                                                  shape: BoxShape.circle,
-                                                  border: Border.all(color: AppColors.line),
-                                                ),
-                                                child: const Icon(Icons.edit_outlined, color: AppColors.evaGreenDeep, size: 15),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            GestureDetector(
-                                              onTap: () => _confirmDeleteAttribute(a),
-                                              child: Container(
-                                                width: 30,
-                                                height: 30,
-                                                decoration: BoxDecoration(
-                                                  shape: BoxShape.circle,
-                                                  border: Border.all(color: AppColors.line),
-                                                ),
-                                                child: const Icon(Icons.delete_outline_rounded, color: AppColors.danger, size: 15),
-                                              ),
-                                            ),
+                                            _attrBtn(Icons.edit_outlined, AppColors.ink3, () => _showCreateEditAttributeDialog(a)),
+                                            const SizedBox(width: 2),
+                                            _attrBtn(Icons.delete_outline_rounded, AppColors.danger, () => _confirmDeleteAttribute(a)),
                                           ],
                                         ),
                                       ),
@@ -4535,66 +4218,79 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
                             ),
                           ),
                         ),
-                        const Divider(height: 1, color: AppColors.line),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Row(
-                                children: [
-                                  IconButton(
-                                    onPressed: _currentPage > 1 ? () => setState(() => _currentPage--) : null,
-                                    icon: const Icon(Icons.chevron_left_rounded, size: 20),
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  for (int p = 1; p <= actualTotalPages; p++) ...[
-                                    GestureDetector(
-                                      onTap: () => setState(() => _currentPage = p),
-                                      child: Container(
-                                        width: 26,
-                                        height: 26,
-                                        alignment: Alignment.center,
-                                        decoration: BoxDecoration(
-                                          color: _currentPage == p ? AppColors.evaGreen : Colors.transparent,
-                                          shape: BoxShape.circle,
-                                          border: _currentPage == p ? null : Border.all(color: AppColors.line),
-                                        ),
-                                        child: Text(
-                                          '$p',
-                                          style: AppText.poppins(
-                                            size: 11,
-                                            weight: FontWeight.w700,
-                                            color: _currentPage == p ? Colors.white : AppColors.ink,
+                              // At most five page numbers, round the current one, so
+                              // the row fits the phone and every number can be tapped.
+                              Expanded(
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    children: [
+                                      _attrBtn(Icons.chevron_left_rounded, AppColors.ink3, _currentPage > 1 ? () => setState(() => _currentPage--) : null),
+                                      const SizedBox(width: 4),
+                                      for (final p in attributePageWindow(_currentPage, actualTotalPages)) ...[
+                                        GestureDetector(
+                                          onTap: () => setState(() => _currentPage = p),
+                                          child: Container(
+                                            constraints: const BoxConstraints(minWidth: 32),
+                                            height: 32,
+                                            alignment: Alignment.center,
+                                            decoration: BoxDecoration(
+                                              color: _currentPage == p ? AppColors.ink : Colors.white,
+                                              borderRadius: BorderRadius.circular(10),
+                                              border: Border.all(color: _currentPage == p ? AppColors.ink : AppColors.line),
+                                            ),
+                                            child: Text(
+                                              '$p',
+                                              style: AppText.sans(size: 12, weight: FontWeight.w800, color: _currentPage == p ? Colors.white : AppColors.ink),
+                                            ),
                                           ),
                                         ),
+                                        const SizedBox(width: 4),
+                                      ],
+                                      _attrBtn(
+                                        Icons.chevron_right_rounded,
+                                        AppColors.ink3,
+                                        _currentPage < actualTotalPages ? () => setState(() => _currentPage++) : null,
                                       ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                  ],
-                                  IconButton(
-                                    onPressed: _currentPage < actualTotalPages ? () => setState(() => _currentPage++) : null,
-                                    icon: const Icon(Icons.chevron_right_rounded, size: 20),
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(),
+                                    ],
                                   ),
-                                ],
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: AppColors.surface2,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: AppColors.line),
                                 ),
-                                child: Row(
-                                  children: [
-                                    Text('$_pageSize / page', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2)),
-                                    const SizedBox(width: 4),
-                                    const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.ink3, size: 14),
-                                  ],
+                              ),
+                              const SizedBox(width: 8),
+                              PopupMenuButton<int>(
+                                tooltip: 'Rows per page',
+                                initialValue: _pageSize,
+                                color: Colors.white,
+                                onSelected: (v) => setState(() {
+                                  _pageSize = v;
+                                  _currentPage = 1;
+                                }),
+                                itemBuilder: (_) => [
+                                  for (final n in const [10, 20, 50, 100]) PopupMenuItem(value: n, child: Text('$n / page')),
+                                ],
+                                child: Container(
+                                  height: 30,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: AppColors.line),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Text(
+                                        '$_pageSize / page',
+                                        style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.ink2, size: 14),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ],
@@ -4609,6 +4305,20 @@ class _UserAttributesScreenState extends State<UserAttributesScreen> {
             ),
     );
   }
+
+  TextStyle get _thStyle => AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3);
+
+  /// `.ibtn`: 36px round, transparent.
+  Widget _attrBtn(IconData icon, Color color, VoidCallback? onTap) => SizedBox(
+    width: 36,
+    height: 36,
+    child: IconButton(
+      onPressed: onTap,
+      padding: EdgeInsets.zero,
+      splashRadius: 18,
+      icon: Icon(icon, size: 18, color: onTap == null ? color.withValues(alpha: 0.35) : color),
+    ),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -4649,7 +4359,7 @@ class _LoginActivityScreenState extends State<LoginActivityScreen> {
 
   String _formatWebDate(dynamic raw) {
     if (raw == null || raw.toString().isEmpty) {
-      return '22/07/2026, 03:18:07 pm';
+      return '';
     }
     final s = raw.toString();
     if (s.contains('/') && (s.contains('am') || s.contains('pm') || s.contains('AM') || s.contains('PM'))) {
@@ -4670,6 +4380,29 @@ class _LoginActivityScreenState extends State<LoginActivityScreen> {
     return s;
   }
 
+  /// The account's WhatsApp profile picture, as the web shows beside each
+  /// login; the username's first letter when there is none.
+  Widget _loginAvatar(BuildContext context) {
+    final session = AppScope.sessionOf(context);
+    final url = profilePhotoUrlOf(session.profile) ?? session.rememberedPhotoUrl;
+    final name = (session.username ?? session.profile?['username'] ?? '').toString().trim();
+    final fallback = Container(
+      color: AppColors.evaGreen50,
+      alignment: Alignment.center,
+      child: Text(
+        name.isEmpty ? '' : name[0].toUpperCase(),
+        style: AppText.display(size: 17, weight: FontWeight.w700, color: AppColors.evaGreenDark),
+      ),
+    );
+    return Container(
+      width: 44,
+      height: 44,
+      clipBehavior: Clip.antiAlias,
+      decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.white),
+      child: url != null && url.isNotEmpty ? ProfilePhoto(url: url, width: 44, height: 44, fit: BoxFit.cover, fallback: fallback) : fallback,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return SettingsSubScaffold(
@@ -4682,141 +4415,46 @@ class _LoginActivityScreenState extends State<LoginActivityScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
                 children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.line),
-                      boxShadow: AppColors.shadowSm,
-                    ),
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Login Activity',
-                          style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink),
-                        ),
-                        const SizedBox(height: 16),
-                        if (_activity.isEmpty)
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 30),
-                              child: Text(
-                                'No login activity recorded',
-                                style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3),
-                              ),
-                            ),
-                          )
-                        else
-                          for (int i = 0; i < _activity.length; i++) ...[
-                            Builder(builder: (context) {
-                              final item = _activity[i];
-                              final rawDate = (item['date'] ?? item['createdAt'] ?? item['loginTime'] ?? item['timestamp'] ?? '').toString();
-                              final ip = (item['ip'] ?? item['ipAddress'] ?? item['ip_address'] ?? 'Unknown IP').toString();
-                              final device = (item['device'] ?? item['deviceInfo'] ?? item['userAgent'] ?? 'Desktop, Unknown, Unknown').toString();
-                              final isCurrent = i == 0 || (item['isCurrent'] == true || item['current'] == true);
+                  if (_activity.isEmpty)
+                    const ProtoEmptyState(icon: Icons.history_rounded, title: 'No login activity recorded')
+                  else
+                    for (int i = 0; i < _activity.length; i++)
+                      Builder(
+                        builder: (context) {
+                          final item = _activity[i];
+                          final rawDate = (item['date'] ?? item['createdAt'] ?? item['loginTime'] ?? item['timestamp'] ?? '').toString();
+                          final ip = (item['ip'] ?? item['ipAddress'] ?? item['ip_address'] ?? 'Unknown IP').toString();
+                          final device = (item['device'] ?? item['deviceInfo'] ?? item['userAgent'] ?? 'Desktop, Unknown, Unknown').toString();
 
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(14),
+                            decoration: _cardDeco(),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _loginAvatar(context),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      // Green AskEva Logo Emblem
-                                      Container(
-                                        width: 36,
-                                        height: 36,
-                                        alignment: Alignment.center,
-                                        decoration: BoxDecoration(
-                                          color: AppColors.evaGreen50,
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(color: AppColors.evaGreen200),
-                                        ),
-                                        child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Text(
-                                              'ASK',
-                                              style: AppText.poppins(size: 7.5, weight: FontWeight.w900, color: AppColors.evaGreen),
-                                            ),
-                                            Text(
-                                              'EVA',
-                                              style: AppText.poppins(size: 7.5, weight: FontWeight.w900, color: AppColors.evaGreen),
-                                            ),
-                                          ],
-                                        ),
+                                      Text(
+                                        _formatWebDate(rawDate),
+                                        style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink),
                                       ),
-                                      const SizedBox(width: 14),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Row(
-                                              children: [
-                                                Expanded(
-                                                  child: Text(
-                                                    _formatWebDate(rawDate),
-                                                    style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
-                                                  ),
-                                                ),
-                                                if (isCurrent) ...[
-                                                  Container(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                                    decoration: BoxDecoration(
-                                                      color: AppColors.evaGreen50,
-                                                      borderRadius: BorderRadius.circular(12),
-                                                    ),
-                                                    child: Row(
-                                                      mainAxisSize: MainAxisSize.min,
-                                                      children: [
-                                                        Container(
-                                                          width: 5,
-                                                          height: 5,
-                                                          decoration: const BoxDecoration(
-                                                            color: AppColors.evaGreen,
-                                                            shape: BoxShape.circle,
-                                                          ),
-                                                        ),
-                                                        const SizedBox(width: 4),
-                                                        Text(
-                                                          'Active',
-                                                          style: AppText.poppins(size: 10, weight: FontWeight.w700, color: AppColors.evaGreen),
-                                                        ),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                            const SizedBox(height: 3),
-                                            Text(
-                                              'IP Address: $ip',
-                                              style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              'Device: $device',
-                                              style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
+                                      const SizedBox(height: 3),
+                                      Text('IP Address: $ip', style: ProtoText.t3()),
+                                      const SizedBox(height: 3),
+                                      Text('Device: $device', style: ProtoText.t3()),
                                     ],
                                   ),
-                                  if (i < _activity.length - 1) ...[
-                                    const Padding(
-                                      padding: EdgeInsets.symmetric(vertical: 12),
-                                      child: Divider(height: 1, color: AppColors.line),
-                                    ),
-                                  ],
-                                ],
-                              );
-                            }),
-                          ],
-                      ],
-                    ),
-                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                 ],
               ),
             ),
@@ -4841,30 +4479,68 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
   Widget build(BuildContext context) {
     return SettingsSubScaffold(
       title: 'Appearance',
-      body: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 24), children: [
-        AppCard(child: ValueListenableBuilder<bool>(
-          valueListenable: kDarkMode,
-          builder: (_, dark, _) => Row(children: [
-            const TintIcon(icon: Icons.dark_mode_outlined),
-            const SizedBox(width: 13),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Dark mode', style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink)),
-              Text('Use a dark theme across the app', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-            ])),
-            Switch.adaptive(value: dark, onChanged: (v) => kDarkMode.value = v, activeTrackColor: AppColors.evaGreen, activeThumbColor: Colors.white),
-          ]),
-        )),
-        const SizedBox(height: 12),
-        AppCard(child: Row(children: [
-          const TintIcon(icon: Icons.density_medium_rounded),
-          const SizedBox(width: 13),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Compact density', style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink)),
-            Text('Tighter spacing in lists', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-          ])),
-          Switch.adaptive(value: _compact, onChanged: (v) => setState(() => _compact = v), activeTrackColor: AppColors.evaGreen, activeThumbColor: Colors.white),
-        ])),
-      ]),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        children: [
+          AppCard(
+            child: ValueListenableBuilder<bool>(
+              valueListenable: kDarkMode,
+              builder: (_, dark, _) => Row(
+                children: [
+                  const TintIcon(icon: Icons.dark_mode_outlined),
+                  const SizedBox(width: 13),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Dark mode',
+                          style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink),
+                        ),
+                        Text(
+                          'Use a dark theme across the app',
+                          style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch.adaptive(value: dark, onChanged: (v) => kDarkMode.value = v, activeTrackColor: AppColors.evaGreen, activeThumbColor: Colors.white),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          AppCard(
+            child: Row(
+              children: [
+                const TintIcon(icon: Icons.density_medium_rounded),
+                const SizedBox(width: 13),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Compact density',
+                        style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink),
+                      ),
+                      Text(
+                        'Tighter spacing in lists',
+                        style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch.adaptive(
+                  value: _compact,
+                  onChanged: (v) => setState(() => _compact = v),
+                  activeTrackColor: AppColors.evaGreen,
+                  activeThumbColor: Colors.white,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -4876,95 +4552,201 @@ class PermItem {
   final bool isGroup;
   final List<({String moduleKey, String moduleLabel, List<String> permissions})> subModules;
 
-  const PermItem({
-    required this.key,
-    required this.label,
-    required this.icon,
-    required this.isGroup,
-    required this.subModules,
-  });
+  const PermItem({required this.key, required this.label, required this.icon, required this.isGroup, required this.subModules});
 }
 
 final List<PermItem> permItems = [
-  PermItem(key: 'dashboard', label: 'Dashboard', icon: Icons.grid_view_rounded, isGroup: false, subModules: [
-    (moduleKey: 'dashboard', moduleLabel: 'Dashboard', permissions: ['Full Access'])
-  ]),
-  PermItem(key: 'compose', label: 'Compose Message', icon: Icons.send_rounded, isGroup: false, subModules: [
-    (moduleKey: 'compose', moduleLabel: 'Compose Message', permissions: ['Full Access', 'Only Schedule'])
-  ]),
-  PermItem(key: 'chat', label: 'Chat', icon: Icons.chat_bubble_outline_rounded, isGroup: false, subModules: [
-    (moduleKey: 'chat', moduleLabel: 'Chat', permissions: [
-      'Live chat - Global Access',
-      'Live Chat - Self Assigned',
-      'History - Global Access',
-      'History - Self Assigned'
-    ])
-  ]),
-  PermItem(key: 'contact-group', label: 'Contact', icon: Icons.people_alt_rounded, isGroup: true, subModules: [
-    (moduleKey: 'contacts', moduleLabel: 'Contacts', permissions: ['Full access', 'View Only', 'Create and View']),
-    (moduleKey: 'uiContacts', moduleLabel: 'UI Contacts', permissions: ['Full Access']),
-    (moduleKey: 'optOut', moduleLabel: 'Opt-out', permissions: ['Full Access']),
-  ]),
-  PermItem(key: 'template', label: 'Manage Template', icon: Icons.description_rounded, isGroup: false, subModules: [
-    (moduleKey: 'template', moduleLabel: 'Manage Template', permissions: ['Full Access', 'Creation and View Access', 'View Only Access'])
-  ]),
-  PermItem(key: 'report-group', label: 'Report', icon: Icons.bar_chart_rounded, isGroup: true, subModules: [
-    (moduleKey: 'broadcastLogs', moduleLabel: 'Broadcast Logs', permissions: ['Full Access', 'View Only Access']),
-    (moduleKey: 'apiLogs', moduleLabel: 'API Logs', permissions: ['Full Access', 'View Only Access']),
-    (moduleKey: 'scheduleLogs', moduleLabel: 'Schedule Logs', permissions: ['Full Access', 'View Only Access']),
-  ]),
-  PermItem(key: 'flow', label: 'Flow', icon: Icons.fork_right_rounded, isGroup: false, subModules: [
-    (moduleKey: 'flow', moduleLabel: 'Flow', permissions: ['Full Access'])
-  ]),
-  PermItem(key: 'chatbot', label: 'Chatbot Builder', icon: Icons.memory_rounded, isGroup: false, subModules: [
-    (moduleKey: 'chatbot', moduleLabel: 'Chatbot Builder', permissions: ['Full Access', 'View Only Access'])
-  ]),
-  PermItem(key: 'aiAgent', label: 'AI Agent', icon: Icons.flash_on_rounded, isGroup: false, subModules: [
-    (moduleKey: 'aiAgent', moduleLabel: 'AI Agent', permissions: ['Full Access', 'View Only Access'])
-  ]),
-  PermItem(key: 'catalog-group', label: 'Catalog', icon: Icons.menu_book_rounded, isGroup: true, subModules: [
-    (moduleKey: 'catalogs', moduleLabel: 'Catalogs', permissions: ['Full Access']),
-    (moduleKey: 'orders', moduleLabel: 'Orders', permissions: ['Full Access', 'View Only Access']),
-    (moduleKey: 'coupons', moduleLabel: 'Coupons', permissions: ['Full Access', 'View Only Access', 'Create and View']),
-  ]),
-  PermItem(key: 'payment-group', label: 'Payment', icon: Icons.credit_card_rounded, isGroup: true, subModules: [
-    (moduleKey: 'transactions', moduleLabel: 'Transactions', permissions: ['Full Access']),
-    (moduleKey: 'paymentConfiguration', moduleLabel: 'Configuration', permissions: ['Full Access', 'View Only Access']),
-    (moduleKey: 'paymentNotification', moduleLabel: 'Payment Notification', permissions: ['Full Access']),
-  ]),
-  PermItem(key: 'integration', label: 'Integration', icon: Icons.link_rounded, isGroup: false, subModules: [
-    (moduleKey: 'integration', moduleLabel: 'Integration', permissions: ['Full Access'])
-  ]),
-  PermItem(key: 'leads-group', label: 'Leads', icon: Icons.track_changes_rounded, isGroup: true, subModules: [
-    (moduleKey: 'leadsDashboard', moduleLabel: 'Dashboard', permissions: ['Full Access', 'Self Assigned']),
-    (moduleKey: 'leadsMain', moduleLabel: 'Leads', permissions: ['Full Access', 'Self Assigned', 'View Only Access']),
-    (moduleKey: 'leadsConfigurations', moduleLabel: 'Configurations', permissions: ['Full Access', 'View Only Access']),
-  ]),
-  PermItem(key: 'customer', label: 'Customer', icon: Icons.person_rounded, isGroup: false, subModules: [
-    (moduleKey: 'customer', moduleLabel: 'Customer', permissions: ['Full Access', 'Self Assigned'])
-  ]),
-  PermItem(key: 'appointments-group', label: 'Appointments', icon: Icons.calendar_today_rounded, isGroup: true, subModules: [
-    (moduleKey: 'appointmentsDashboard', moduleLabel: 'Dashboard', permissions: ['Full Access', 'Self Assigned']),
-    (moduleKey: 'bookings', moduleLabel: 'Bookings', permissions: ['Full Access', 'Self Assigned', 'View Only Access']),
-    (moduleKey: 'appointmentsConfiguration', moduleLabel: 'Configuration', permissions: ['Full Access', 'View Only Access']),
-    (moduleKey: 'appointmentsPayments', moduleLabel: 'Payments', permissions: ['Full Access']),
-  ]),
-  PermItem(key: 'tickets-group', label: 'Tickets', icon: Icons.assignment_rounded, isGroup: true, subModules: [
-    (moduleKey: 'ticketsDashboard', moduleLabel: 'Dashboard', permissions: ['Full Access', 'Self Assigned']),
-    (moduleKey: 'ticketsMain', moduleLabel: 'Tickets', permissions: ['Full Access', 'Self Assigned', 'View Only Access']),
-    (moduleKey: 'ticketSettings', moduleLabel: 'Ticket Settings', permissions: ['Full Access', 'View Only Access']),
-  ]),
-  PermItem(key: 'billing', label: 'Billing', icon: Icons.attach_money_rounded, isGroup: false, subModules: [
-    (moduleKey: 'billing', moduleLabel: 'Billing', permissions: ['Full Access'])
-  ]),
-  PermItem(key: 'whatsappFlows', label: 'Whatsapp Flows', icon: Icons.alt_route_rounded, isGroup: false, subModules: [
-    (moduleKey: 'whatsappFlows', moduleLabel: 'Whatsapp Flows', permissions: ['Full Access', 'Creation and View Access', 'View Only Access'])
-  ]),
-  PermItem(key: 'settings-group', label: 'Settings', icon: Icons.settings_rounded, isGroup: true, subModules: [
-    (moduleKey: 'agentSetting', moduleLabel: 'Agent Settings', permissions: ['Full Access', 'View Only Access']),
-    (moduleKey: 'apiSettings', moduleLabel: 'API Settings', permissions: ['Full Access', 'View Only Access']),
-    (moduleKey: 'qrCode', moduleLabel: 'QR Code', permissions: ['Full Access', 'View Only Access']),
-    (moduleKey: 'userAttributes', moduleLabel: 'User Attributes', permissions: ['Full Access', 'View Only Access']),
-  ]),
+  PermItem(
+    key: 'dashboard',
+    label: 'Dashboard',
+    icon: Icons.grid_view_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'dashboard', moduleLabel: 'Dashboard', permissions: ['Full Access']),
+    ],
+  ),
+  PermItem(
+    key: 'compose',
+    label: 'Compose Message',
+    icon: Icons.send_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'compose', moduleLabel: 'Compose Message', permissions: ['Full Access', 'Only Schedule']),
+    ],
+  ),
+  PermItem(
+    key: 'chat',
+    label: 'Chat',
+    icon: Icons.chat_bubble_outline_rounded,
+    isGroup: false,
+    subModules: [
+      (
+        moduleKey: 'chat',
+        moduleLabel: 'Chat',
+        permissions: ['Live chat - Global Access', 'Live Chat - Self Assigned', 'History - Global Access', 'History - Self Assigned'],
+      ),
+    ],
+  ),
+  PermItem(
+    key: 'contact-group',
+    label: 'Contact',
+    icon: Icons.people_alt_rounded,
+    isGroup: true,
+    subModules: [
+      (moduleKey: 'contacts', moduleLabel: 'Contacts', permissions: ['Full access', 'View Only', 'Create and View']),
+      (moduleKey: 'uiContacts', moduleLabel: 'UI Contacts', permissions: ['Full Access']),
+      (moduleKey: 'optOut', moduleLabel: 'Opt-out', permissions: ['Full Access']),
+    ],
+  ),
+  PermItem(
+    key: 'template',
+    label: 'Manage Template',
+    icon: Icons.description_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'template', moduleLabel: 'Manage Template', permissions: ['Full Access', 'Creation and View Access', 'View Only Access']),
+    ],
+  ),
+  PermItem(
+    key: 'report-group',
+    label: 'Report',
+    icon: Icons.bar_chart_rounded,
+    isGroup: true,
+    subModules: [
+      (moduleKey: 'broadcastLogs', moduleLabel: 'Broadcast Logs', permissions: ['Full Access', 'View Only Access']),
+      (moduleKey: 'apiLogs', moduleLabel: 'API Logs', permissions: ['Full Access', 'View Only Access']),
+      (moduleKey: 'scheduleLogs', moduleLabel: 'Schedule Logs', permissions: ['Full Access', 'View Only Access']),
+    ],
+  ),
+  PermItem(
+    key: 'flow',
+    label: 'Flow',
+    icon: Icons.fork_right_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'flow', moduleLabel: 'Flow', permissions: ['Full Access']),
+    ],
+  ),
+  PermItem(
+    key: 'chatbot',
+    label: 'Chatbot Builder',
+    icon: Icons.memory_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'chatbot', moduleLabel: 'Chatbot Builder', permissions: ['Full Access', 'View Only Access']),
+    ],
+  ),
+  PermItem(
+    key: 'aiAgent',
+    label: 'AI Agent',
+    icon: Icons.flash_on_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'aiAgent', moduleLabel: 'AI Agent', permissions: ['Full Access', 'View Only Access']),
+    ],
+  ),
+  PermItem(
+    key: 'catalog-group',
+    label: 'Catalog',
+    icon: Icons.menu_book_rounded,
+    isGroup: true,
+    subModules: [
+      (moduleKey: 'catalogs', moduleLabel: 'Catalogs', permissions: ['Full Access']),
+      (moduleKey: 'orders', moduleLabel: 'Orders', permissions: ['Full Access', 'View Only Access']),
+      (moduleKey: 'coupons', moduleLabel: 'Coupons', permissions: ['Full Access', 'View Only Access', 'Create and View']),
+    ],
+  ),
+  PermItem(
+    key: 'payment-group',
+    label: 'Payment',
+    icon: Icons.credit_card_rounded,
+    isGroup: true,
+    subModules: [
+      (moduleKey: 'transactions', moduleLabel: 'Transactions', permissions: ['Full Access']),
+      (moduleKey: 'paymentConfiguration', moduleLabel: 'Configuration', permissions: ['Full Access', 'View Only Access']),
+      (moduleKey: 'paymentNotification', moduleLabel: 'Payment Notification', permissions: ['Full Access']),
+    ],
+  ),
+  PermItem(
+    key: 'integration',
+    label: 'Integration',
+    icon: Icons.link_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'integration', moduleLabel: 'Integration', permissions: ['Full Access']),
+    ],
+  ),
+  PermItem(
+    key: 'leads-group',
+    label: 'Leads',
+    icon: Icons.track_changes_rounded,
+    isGroup: true,
+    subModules: [
+      (moduleKey: 'leadsDashboard', moduleLabel: 'Dashboard', permissions: ['Full Access', 'Self Assigned']),
+      (moduleKey: 'leadsMain', moduleLabel: 'Leads', permissions: ['Full Access', 'Self Assigned', 'View Only Access']),
+      (moduleKey: 'leadsConfigurations', moduleLabel: 'Configurations', permissions: ['Full Access', 'View Only Access']),
+    ],
+  ),
+  PermItem(
+    key: 'customer',
+    label: 'Customer',
+    icon: Icons.person_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'customer', moduleLabel: 'Customer', permissions: ['Full Access', 'Self Assigned']),
+    ],
+  ),
+  PermItem(
+    key: 'appointments-group',
+    label: 'Appointments',
+    icon: Icons.calendar_today_rounded,
+    isGroup: true,
+    subModules: [
+      (moduleKey: 'appointmentsDashboard', moduleLabel: 'Dashboard', permissions: ['Full Access', 'Self Assigned']),
+      (moduleKey: 'bookings', moduleLabel: 'Bookings', permissions: ['Full Access', 'Self Assigned', 'View Only Access']),
+      (moduleKey: 'appointmentsConfiguration', moduleLabel: 'Configuration', permissions: ['Full Access', 'View Only Access']),
+      (moduleKey: 'appointmentsPayments', moduleLabel: 'Payments', permissions: ['Full Access']),
+    ],
+  ),
+  PermItem(
+    key: 'tickets-group',
+    label: 'Tickets',
+    icon: Icons.assignment_rounded,
+    isGroup: true,
+    subModules: [
+      (moduleKey: 'ticketsDashboard', moduleLabel: 'Dashboard', permissions: ['Full Access', 'Self Assigned']),
+      (moduleKey: 'ticketsMain', moduleLabel: 'Tickets', permissions: ['Full Access', 'Self Assigned', 'View Only Access']),
+      (moduleKey: 'ticketSettings', moduleLabel: 'Ticket Settings', permissions: ['Full Access', 'View Only Access']),
+    ],
+  ),
+  PermItem(
+    key: 'billing',
+    label: 'Billing',
+    icon: Icons.attach_money_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'billing', moduleLabel: 'Billing', permissions: ['Full Access']),
+    ],
+  ),
+  PermItem(
+    key: 'whatsappFlows',
+    label: 'Whatsapp Flows',
+    icon: Icons.alt_route_rounded,
+    isGroup: false,
+    subModules: [
+      (moduleKey: 'whatsappFlows', moduleLabel: 'Whatsapp Flows', permissions: ['Full Access', 'Creation and View Access', 'View Only Access']),
+    ],
+  ),
+  PermItem(
+    key: 'settings-group',
+    label: 'Settings',
+    icon: Icons.settings_rounded,
+    isGroup: true,
+    subModules: [
+      (moduleKey: 'agentSetting', moduleLabel: 'Agent Settings', permissions: ['Full Access', 'View Only Access']),
+      (moduleKey: 'apiSettings', moduleLabel: 'API Settings', permissions: ['Full Access', 'View Only Access']),
+      (moduleKey: 'qrCode', moduleLabel: 'QR Code', permissions: ['Full Access', 'View Only Access']),
+      (moduleKey: 'userAttributes', moduleLabel: 'User Attributes', permissions: ['Full Access', 'View Only Access']),
+    ],
+  ),
 ];
-

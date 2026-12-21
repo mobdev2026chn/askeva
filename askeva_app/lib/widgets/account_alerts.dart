@@ -143,10 +143,11 @@ class _AlertsOverlayState extends State<_AlertsOverlay> with SingleTickerProvide
   @override
   Widget build(BuildContext context) {
     final curve = CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic);
+    // `.alertstack`: just under the status bar, 12px in from the sides.
     return Positioned(
-      top: MediaQuery.of(context).padding.top + 8,
-      left: 16,
-      right: 16,
+      top: MediaQuery.of(context).padding.top + 2,
+      left: 12,
+      right: 12,
       child: FadeTransition(
         opacity: curve,
         child: SlideTransition(
@@ -169,61 +170,70 @@ class _AlertsOverlayState extends State<_AlertsOverlay> with SingleTickerProvide
   }
 }
 
+/// `.acard`: a white card with the alert's icon, its text and a close
+/// button. Plan expiry has a red heading; the lock is red, low balance amber.
 class _AlertCard extends StatelessWidget {
   final AccountAlert alert;
   final VoidCallback onClose;
   const _AlertCard({required this.alert, required this.onClose});
 
+  static TextStyle _sans(double size, {int w = 400, Color color = AppColors.ink2}) => AppText.sans(
+        size: size,
+        weight: w >= 700 ? FontWeight.w800 : (w == 600 ? FontWeight.w700 : FontWeight.w400),
+        color: color,
+        height: 1.4,
+      );
+
   @override
   Widget build(BuildContext context) {
     final expiry = alert.kind == AccountAlertKind.planExpiry;
-    final warn = expiry || alert.kind == AccountAlertKind.locked;
-    final color = warn ? AppColors.danger : AppColors.evaGreenDeep;
+    final iconColor = alert.kind == AccountAlertKind.lowBalance ? const Color(0xFF8A5A00) : AppColors.danger;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+      padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: warn ? AppColors.danger.withValues(alpha: 0.25) : AppColors.line),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.10), blurRadius: 18, offset: const Offset(0, 4))],
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [BoxShadow(color: Color(0x3809180E), blurRadius: 34, offset: Offset(0, 14))],
       ),
-      child: Row(children: [
-        Container(
-          width: 40,
-          height: 40,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(10)),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
           child: Icon(
             switch (alert.kind) {
               AccountAlertKind.planExpiry => Icons.error_outline_rounded,
               AccountAlertKind.locked => Icons.lock_outline_rounded,
               AccountAlertKind.lowBalance => Icons.account_balance_wallet_outlined,
             },
-            size: 22,
-            color: color,
+            size: 18,
+            color: iconColor,
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 10),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (expiry)
-                Text('Plan Expiry Warning', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.danger)),
-              Text(
-                alert.message,
-                style: AppText.poppins(
-                  size: 13,
-                  weight: FontWeight.w700,
-                  color: warn ? const Color(0xFF8B0000) : AppColors.ink,
-                ),
-              ),
+              if (expiry) ...[
+                Text('Plan Expiry Warning', style: _sans(13, w: 700, color: AppColors.danger)),
+                const SizedBox(height: 2),
+              ],
+              Text(alert.message, style: _sans(12.5)),
             ],
           ),
         ),
-        const SizedBox(width: 8),
-        GestureDetector(onTap: onClose, child: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3)),
+        const SizedBox(width: 4),
+        // `.ibtn`: a round, borderless close.
+        SizedBox(
+          width: 36,
+          height: 36,
+          child: Material(
+            color: Colors.transparent,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(onTap: onClose, child: const Icon(Icons.close_rounded, size: 17, color: AppColors.ink3)),
+          ),
+        ),
       ]),
     );
   }

@@ -10,11 +10,14 @@ import '../screens/notification_settings_screen.dart';
 import '../shell/app_nav.dart';
 
 import '../api/app_scope.dart';
+import '../api/notifications_repository.dart' show notificationsPageScope, notificationInTab, notificationTabBadge;
 import '../api/dto.dart';
 import '../screens/payment_webview_screen.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import 'common.dart' show GreenHeaderBar, GlassIconButton;
 import 'date_range_sheet.dart';
+import 'proto_ui.dart';
 import 'skeleton.dart';
 
 /// Shared rounded modal bottom-sheet shell with a grab handle.
@@ -22,6 +25,7 @@ Future<T?> showAppSheet<T>(BuildContext context, Widget child) {
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
+    barrierColor: const Color(0x7309180E),
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (sheetContext) {
@@ -31,7 +35,7 @@ Future<T?> showAppSheet<T>(BuildContext context, Widget child) {
         padding: EdgeInsets.only(bottom: bottomInset),
         child: Material(
           color: AppColors.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
           child: SafeArea(
             top: false,
             bottom: true,
@@ -40,8 +44,16 @@ Future<T?> showAppSheet<T>(BuildContext context, Widget child) {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox(height: 10),
-                  Container(width: 42, height: 5, decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(3))),
+                  const SizedBox(height: 6),
+                  // `.grab`: grey-to-lime handle.
+                  Container(
+                    width: 40,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(colors: [Color(0xFFC9D2C6), Color(0xFFB5E08A), Color(0xFFC9D2C6)]),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
                   const SizedBox(height: 12),
                   Flexible(child: child),
                 ],
@@ -58,7 +70,9 @@ final ValueNotifier<int> kNotificationUnreadCount = ValueNotifier<int>(0);
 
 /// Shows a top-sliding white card notification banner (matches the reference design).
 /// [icon] defaults to info. Pass [isError]=true for red tint, [isSuccess]=true for green.
-void appToast(BuildContext context, String msg, {
+void appToast(
+  BuildContext context,
+  String msg, {
   IconData? icon,
   bool isError = false,
   bool isSuccess = false,
@@ -70,9 +84,30 @@ void appToast(BuildContext context, String msg, {
   entry = OverlayEntry(
     builder: (_) => _TopBanner(
       message: msg,
-      icon: icon ?? (isError ? Icons.error_outline_rounded : isSuccess ? Icons.check_circle_outline_rounded : Icons.info_outline_rounded),
-      iconColor: isError ? const Color(0xFFEF5350) : isSuccess ? AppColors.evaGreenDeep : AppColors.info,
-      iconBg: isError ? const Color(0xFFEF5350) : isSuccess ? AppColors.evaGreen : AppColors.info,
+      // The new UI's toast: a dark pill, the icon in a round badge (lime for
+      // success, red tint for errors).
+      icon:
+          icon ??
+          (isError
+              ? Icons.error_outline_rounded
+              : isSuccess
+              ? Icons.check_rounded
+              : Icons.info_outline_rounded),
+      iconColor: isError
+          ? AppColors.danger
+          : isSuccess
+          ? AppColors.ink
+          : const Color(0xFF1D4FB8),
+      iconBg: isError
+          ? AppColors.dangerBg
+          : isSuccess
+          ? AppColors.evaLimeGlow
+          : const Color(0xFFDCE8FD),
+      tone: isError
+          ? const Color(0xFFEF5350)
+          : isSuccess
+          ? const Color(0xFF95E10F)
+          : const Color(0xFF3B82F6),
       duration: duration,
       onDismiss: () {
         if (entry.mounted) entry.remove();
@@ -88,6 +123,9 @@ class _TopBanner extends StatefulWidget {
   final IconData icon;
   final Color iconColor;
   final Color iconBg;
+
+  /// Stripe and countdown-bar colour (`.toast.t-*`).
+  final Color tone;
   final Duration duration;
   final VoidCallback onDismiss;
 
@@ -96,6 +134,7 @@ class _TopBanner extends StatefulWidget {
     required this.icon,
     required this.iconColor,
     required this.iconBg,
+    required this.tone,
     required this.duration,
     required this.onDismiss,
   });
@@ -117,9 +156,12 @@ class _TopBannerState extends State<_TopBanner> with SingleTickerProviderStateMi
     Future.delayed(widget.duration, _dismiss);
   }
 
+  bool _closing = false;
+
   void _dismiss() {
-    if (!mounted) return;
-    _ctrl.reverse().then((_) => widget.onDismiss());
+    if (!mounted || _closing) return;
+    _closing = true;
+    _ctrl.reverse().whenCompleteOrCancel(widget.onDismiss);
   }
 
   @override
@@ -141,44 +183,69 @@ class _TopBannerState extends State<_TopBanner> with SingleTickerProviderStateMi
           position: Tween(begin: const Offset(0, -0.4), end: Offset.zero).animate(_anim),
           child: Material(
             color: Colors.transparent,
+            // The new UI's toast: dark gradient, a tone stripe on the left
+            // and a bar along the bottom counting down to closing.
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              constraints: const BoxConstraints(minHeight: 52),
+              clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.line),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.10),
-                    blurRadius: 18,
-                    offset: const Offset(0, 4),
+                gradient: const LinearGradient(colors: [Color(0xFF1F2421), Color(0xFF2B322E)]),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: const Color(0x2E95E10F)),
+                boxShadow: const [BoxShadow(color: Color(0x4D15231A), blurRadius: 28, offset: Offset(0, 12))],
+              ),
+              child: Stack(
+                children: [
+                  Positioned(left: 0, top: 0, bottom: 0, child: Container(width: 4, color: widget.tone)),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 1, end: 0),
+                      duration: widget.duration,
+                      builder: (_, v, _) => Align(
+                        alignment: Alignment.centerLeft,
+                        child: FractionallySizedBox(
+                          widthFactor: v,
+                          child: Container(height: 3, color: widget.tone),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 6, 4, 8),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 30,
+                          height: 30,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(color: widget.iconBg, shape: BoxShape.circle),
+                          child: Icon(widget.icon, size: 17, color: widget.iconColor),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            widget.message,
+                            style: AppText.sans(size: 13, weight: FontWeight.w700, color: Colors.white),
+                          ),
+                        ),
+                        // A 40px tap area round the small ✕, so a tap on it closes.
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _dismiss,
+                          child: SizedBox(
+                            width: 40,
+                            height: 40,
+                            child: Center(child: Icon(Icons.close_rounded, size: 18, color: Colors.white.withValues(alpha: 0.7))),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
-              child: Row(children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: widget.iconBg.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(widget.icon, size: 22, color: widget.iconColor),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    widget.message,
-                    style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: _dismiss,
-                  child: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
-                ),
-              ]),
             ),
           ),
         ),
@@ -187,51 +254,89 @@ class _TopBannerState extends State<_TopBanner> with SingleTickerProviderStateMi
   }
 }
 
+/// Text in the app's text font at the prototype's CSS weight. (AppText.sans
+/// draws every weight one step lighter, so 700 is asked for as w800.)
+TextStyle _sans(double size, {int w = 400, Color color = AppColors.ink, double? height, double? letterSpacing}) => AppText.sans(
+  size: size,
+  weight: w >= 700 ? FontWeight.w800 : (w == 600 ? FontWeight.w700 : (w == 500 ? FontWeight.w500 : FontWeight.w400)),
+  color: color,
+  height: height,
+  letterSpacing: letterSpacing,
+);
 
+/// The soft shadow under white text on green.
+const List<Shadow> _onGreen = [Shadow(color: Color(0x40235A0C), blurRadius: 1, offset: Offset(0, 1))];
+
+/// `.bs-head`: the sheet title in the heading font and the close square.
+/// (The sheet shell already pads 20px each side.)
 Widget _sheetHeader(BuildContext context, {required IconData icon, required String title, Widget? leading}) {
   return Padding(
-    padding: const EdgeInsets.fromLTRB(20, 16, 16, 8),
+    padding: const EdgeInsets.only(bottom: 4),
     child: Row(
       children: [
-        ?leading,
-        Container(
-          width: 34,
-          height: 34,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(10)),
-          child: Icon(icon, size: 18, color: AppColors.evaGreenDeep),
+        if (leading != null) ...[leading, const SizedBox(width: 10)],
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4),
+          ),
         ),
-        const SizedBox(width: 11),
-        Expanded(child: Text(title, style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink))),
         _CloseButton(onTap: () => Navigator.of(context).maybePop()),
       ],
     ),
   );
 }
 
+/// `.xbtn`: a 40px white square with a hairline.
 class _CloseButton extends StatelessWidget {
   final VoidCallback onTap;
-  const _CloseButton({required this.onTap});
+  final IconData icon;
+  const _CloseButton({required this.onTap, this.icon = Icons.close_rounded});
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Container(
-        width: 32,
-        height: 32,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(10)),
-        child: const Icon(Icons.close_rounded, size: 18, color: AppColors.ink2),
+    return Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: AppColors.line),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(width: 40, height: 40, child: Icon(icon, size: 19, color: AppColors.ink2)),
       ),
     );
   }
 }
 
+/// `.field > span`: the small bold label over a field.
 Widget _fieldLabel(String text) => Padding(
-      padding: const EdgeInsets.only(bottom: 7, top: 14),
-      child: Text(text, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-    );
+  padding: const EdgeInsets.only(bottom: 6, top: 14),
+  child: Text(text, style: _sans(12, w: 700, color: AppColors.ink2)),
+);
+
+/// `.input`: 48px white box, 14 radius, 1.5px hairline (green when focused).
+InputDecoration _inputDecoration({String? hint, Widget? trailing}) {
+  OutlineInputBorder border(Color c) => OutlineInputBorder(
+    borderRadius: BorderRadius.circular(14),
+    borderSide: BorderSide(color: c, width: 1.5),
+  );
+  return InputDecoration(
+    hintText: hint,
+    hintStyle: _sans(14, color: AppColors.ink3),
+    suffixIcon: trailing,
+    isDense: true,
+    filled: true,
+    fillColor: Colors.white,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+    border: border(AppColors.line),
+    enabledBorder: border(AppColors.line),
+    disabledBorder: border(AppColors.line),
+    focusedBorder: border(AppColors.evaGreen),
+  );
+}
 
 Widget _boxInput({
   String? hint,
@@ -252,76 +357,105 @@ Widget _boxInput({
     obscureText: obscure,
     inputFormatters: formatters,
     onChanged: onChanged,
-    style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
-    decoration: InputDecoration(
-      hintText: hint,
-      hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-      suffixIcon: trailing,
-      filled: true,
-      fillColor: AppColors.surface2,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
-      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
-      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-    ),
+    cursorColor: AppColors.evaGreen,
+    style: _sans(14),
+    decoration: _inputDecoration(hint: hint, trailing: trailing),
   );
 }
 
-/// A tappable dropdown-style box backed by a popup menu of [options].
-Widget _selectBox<T>({
-  required T? value,
-  required String placeholder,
-  required List<(T, String)> options,
-  required ValueChanged<T> onChanged,
-}) {
-  return Builder(builder: (context) {
-    final label = value == null ? placeholder : options.firstWhere((o) => o.$1 == value).$2;
-    return PopupMenuButton<T>(
-      onSelected: onChanged,
-      position: PopupMenuPosition.under,
-      color: AppColors.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      itemBuilder: (_) => [for (final o in options) PopupMenuItem(value: o.$1, child: Text(o.$2))],
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
-        decoration: BoxDecoration(
-          color: AppColors.surface2,
-          borderRadius: BorderRadius.circular(13),
-          border: Border.all(color: AppColors.line),
-        ),
-        child: Row(
-          children: [
-            Expanded(child: Text(label, style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: value == null ? AppColors.ink4 : AppColors.ink))),
-            const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
-          ],
-        ),
-      ),
-    );
-  });
+/// A tappable dropdown-style box backed by a popup menu of [options]
+/// (`.input` with a chevron; the menu is the prototype's `.selmenu`).
+Widget _selectBox<T>({required T? value, required String placeholder, required List<(T, String)> options, required ValueChanged<T> onChanged}) {
+  return Builder(
+    builder: (context) {
+      final label = value == null ? placeholder : options.firstWhere((o) => o.$1 == value).$2;
+      return LayoutBuilder(
+        builder: (context, box) {
+          return PopupMenuButton<T>(
+            onSelected: onChanged,
+            position: PopupMenuPosition.under,
+            offset: const Offset(0, 6),
+            color: AppColors.surface,
+            elevation: 10,
+            shadowColor: const Color(0x5509180E),
+            constraints: BoxConstraints(minWidth: box.maxWidth, maxWidth: box.maxWidth),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            itemBuilder: (_) => [
+              for (final o in options)
+                PopupMenuItem(
+                  value: o.$1,
+                  height: 44,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(o.$2, style: _sans(13.5, w: 600, color: o.$1 == value ? AppColors.evaGreenDark : AppColors.ink)),
+                      ),
+                      if (o.$1 == value) const Icon(Icons.check_rounded, size: 17, color: AppColors.evaGreenDeep),
+                    ],
+                  ),
+                ),
+            ],
+            child: Container(
+              height: 48,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.line, width: 1.5),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _sans(14, color: value == null ? AppColors.ink3 : AppColors.ink),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
 }
 
+/// `.btn.primary.block`: the sheet's main action, a gradient pill with a glow.
 Widget _primaryBar(BuildContext context, String label, {IconData? icon, VoidCallback? onTap}) {
   return Padding(
-    padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + MediaQuery.of(context).padding.bottom),
+    padding: const EdgeInsets.only(top: 14),
     child: SizedBox(
       width: double.infinity,
-      height: 54,
+      height: 48,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          gradient: AppColors.evaGradient,
-          borderRadius: BorderRadius.circular(15),
-          boxShadow: const [BoxShadow(color: Color(0x4D3DC838), blurRadius: 16, offset: Offset(0, 7))],
+          gradient: AppColors.buttonGradient,
+          borderRadius: BorderRadius.circular(999),
+          boxShadow: const [BoxShadow(color: Color(0x4D56C221), blurRadius: 18, offset: Offset(0, 8))],
         ),
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            borderRadius: BorderRadius.circular(15),
+            borderRadius: BorderRadius.circular(999),
             onTap: onTap ?? () => Navigator.of(context).maybePop(),
             child: Center(
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (icon != null) ...[Icon(icon, size: 19, color: Colors.white), const SizedBox(width: 8)],
-                  Text(label, style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: Colors.white)),
+                  if (icon != null) ...[Icon(icon, size: 18, color: Colors.white, shadows: _onGreen), const SizedBox(width: 8)],
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _sans(14, w: 700, color: Colors.white).copyWith(shadows: _onGreen),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -330,6 +464,100 @@ Widget _primaryBar(BuildContext context, String label, {IconData? icon, VoidCall
       ),
     ),
   );
+}
+
+/// `.card` on the page colour holding `kv` rows (the charges breakdown).
+/// Each row: (label, value, is-total).
+Widget _kvCard(List<(String, String, bool)> rows) {
+  return Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+    decoration: BoxDecoration(
+      color: AppColors.surface2,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: const Color(0xFFE9EFE6)),
+    ),
+    child: Column(
+      children: [
+        for (var i = 0; i < rows.length; i++)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            decoration: BoxDecoration(
+              border: i == rows.length - 1 ? null : const Border(bottom: BorderSide(color: AppColors.line2)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(rows[i].$1, style: rows[i].$3 ? _sans(14, w: 800) : _sans(13, color: AppColors.ink3)),
+                ),
+                const SizedBox(width: 12),
+                Text(rows[i].$2, textAlign: TextAlign.right, style: rows[i].$3 ? _sans(14, w: 800) : _sans(13, w: 700)),
+              ],
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+/// `.dropzone`: dashed, page-coloured; solid green once a file is chosen.
+class _DropZone extends StatelessWidget {
+  final String? fileName;
+  final VoidCallback onTap;
+  const _DropZone({required this.fileName, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final has = fileName != null;
+    final box = Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 84),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: has ? const Color(0xFFF5FBEE) : AppColors.surface2,
+        borderRadius: BorderRadius.circular(16),
+        border: has ? Border.all(color: AppColors.evaGreenDeep, width: 1.5) : null,
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(has ? Icons.description_outlined : Icons.file_upload_outlined, size: 22, color: has ? AppColors.ink : AppColors.ink3),
+          const SizedBox(height: 6),
+          Text(
+            fileName ?? 'Upload',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: has ? _sans(12.5, w: 700) : _sans(12.5, color: AppColors.ink3),
+          ),
+        ],
+      ),
+    );
+    return GestureDetector(
+      onTap: onTap,
+      child: has ? box : CustomPaint(foregroundPainter: _DashedRRectPainter(), child: box),
+    );
+  }
+}
+
+class _DashedRRectPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFC9D2C6)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    final path = Path()..addRRect(RRect.fromRectAndRadius((Offset.zero & size).deflate(0.75), const Radius.circular(16)));
+    for (final metric in path.computeMetrics()) {
+      var dist = 0.0;
+      while (dist < metric.length) {
+        canvas.drawPath(metric.extractPath(dist, dist + 5), paint);
+        dist += 9;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 // ---------------------------------------------------------------------------
@@ -348,7 +576,13 @@ String _grp(num n) {
   return (n < 0 ? '-' : '') + b.toString().split('').reversed.join();
 }
 
-String _inr(num v, {bool dec = false}) => dec ? '₹ ${v.toStringAsFixed(2)}' : '₹ ${_grp(v)}';
+String _inr(num v, {bool dec = false}) {
+  if (!dec) return '₹ ${_grp(v)}';
+  // Two decimals with Indian grouping: 1047.5 → "₹ 1,047.50".
+  final fixed = v.abs().toStringAsFixed(2);
+  final whole = num.parse(fixed.substring(0, fixed.length - 3));
+  return '₹ ${v < 0 ? '-' : ''}${_grp(whole)}${fixed.substring(fixed.length - 3)}';
+}
 
 const double _kMinRecharge = 3000;
 
@@ -370,9 +604,7 @@ Future<void> runPaymentSuccess(
     context: context,
     barrierDismissible: false,
     barrierColor: const Color(0x99000000),
-    builder: (_) => _SuccessOverlay(
-      procT: procT, procS: procS, okT: okT, okS: okS, onSucceed: onSucceed,
-    ),
+    builder: (_) => _SuccessOverlay(procT: procT, procS: procS, okT: okT, okS: okS, onSucceed: onSucceed),
   );
   toast(toastMsg);
 }
@@ -403,31 +635,46 @@ class _SuccessOverlayState extends State<_SuccessOverlay> {
 
   @override
   Widget build(BuildContext context) {
+    // The prototype's payment result: a white dialog card, a tinted round
+    // check, the title in the heading font.
     return Center(
-      child: Container(
-        width: 280,
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 30),
-        decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(22), boxShadow: AppColors.shadowMd),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (!_done)
-              const SizedBox(width: 52, height: 52, child: CircularProgressIndicator(strokeWidth: 4, color: AppColors.evaGreen))
-            else
-              Container(
-                width: 56,
-                height: 56,
-                alignment: Alignment.center,
-                decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
-                child: const Icon(Icons.check_rounded, size: 32, color: Colors.white),
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          width: 300,
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 28),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: const [BoxShadow(color: Color(0x4D09180E), blurRadius: 60, offset: Offset(0, 24))],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!_done)
+                const SizedBox(width: 52, height: 52, child: CircularProgressIndicator(strokeWidth: 4, color: AppColors.evaGreen))
+              else
+                Container(
+                  width: 72,
+                  height: 72,
+                  alignment: Alignment.center,
+                  decoration: const BoxDecoration(color: AppColors.evaGreen50, shape: BoxShape.circle),
+                  child: const Icon(Icons.check_rounded, size: 30, color: AppColors.evaGreenDeep),
+                ),
+              const SizedBox(height: 14),
+              Text(
+                _done ? widget.okT : widget.procT,
+                textAlign: TextAlign.center,
+                style: AppText.display(size: 21, weight: FontWeight.w700, letterSpacing: -0.4),
               ),
-            const SizedBox(height: 18),
-            Text(_done ? widget.okT : widget.procT,
-                textAlign: TextAlign.center, style: AppText.poppins(size: 16.5, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 6),
-            Text(_done ? widget.okS : widget.procS,
-                textAlign: TextAlign.center, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3, height: 1.4)),
-          ],
+              const SizedBox(height: 6),
+              Text(
+                _done ? widget.okS : widget.procS,
+                textAlign: TextAlign.center,
+                style: _sans(12.5, color: AppColors.ink3, height: 1.4),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -454,11 +701,7 @@ enum _PayKind { online, bank }
 
 /// [onCredit] is called with the amount credited to the wallet on success;
 /// [toast] surfaces feedback that must outlive the sheet.
-Future<void> showAddFundSheet(
-  BuildContext context, {
-  required void Function(double credited) onCredit,
-  required void Function(String) toast,
-}) =>
+Future<void> showAddFundSheet(BuildContext context, {required void Function(double credited) onCredit, required void Function(String) toast}) =>
     showAppSheet(context, _AddFundSheet(onCredit: onCredit, toast: toast));
 
 class _AddFundSheet extends StatefulWidget {
@@ -497,7 +740,6 @@ class _AddFundSheetState extends State<_AddFundSheet> {
         _sheetHeader(context, icon: Icons.account_balance_wallet_outlined, title: 'Add Fund'),
         Flexible(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -505,10 +747,7 @@ class _AddFundSheetState extends State<_AddFundSheet> {
                 _selectBox<_PayKind>(
                   value: _kind,
                   placeholder: '',
-                  options: const [
-                    (_PayKind.online, 'Online Payment - UPI, Cards, NetBanking'),
-                    (_PayKind.bank, 'Bank Transaction'),
-                  ],
+                  options: const [(_PayKind.online, 'Online Payment - UPI, Cards, NetBanking'), (_PayKind.bank, 'Bank Transaction')],
                   onChanged: (k) => setState(() => _kind = k),
                 ),
                 _fieldLabel('Amount'),
@@ -529,16 +768,6 @@ class _AddFundSheetState extends State<_AddFundSheet> {
     );
   }
 
-  Widget _row(String k, String v, {bool strong = false}) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        child: Row(
-          children: [
-            Expanded(child: Text(k, style: AppText.poppins(size: 13.5, weight: strong ? FontWeight.w800 : FontWeight.w600, color: strong ? AppColors.ink : AppColors.ink2))),
-            Text(v, style: AppText.poppins(size: strong ? 16 : 13.5, weight: FontWeight.w800, color: strong ? AppColors.evaGreenDeep : AppColors.ink)),
-          ],
-        ),
-      );
-
   List<Widget> _online() {
     final a = _amt;
     // Web calculateCharges('online'): GST is 18% of (amount + gateway charge),
@@ -548,17 +777,14 @@ class _AddFundSheetState extends State<_AddFundSheet> {
     final tc = gw + gst;
     final pay = a + tc;
     return [
-      const SizedBox(height: 8),
-      _row('Gateway Charges (2.5%)', _inr(gw, dec: true)),
-      const Divider(height: 1, color: AppColors.line),
-      _row('GST (18% on Charges)', _inr(gst, dec: true)),
-      const Divider(height: 1, color: AppColors.line),
-      _row('Total charges', _inr(tc, dec: true)),
-      const Divider(height: 1, color: AppColors.line),
-      _row('Wallet amount', _inr(a)),
-      const Divider(height: 1.5, color: AppColors.ink4),
-      _row('Total amount to pay', _inr(pay, dec: true), strong: true),
-      const SizedBox(height: 8),
+      const SizedBox(height: 14),
+      _kvCard([
+        ('Gateway Charges (2.5%)', _inr(gw, dec: true), false),
+        ('GST (18% on Charges)', _inr(gst, dec: true), false),
+        ('Total charges', _inr(tc, dec: true), false),
+        ('Wallet amount', _inr(a, dec: true), false),
+        ('Total amount to pay', _inr(pay, dec: true), true),
+      ]),
     ];
   }
 
@@ -600,40 +826,17 @@ class _AddFundSheetState extends State<_AddFundSheet> {
         onChanged: (v) => setState(() => _account = v),
       ),
       _fieldLabel('Upload Challan'),
-      InkWell(
-        borderRadius: BorderRadius.circular(13),
-        onTap: _pickChallanFile,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 18),
-          decoration: BoxDecoration(
-            color: AppColors.evaGreen50,
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(color: AppColors.evaGreen200),
-          ),
-          child: Center(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(_challanBytes != null ? Icons.description_rounded : Icons.file_upload_outlined, size: 18, color: AppColors.evaGreenDeep),
-                const SizedBox(width: 8),
-                Flexible(child: Text(_challanName ?? 'Upload', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep))),
-              ],
-            ),
-          ),
-        ),
+      _DropZone(fileName: _challanBytes != null ? (_challanName ?? 'Upload') : null, onTap: _pickChallanFile),
+      Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text('Allowed jpg, png and pdf. Max size of 2 MB', style: _sans(11, color: AppColors.ink3)),
       ),
-      const Padding(
-        padding: EdgeInsets.only(top: 6),
-        child: Text('Allowed jpg, png and pdf. Max size of 2 MB', style: TextStyle(fontSize: 11, color: AppColors.ink4)),
-      ),
-      const SizedBox(height: 10),
-      _row('GST (18% on Charges)', _inr(g, dec: true)),
-      const Divider(height: 1, color: AppColors.line),
-      _row('Total Deduction', _inr(td, dec: true)),
-      const Divider(height: 1.5, color: AppColors.ink4),
-      _row('Wallet Amount', _inr(wal, dec: true), strong: true),
-      const SizedBox(height: 8),
+      const SizedBox(height: 14),
+      _kvCard([
+        ('GST (18% on Charges)', _inr(g, dec: true), false),
+        ('Total Deduction', _inr(td, dec: true), false),
+        ('Wallet Amount', _inr(wal, dec: true), true),
+      ]),
     ];
   }
 
@@ -658,9 +861,7 @@ class _AddFundSheetState extends State<_AddFundSheet> {
         final pageContext = navigator.context;
         navigator.pop();
         final opened = await openGatewayInApp(pageContext, html, title: 'Add Fund');
-        widget.toast(opened
-            ? 'Payment window closed'
-            : 'Could not open the payment page. Please try again.');
+        widget.toast(opened ? 'Payment window closed' : 'Could not open the payment page. Please try again.');
       } catch (_) {
         if (mounted) {
           setState(() => _busy = false);
@@ -709,21 +910,12 @@ class _AddFundSheetState extends State<_AddFundSheet> {
 
   Future<void> _pickChallanDate() async {
     final now = DateTime.now();
-    final d = await showDatePicker(
-      context: context,
-      initialDate: _challanDate ?? now,
-      firstDate: DateTime(now.year - 2),
-      lastDate: now,
-    );
+    final d = await showDatePicker(context: context, initialDate: _challanDate ?? now, firstDate: DateTime(now.year - 2), lastDate: now);
     if (d != null) setState(() => _challanDate = d);
   }
 
   Future<void> _pickChallanFile() async {
-    final res = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['jpg', 'jpeg', 'png', 'pdf'],
-      withData: true,
-    );
+    final res = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['jpg', 'jpeg', 'png', 'pdf'], withData: true);
     if (res == null || res.files.isEmpty) return;
     final f = res.files.first;
     if (f.size > 2 * 1024 * 1024) {
@@ -737,16 +929,27 @@ class _AddFundSheetState extends State<_AddFundSheet> {
     });
   }
 
-  static String _fmtDmy(DateTime d) =>
-      '${d.day.toString().padLeft(2, '0')}-${d.month.toString().padLeft(2, '0')}-${d.year}';
+  static String _fmtDmy(DateTime d) => '${d.day.toString().padLeft(2, '0')}-${d.month.toString().padLeft(2, '0')}-${d.year}';
 }
 
 // ---------------------------------------------------------------------------
 // Payment gateway
 // ---------------------------------------------------------------------------
 
-const _upiApps = [('gpay', 'GPay', Color(0xFF4285F4)), ('phonepe', 'PhonePe', Color(0xFF5F259F)), ('paytm', 'Paytm', Color(0xFF012E58)), ('bhim', 'BHIM', Color(0xFFE2761B))];
-const _netBanks = [('hdfc', 'HDFC', Color(0xFF004C8F)), ('icici', 'ICICI', Color(0xFFAE282E)), ('sbi', 'SBI', Color(0xFF22409A)), ('axis', 'Axis', Color(0xFF97144D)), ('kotak', 'Kotak', Color(0xFFED1C24)), ('yes', 'Yes Bank', Color(0xFF00518F))];
+const _upiApps = [
+  ('gpay', 'GPay', Color(0xFF4285F4)),
+  ('phonepe', 'PhonePe', Color(0xFF5F259F)),
+  ('paytm', 'Paytm', Color(0xFF012E58)),
+  ('bhim', 'BHIM', Color(0xFFE2761B)),
+];
+const _netBanks = [
+  ('hdfc', 'HDFC', Color(0xFF004C8F)),
+  ('icici', 'ICICI', Color(0xFFAE282E)),
+  ('sbi', 'SBI', Color(0xFF22409A)),
+  ('axis', 'Axis', Color(0xFF97144D)),
+  ('kotak', 'Kotak', Color(0xFFED1C24)),
+  ('yes', 'Yes Bank', Color(0xFF00518F)),
+];
 
 bool _luhn(String s) {
   int sum = 0;
@@ -781,8 +984,10 @@ Future<void> showPaymentSheet(
   String headNm = 'AskEva Technologies',
   String headSub = 'Wallet recharge',
   String totalLabel = 'Total payable',
-}) =>
-    showAppSheet(context, _PaymentSheet(amount: amount, onCredit: onCredit, toast: toast, charge: charge, headNm: headNm, headSub: headSub, totalLabel: totalLabel));
+}) => showAppSheet(
+  context,
+  _PaymentSheet(amount: amount, onCredit: onCredit, toast: toast, charge: charge, headNm: headNm, headSub: headSub, totalLabel: totalLabel),
+);
 
 class _PaymentSheet extends StatefulWidget {
   final double amount;
@@ -836,33 +1041,28 @@ class _PaymentSheetState extends State<_PaymentSheet> {
           context,
           icon: Icons.payment_rounded,
           title: 'Payment',
-          leading: Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: InkWell(
-              onTap: () => Navigator.of(context).maybePop(),
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                width: 32, height: 32, alignment: Alignment.center,
-                decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(10)),
-                child: const Icon(Icons.chevron_left_rounded, size: 22, color: AppColors.ink2),
-              ),
-            ),
-          ),
+          leading: _CloseButton(icon: Icons.chevron_left_rounded, onTap: () => Navigator.of(context).maybePop()),
         ),
         Flexible(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+            padding: EdgeInsets.zero,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const SizedBox(height: 6),
                 Container(
                   padding: const EdgeInsets.all(15),
-                  decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.evaGreen200)),
+                  decoration: BoxDecoration(
+                    color: AppColors.evaGreen50,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.evaGreen200),
+                  ),
                   child: Row(
                     children: [
                       Container(
-                        width: 38, height: 38, alignment: Alignment.center,
+                        width: 38,
+                        height: 38,
+                        alignment: Alignment.center,
                         decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
                         child: const Icon(Icons.account_balance_wallet_rounded, size: 19, color: AppColors.evaGreenDeep),
                       ),
@@ -871,29 +1071,50 @@ class _PaymentSheetState extends State<_PaymentSheet> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(widget.headNm, style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
+                            Text(
+                              widget.headNm,
+                              style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
+                            ),
                             const SizedBox(height: 2),
-                            Text(widget.headSub, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
+                            Text(
+                              widget.headSub,
+                              style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
+                            ),
                           ],
                         ),
                       ),
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          Text(amt, style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
+                          Text(
+                            amt,
+                            style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
+                          ),
                           const SizedBox(height: 2),
-                          Text(widget.totalLabel, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                          Text(
+                            widget.totalLabel,
+                            style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                          ),
                         ],
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 18),
-                Text('Choose payment method', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
+                Text(
+                  'Choose payment method',
+                  style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3),
+                ),
                 const SizedBox(height: 10),
                 _method(id: 'upi', icon: Icons.smartphone_rounded, title: 'UPI', subtitle: 'GPay, PhonePe, Paytm, BHIM', body: _upiBody()),
                 const SizedBox(height: 10),
-                _method(id: 'card', icon: Icons.credit_card_rounded, title: 'Credit / Debit Card', subtitle: 'Visa, Mastercard, RuPay, Amex', body: _cardBody()),
+                _method(
+                  id: 'card',
+                  icon: Icons.credit_card_rounded,
+                  title: 'Credit / Debit Card',
+                  subtitle: 'Visa, Mastercard, RuPay, Amex',
+                  body: _cardBody(),
+                ),
                 const SizedBox(height: 10),
                 _method(id: 'bank', icon: Icons.account_balance_rounded, title: 'Net Banking', subtitle: 'All major banks supported', body: _bankBody()),
                 const SizedBox(height: 16),
@@ -903,7 +1124,10 @@ class _PaymentSheetState extends State<_PaymentSheet> {
                     children: [
                       const Icon(Icons.lock_outline_rounded, size: 13, color: AppColors.ink4),
                       const SizedBox(width: 6),
-                      Text('256-bit secured payment', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink4)),
+                      Text(
+                        '256-bit secured payment',
+                        style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink4),
+                      ),
                     ],
                   ),
                 ),
@@ -936,7 +1160,9 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             Row(
               children: [
                 Container(
-                  width: 36, height: 36, alignment: Alignment.center,
+                  width: 36,
+                  height: 36,
+                  alignment: Alignment.center,
                   decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(9)),
                   child: Icon(icon, size: 18, color: AppColors.ink2),
                 ),
@@ -945,9 +1171,15 @@ class _PaymentSheetState extends State<_PaymentSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(title, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                      Text(
+                        title,
+                        style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                      ),
                       const SizedBox(height: 1),
-                      Text(subtitle, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                      Text(
+                        subtitle,
+                        style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                      ),
                     ],
                   ),
                 ),
@@ -980,9 +1212,21 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             ),
             child: Column(
               children: [
-                Container(width: 30, height: 30, alignment: Alignment.center, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(8)), child: Text(name[0], style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white))),
+                Container(
+                  width: 30,
+                  height: 30,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(8)),
+                  child: Text(
+                    name[0],
+                    style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white),
+                  ),
+                ),
                 const SizedBox(height: 6),
-                Text(name, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2)),
+                Text(
+                  name,
+                  style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2),
+                ),
               ],
             ),
           ),
@@ -997,42 +1241,80 @@ class _PaymentSheetState extends State<_PaymentSheet> {
         Row(
           children: [
             const Expanded(child: Divider(color: AppColors.line)),
-            Padding(padding: const EdgeInsets.symmetric(horizontal: 10), child: Text('OR PAY USING UPI ID', style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.ink4, letterSpacing: 0.5))),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Text(
+                'OR PAY USING UPI ID',
+                style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.ink4, letterSpacing: 0.5),
+              ),
+            ),
             const Expanded(child: Divider(color: AppColors.line)),
           ],
         ),
         const SizedBox(height: 12),
-        _boxInput(controller: _vpa, hint: 'yourname@bank', onChanged: (v) {
-          if (v.isNotEmpty && _upiApp.isNotEmpty) setState(() => _upiApp = '');
-        }),
+        _boxInput(
+          controller: _vpa,
+          hint: 'yourname@bank',
+          onChanged: (v) {
+            if (v.isNotEmpty && _upiApp.isNotEmpty) setState(() => _upiApp = '');
+          },
+        ),
       ],
     );
   }
 
   Widget _cardBody() => Column(
+    children: [
+      _boxInput(
+        controller: _cardNum,
+        hint: '1234 5678 9012 3456',
+        keyboard: TextInputType.number,
+        trailing: _brand.isEmpty
+            ? null
+            : Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Center(
+                  widthFactor: 1,
+                  child: Text(
+                    _brand,
+                    style: AppText.poppins(size: 11, weight: FontWeight.w800, color: AppColors.ink3),
+                  ),
+                ),
+              ),
+        formatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(19), _CardNumberFormatter()],
+        onChanged: (v) {
+          final raw = v.replaceAll(' ', '');
+          final b = _cardBrand(raw);
+          if (b != _brand) setState(() => _brand = b);
+        },
+      ),
+      const SizedBox(height: 10),
+      Row(
         children: [
-          _boxInput(
-            controller: _cardNum,
-            hint: '1234 5678 9012 3456',
-            keyboard: TextInputType.number,
-            trailing: _brand.isEmpty ? null : Padding(padding: const EdgeInsets.only(right: 12), child: Center(widthFactor: 1, child: Text(_brand, style: AppText.poppins(size: 11, weight: FontWeight.w800, color: AppColors.ink3)))),
-            formatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(19), _CardNumberFormatter()],
-            onChanged: (v) {
-              final raw = v.replaceAll(' ', '');
-              final b = _cardBrand(raw);
-              if (b != _brand) setState(() => _brand = b);
-            },
+          Expanded(
+            child: _boxInput(
+              controller: _exp,
+              hint: 'MM / YY',
+              keyboard: TextInputType.number,
+              formatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(4), _ExpiryFormatter()],
+            ),
           ),
-          const SizedBox(height: 10),
-          Row(children: [
-            Expanded(child: _boxInput(controller: _exp, hint: 'MM / YY', keyboard: TextInputType.number, formatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(4), _ExpiryFormatter()])),
-            const SizedBox(width: 10),
-            Expanded(child: _boxInput(controller: _cvv, hint: 'CVV', obscure: true, keyboard: TextInputType.number, formatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(4)])),
-          ]),
-          const SizedBox(height: 10),
-          _boxInput(controller: _name, hint: 'Name on card'),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _boxInput(
+              controller: _cvv,
+              hint: 'CVV',
+              obscure: true,
+              keyboard: TextInputType.number,
+              formatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(4)],
+            ),
+          ),
         ],
-      );
+      ),
+      const SizedBox(height: 10),
+      _boxInput(controller: _name, hint: 'Name on card'),
+    ],
+  );
 
   Widget _bankBody() {
     return Column(
@@ -1057,9 +1339,25 @@ class _PaymentSheetState extends State<_PaymentSheet> {
                   ),
                   child: Row(
                     children: [
-                      Container(width: 24, height: 24, alignment: Alignment.center, decoration: BoxDecoration(color: b.$3, borderRadius: BorderRadius.circular(6)), child: Text(b.$2[0], style: AppText.poppins(size: 12, weight: FontWeight.w800, color: Colors.white))),
+                      Container(
+                        width: 24,
+                        height: 24,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(color: b.$3, borderRadius: BorderRadius.circular(6)),
+                        child: Text(
+                          b.$2[0],
+                          style: AppText.poppins(size: 12, weight: FontWeight.w800, color: Colors.white),
+                        ),
+                      ),
                       const SizedBox(width: 7),
-                      Expanded(child: Text(b.$2, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
+                      Expanded(
+                        child: Text(
+                          b.$2,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -1070,7 +1368,14 @@ class _PaymentSheetState extends State<_PaymentSheet> {
         _selectBox<String>(
           value: null,
           placeholder: 'Select another bank…',
-          options: const [('bob', 'Bank of Baroda'), ('pnb', 'Punjab National Bank'), ('idfc', 'IDFC First Bank'), ('indus', 'IndusInd Bank'), ('federal', 'Federal Bank'), ('rbl', 'RBL Bank')],
+          options: const [
+            ('bob', 'Bank of Baroda'),
+            ('pnb', 'Punjab National Bank'),
+            ('idfc', 'IDFC First Bank'),
+            ('indus', 'IndusInd Bank'),
+            ('federal', 'Federal Bank'),
+            ('rbl', 'RBL Bank'),
+          ],
           onChanged: (v) => setState(() => _bankSel = v),
         ),
       ],
@@ -1149,7 +1454,10 @@ class _CardNumberFormatter extends TextInputFormatter {
       b.write(digits[i]);
     }
     final t = b.toString();
-    return TextEditingValue(text: t, selection: TextSelection.collapsed(offset: t.length));
+    return TextEditingValue(
+      text: t,
+      selection: TextSelection.collapsed(offset: t.length),
+    );
   }
 }
 
@@ -1158,7 +1466,10 @@ class _ExpiryFormatter extends TextInputFormatter {
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
     final d = newValue.text.replaceAll(RegExp(r'\D'), '');
     final t = d.length > 2 ? '${d.substring(0, 2)} / ${d.substring(2)}' : d;
-    return TextEditingValue(text: t, selection: TextSelection.collapsed(offset: t.length));
+    return TextEditingValue(
+      text: t,
+      selection: TextSelection.collapsed(offset: t.length),
+    );
   }
 }
 
@@ -1173,8 +1484,20 @@ class PlanInfo {
 }
 
 const Map<String, PlanInfo> kCatalog = {
-  'ecommerce': PlanInfo('ecommerce', 'Ecommerce', 1999, 2, 'Our most complete plan — unlimited agents, every feature and priority support for serious online stores.'),
-  'enterprise': PlanInfo('enterprise', 'Enterprise', 1199, 1, 'Core automation, APIs and catalog messaging for growing teams. Upgrade to Ecommerce for unlimited scale.'),
+  'ecommerce': PlanInfo(
+    'ecommerce',
+    'Ecommerce',
+    1999,
+    2,
+    'Our most complete plan — unlimited agents, every feature and priority support for serious online stores.',
+  ),
+  'enterprise': PlanInfo(
+    'enterprise',
+    'Enterprise',
+    1199,
+    1,
+    'Core automation, APIs and catalog messaging for growing teams. Upgrade to Ecommerce for unlimited scale.',
+  ),
 };
 const List<String> _planOrder = ['ecommerce', 'enterprise'];
 
@@ -1229,7 +1552,7 @@ class _RenewSheetState extends State<_RenewSheet> {
         _sheetHeader(context, icon: Icons.autorenew_rounded, title: 'Renew Plan'),
         Flexible(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+            padding: const EdgeInsets.only(top: 8, bottom: 4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1246,56 +1569,84 @@ class _RenewSheetState extends State<_RenewSheet> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Total payable', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
+                            Text(
+                              'Total payable',
+                              style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
+                            ),
                             const SizedBox(height: 3),
-                            Text('New expiry · ${_fmtDate(newExp)}', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                            Text(
+                              'New expiry · ${_fmtDate(newExp)}',
+                              style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                            ),
                           ],
                         ),
                       ),
-                      Text(_inr(total), style: AppText.poppins(size: 19, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
+                      Text(
+                        _inr(total),
+                        style: AppText.poppins(size: 19, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
+                      ),
                     ],
                   ),
                 ),
                 _fieldLabel('Payment Method'),
-                Row(children: [
-                  Expanded(child: _payMethod('wallet', Icons.account_balance_wallet_rounded, 'Wallet', 'Use AskEva balance')),
-                  const SizedBox(width: 10),
-                  Expanded(child: _payMethod('online', Icons.credit_card_rounded, 'Online Payment', 'Card / Netbanking')),
-                ]),
+                Row(
+                  children: [
+                    Expanded(child: _payMethod('wallet', Icons.account_balance_wallet_rounded, 'Wallet', 'Use AskEva balance')),
+                    const SizedBox(width: 10),
+                    Expanded(child: _payMethod('online', Icons.credit_card_rounded, 'Online Payment', 'Card / Netbanking')),
+                  ],
+                ),
                 const SizedBox(height: 6),
               ],
             ),
           ),
         ),
-        _primaryBar(context, 'Pay ${_inr(total)} & Renew', icon: Icons.lock_outline_rounded, onTap: () async {
-          try {
-            await AppScope.of(context).auth.fetchProfile();
-            await AppScope.of(context).auth.fetchUserPlan();
-          } catch (_) {}
-          if (!context.mounted) return;
-          Navigator.of(context).pop();
-          widget.toast('${widget.plan.name} renewed · $_months months');
-        }),
+        _primaryBar(
+          context,
+          'Pay ${_inr(total)} & Renew',
+          icon: Icons.lock_outline_rounded,
+          onTap: () async {
+            try {
+              await AppScope.of(context).auth.fetchProfile();
+              await AppScope.of(context).auth.fetchUserPlan();
+            } catch (_) {}
+            if (!context.mounted) return;
+            Navigator.of(context).pop();
+            widget.toast('${widget.plan.name} renewed · $_months months');
+          },
+        ),
       ],
     );
   }
 
   Widget _renewHead(String t, String s) => Row(
-        children: [
-          Container(width: 38, height: 38, alignment: Alignment.center, decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(11)), child: const Icon(Icons.autorenew_rounded, size: 19, color: AppColors.evaGreenDeep)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(t, style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-                const SizedBox(height: 2),
-                Text(s, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3, height: 1.35)),
-              ],
+    children: [
+      Container(
+        width: 38,
+        height: 38,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(11)),
+        child: const Icon(Icons.autorenew_rounded, size: 19, color: AppColors.evaGreenDeep),
+      ),
+      const SizedBox(width: 12),
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              t,
+              style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
             ),
-          ),
-        ],
-      );
+            const SizedBox(height: 2),
+            Text(
+              s,
+              style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3, height: 1.35),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
 
   Widget _termRow((int, String, double) t) {
     final sel = _months == t.$1;
@@ -1315,8 +1666,12 @@ class _RenewSheetState extends State<_RenewSheet> {
         child: Row(
           children: [
             Container(
-              width: 20, height: 20,
-              decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: sel ? AppColors.evaGreen : AppColors.ink4, width: 2)),
+              width: 20,
+              height: 20,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: sel ? AppColors.evaGreen : AppColors.ink4, width: 2),
+              ),
               child: sel ? const Center(child: CircleAvatar(radius: 5, backgroundColor: AppColors.evaGreen)) : null,
             ),
             const SizedBox(width: 12),
@@ -1324,17 +1679,30 @@ class _RenewSheetState extends State<_RenewSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(t.$2, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                  Text(
+                    t.$2,
+                    style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                  ),
                   const SizedBox(height: 2),
-                  Text('${_inr(per)}/mo${t.$3 > 0 ? ' · save ${(t.$3 * 100).round()}%' : ''}', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
+                  Text(
+                    '${_inr(per)}/mo${t.$3 > 0 ? ' · save ${(t.$3 * 100).round()}%' : ''}',
+                    style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                  ),
                 ],
               ),
             ),
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text(_inr(price), style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-                if (save > 0) Text('save ${_inr(save)}', style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                Text(
+                  _inr(price),
+                  style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
+                ),
+                if (save > 0)
+                  Text(
+                    'save ${_inr(save)}',
+                    style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
+                  ),
               ],
             ),
           ],
@@ -1362,8 +1730,14 @@ class _RenewSheetState extends State<_RenewSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink)),
-                  Text(sub, style: AppText.poppins(size: 10, weight: FontWeight.w600, color: AppColors.ink3)),
+                  Text(
+                    title,
+                    style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink),
+                  ),
+                  Text(
+                    sub,
+                    style: AppText.poppins(size: 10, weight: FontWeight.w600, color: AppColors.ink3),
+                  ),
                 ],
               ),
             ),
@@ -1397,20 +1771,25 @@ class _UpgradeSheet extends StatelessWidget {
         _sheetHeader(context, icon: Icons.rocket_launch_rounded, title: 'Compare Plans'),
         Flexible(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+            padding: const EdgeInsets.only(top: 8, bottom: 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
                     for (final id in _planOrder) ...[
-                      Expanded(child: _planCard(context, kCatalog[id]!, isCur: id == current.id, isTgt: id == target)),
+                      Expanded(
+                        child: _planCard(context, kCatalog[id]!, isCur: id == current.id, isTgt: id == target),
+                      ),
                       if (id != _planOrder.last) const SizedBox(width: 10),
                     ],
                   ],
                 ),
                 const SizedBox(height: 20),
-                Text('Full feature comparison', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                Text(
+                  'Full feature comparison',
+                  style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                ),
                 const SizedBox(height: 10),
                 _cmpHeader(),
                 for (final f in _features) _cmpRow(f),
@@ -1433,32 +1812,54 @@ class _UpgradeSheet extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (isCur)
-            _ribbon('Current Plan', AppColors.ink3)
-          else if (isTgt)
-            _ribbon('Switch to', AppColors.evaGreenDeep),
+          if (isCur) _ribbon('Current Plan', AppColors.ink3) else if (isTgt) _ribbon('Switch to', AppColors.evaGreenDeep),
           const SizedBox(height: 8),
-          Text(p.name, style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+          Text(
+            p.name,
+            style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink),
+          ),
           const SizedBox(height: 2),
-          Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Text(_inr(p.monthly), style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
-            Text('/mo', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink4)),
-          ]),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                _inr(p.monthly),
+                style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
+              ),
+              Text(
+                '/mo',
+                style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink4),
+              ),
+            ],
+          ),
           const SizedBox(height: 6),
-          Text(p.tagline, style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink3, height: 1.35)),
+          Text(
+            p.tagline,
+            style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink3, height: 1.35),
+          ),
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
             child: isCur
-                ? OutlinedButton(onPressed: null, style: OutlinedButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11))), child: const Text('Your plan'))
+                ? OutlinedButton(
+                    onPressed: null,
+                    style: OutlinedButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11))),
+                    child: const Text('Your plan'),
+                  )
                 : FilledButton(
                     onPressed: () {
                       Navigator.of(context).pop();
                       final up = p.tier > current.tier;
                       showAppSheet(context, _SwitchSheet(from: current, to: p, isUpgrade: up, toast: toast));
                     },
-                    style: FilledButton.styleFrom(backgroundColor: AppColors.evaGreen, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11))),
-                    child: Text('${p.tier > current.tier ? 'Upgrade' : 'Switch'} to ${p.name}', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white)),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.evaGreen,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                    ),
+                    child: Text(
+                      '${p.tier > current.tier ? 'Upgrade' : 'Switch'} to ${p.name}',
+                      style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white),
+                    ),
                   ),
           ),
         ],
@@ -1467,36 +1868,68 @@ class _UpgradeSheet extends StatelessWidget {
   }
 
   Widget _ribbon(String t, Color c) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(color: c.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(6)),
-        child: Text(t, style: AppText.poppins(size: 10, weight: FontWeight.w800, color: c)),
-      );
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(color: c.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(6)),
+    child: Text(
+      t,
+      style: AppText.poppins(size: 10, weight: FontWeight.w800, color: c),
+    ),
+  );
 
   Widget _cmpHeader() => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Row(children: [
-          const Expanded(flex: 4, child: Text('Feature', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.ink3, fontSize: 11))),
-          for (final id in _planOrder)
-            Expanded(flex: 2, child: Text(kCatalog[id]!.name, textAlign: TextAlign.center, style: AppText.poppins(size: 11, weight: FontWeight.w800, color: id == current.id ? AppColors.ink3 : AppColors.evaGreenDeep))),
-        ]),
-      );
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    child: Row(
+      children: [
+        const Expanded(
+          flex: 4,
+          child: Text(
+            'Feature',
+            style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.ink3, fontSize: 11),
+          ),
+        ),
+        for (final id in _planOrder)
+          Expanded(
+            flex: 2,
+            child: Text(
+              kCatalog[id]!.name,
+              textAlign: TextAlign.center,
+              style: AppText.poppins(size: 11, weight: FontWeight.w800, color: id == current.id ? AppColors.ink3 : AppColors.evaGreenDeep),
+            ),
+          ),
+      ],
+    ),
+  );
 
   Widget _cmpRow((String, Object, Object) f) {
     Widget cell(Object v) {
       if (v is bool) {
         return Icon(v ? Icons.check_rounded : Icons.close_rounded, size: 16, color: v ? AppColors.evaGreenDeep : AppColors.ink4);
       }
-      return Text('$v', textAlign: TextAlign.center, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2));
+      return Text(
+        '$v',
+        textAlign: TextAlign.center,
+        style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink2),
+      );
     }
 
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 9),
-      decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.line))),
-      child: Row(children: [
-        Expanded(flex: 4, child: Text(f.$1, style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink))),
-        Expanded(flex: 2, child: Center(child: cell(f.$2))),
-        Expanded(flex: 2, child: Center(child: cell(f.$3))),
-      ]),
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AppColors.line)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 4,
+            child: Text(
+              f.$1,
+              style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink),
+            ),
+          ),
+          Expanded(flex: 2, child: Center(child: cell(f.$2))),
+          Expanded(flex: 2, child: Center(child: cell(f.$3))),
+        ],
+      ),
     );
   }
 }
@@ -1529,14 +1962,19 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         _sheetHeader(context, icon: Icons.rocket_launch_rounded, title: 'Change Plan'),
         Flexible(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+            padding: const EdgeInsets.only(top: 8, bottom: 4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${widget.from.name} → ${widget.to.name}', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
+                Text(
+                  '${widget.from.name} → ${widget.to.name}',
+                  style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink),
+                ),
                 const SizedBox(height: 3),
-                Text('Pick a term for ${widget.to.name}. Unused time on your ${widget.from.name} plan is adjusted automatically.',
-                    style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3, height: 1.35)),
+                Text(
+                  'Pick a term for ${widget.to.name}. Unused time on your ${widget.from.name} plan is adjusted automatically.',
+                  style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3, height: 1.35),
+                ),
                 const SizedBox(height: 12),
                 for (final t in _terms) _termPick(t),
                 const SizedBox(height: 8),
@@ -1546,26 +1984,45 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                 Container(
                   padding: const EdgeInsets.all(15),
                   decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(14)),
-                  child: Row(children: [
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text('Amount payable', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                        const SizedBox(height: 3),
-                        Text('New expiry · ${_fmtDate(newExp)}', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                      ]),
-                    ),
-                    Text(_inr(payable), style: AppText.poppins(size: 19, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
-                  ]),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Amount payable',
+                              style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              'New expiry · ${_fmtDate(newExp)}',
+                              style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        _inr(payable),
+                        style: AppText.poppins(size: 19, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 6),
               ],
             ),
           ),
         ),
-        _primaryBar(context, 'Pay ${_inr(payable)} & ${widget.isUpgrade ? 'Upgrade' : 'Switch'}', icon: Icons.lock_outline_rounded, onTap: () {
-          Navigator.of(context).pop();
-          widget.toast('Switched to ${widget.to.name} · paid ${_inr(payable)}');
-        }),
+        _primaryBar(
+          context,
+          'Pay ${_inr(payable)} & ${widget.isUpgrade ? 'Upgrade' : 'Switch'}',
+          icon: Icons.lock_outline_rounded,
+          onTap: () {
+            Navigator.of(context).pop();
+            widget.toast('Switched to ${widget.to.name} · paid ${_inr(payable)}');
+          },
+        ),
       ],
     );
   }
@@ -1584,32 +2041,60 @@ class _SwitchSheetState extends State<_SwitchSheet> {
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: sel ? AppColors.evaGreen : AppColors.line, width: sel ? 1.6 : 1),
         ),
-        child: Row(children: [
-          Container(
-            width: 20, height: 20,
-            decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: sel ? AppColors.evaGreen : AppColors.ink4, width: 2)),
-            child: sel ? const Center(child: CircleAvatar(radius: 5, backgroundColor: AppColors.evaGreen)) : null,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(t.$2, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-              Text('${_inr(per)}/mo${t.$3 > 0 ? ' · save ${(t.$3 * 100).round()}%' : ''}', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-            ]),
-          ),
-          Text(_inr(price), style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-        ]),
+        child: Row(
+          children: [
+            Container(
+              width: 20,
+              height: 20,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: sel ? AppColors.evaGreen : AppColors.ink4, width: 2),
+              ),
+              child: sel ? const Center(child: CircleAvatar(radius: 5, backgroundColor: AppColors.evaGreen)) : null,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    t.$2,
+                    style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                  ),
+                  Text(
+                    '${_inr(per)}/mo${t.$3 > 0 ? ' · save ${(t.$3 * 100).round()}%' : ''}',
+                    style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
+                  ),
+                ],
+              ),
+            ),
+            Text(
+              _inr(price),
+              style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
+            ),
+          ],
+        ),
       ),
     );
   }
 
   Widget _adjRow(String l, String v, bool credit) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 5),
-        child: Row(children: [
-          Expanded(child: Text(l, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: credit ? AppColors.evaGreenDeep : AppColors.ink2))),
-          Text(v, style: AppText.poppins(size: 13, weight: FontWeight.w800, color: credit ? AppColors.evaGreenDeep : AppColors.ink)),
-        ]),
-      );
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            l,
+            style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: credit ? AppColors.evaGreenDeep : AppColors.ink2),
+          ),
+        ),
+        Text(
+          v,
+          style: AppText.poppins(size: 13, weight: FontWeight.w800, color: credit ? AppColors.evaGreenDeep : AppColors.ink),
+        ),
+      ],
+    ),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1621,25 +2106,67 @@ Future<void> showNotificationsPanel(BuildContext context) {
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Notifications',
-    barrierColor: const Color(0x66000000),
-    transitionDuration: const Duration(milliseconds: 200),
+    barrierColor: const Color(0x7309180E),
+    transitionDuration: const Duration(milliseconds: 260),
     pageBuilder: (_, _, _) => const SizedBox.shrink(),
     transitionBuilder: (ctx, anim, _, _) {
       final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
+      // `.tpanel`: drops from the top, 10px in from the sides.
       return Align(
         alignment: Alignment.topCenter,
         child: FadeTransition(
           opacity: curved,
           child: SlideTransition(
-            position: Tween(begin: const Offset(0, -0.1), end: Offset.zero).animate(curved),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(12, MediaQuery.of(ctx).padding.top + 56, 12, 0),
-              child: const _NotificationsCard(),
-            ),
+            position: Tween(begin: const Offset(0, -0.15), end: Offset.zero).animate(curved),
+            child: Padding(padding: EdgeInsets.fromLTRB(10, MediaQuery.of(ctx).padding.top + 8, 10, 0), child: const _NotificationsCard()),
           ),
         ),
       );
     },
+  );
+}
+
+/// The type's tile in the notification lists: tickets purple, leads green,
+/// appointments blue, catalog orders amber, anything else grey.
+(IconData, (Color, Color)) _notifTile(NotificationDto n) {
+  final type = n.type.toLowerCase();
+  if (type.contains('ticket') || type == 'status_changed') return (Icons.confirmation_number_outlined, ProtoPal.purple);
+  if (type.contains('lead') || type == 'lead_reminder') return (Icons.person_outline_rounded, ProtoPal.green);
+  if (type.contains('appointment')) return (Icons.calendar_today_outlined, ProtoPal.blue);
+  if (type.contains('catalog') || type.contains('order')) return (Icons.shopping_bag_outlined, ProtoPal.amber);
+  return (Icons.notifications_none_rounded, ProtoPal.grey);
+}
+
+Widget _notifTileBox(NotificationDto n) {
+  final (icon, pal) = _notifTile(n);
+  return Container(
+    width: 40,
+    height: 40,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(color: pal.$1, borderRadius: BorderRadius.circular(12)),
+    child: Icon(icon, size: 19, color: pal.$2),
+  );
+}
+
+/// `.grp`: the day heading in the notification lists.
+Widget _notifGroup(String day) => Padding(
+  padding: const EdgeInsets.fromLTRB(8, 12, 8, 4),
+  child: Text(day.toUpperCase(), style: _sans(11, w: 800, color: AppColors.ink3, letterSpacing: 0.4)),
+);
+
+/// `.linkbtn`: green bold text button.
+Widget _linkButton(String label, VoidCallback onTap, {EdgeInsetsGeometry padding = EdgeInsets.zero, double size = 12.5}) {
+  return InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(8),
+    child: Padding(
+      padding: padding,
+      child: Text(
+        label,
+        textAlign: TextAlign.center,
+        style: _sans(size, w: 700, color: AppColors.evaGreenDark),
+      ),
+    ),
   );
 }
 
@@ -1663,9 +2190,7 @@ String _dayLabel(DateTime? dt) {
 
   if (dateOnly == today) return 'Today';
   if (dateOnly == yesterday) return 'Yesterday';
-  return '${dt.day.toString().padLeft(2, '0')} ${[
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-  ][dt.month - 1]} ${dt.year}';
+  return '${dt.day.toString().padLeft(2, '0')} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][dt.month - 1]} ${dt.year}';
 }
 
 class _NotificationsCard extends StatefulWidget {
@@ -1720,15 +2245,9 @@ class _NotificationsCardState extends State<_NotificationsCard> {
       if (mounted) {
         setState(() {
           _unreadCount = 0;
-          _list = _list.map((n) => NotificationDto(
-            id: n.id,
-            title: n.title,
-            body: n.body,
-            type: n.type,
-            isRead: true,
-            createdAt: n.createdAt,
-            data: n.data,
-          )).toList();
+          _list = _list
+              .map((n) => NotificationDto(id: n.id, title: n.title, body: n.body, type: n.type, isRead: true, createdAt: n.createdAt, data: n.data))
+              .toList();
         });
       }
       kNotificationUnreadCount.value = 0;
@@ -1741,8 +2260,16 @@ class _NotificationsCardState extends State<_NotificationsCard> {
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('All notifications', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white), textAlign: TextAlign.center),
-                Text('marked read', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white), textAlign: TextAlign.center),
+                Text(
+                  'All notifications',
+                  style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white),
+                  textAlign: TextAlign.center,
+                ),
+                Text(
+                  'marked read',
+                  style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white),
+                  textAlign: TextAlign.center,
+                ),
               ],
             ),
             behavior: SnackBarBehavior.floating,
@@ -1788,47 +2315,52 @@ class _NotificationsCardState extends State<_NotificationsCard> {
     }
     final days = grouped.keys.toList();
 
+    // `.tpanel`: white, radius 26, a deep shadow.
     return Material(
       color: Colors.transparent,
       child: Container(
         decoration: BoxDecoration(
           color: AppColors.surface,
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: AppColors.shadowMd,
+          borderRadius: BorderRadius.circular(26),
+          boxShadow: const [BoxShadow(color: Color(0x4D09180E), blurRadius: 50, offset: Offset(0, 20))],
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 16, 14, 12),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
               child: Row(
                 children: [
-                  Text('Notifications', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-                  const SizedBox(width: 8),
-                  if (_unreadCount > 0)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: AppColors.evaGreenDeep,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text('$_unreadCount', style: AppText.poppins(size: 10.5, weight: FontWeight.w800, color: Colors.white)),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            'Notifications',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4),
+                          ),
+                        ),
+                        if (_unreadCount > 0) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(color: AppColors.evaGreenDeep, borderRadius: BorderRadius.circular(999)),
+                            child: Text('$_unreadCount', style: _sans(10.5, w: 800, color: Colors.white)),
+                          ),
+                        ],
+                      ],
                     ),
-                  const Spacer(),
-                  InkWell(
-                    onTap: _markAllRead,
-                    child: Text('Mark all read', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
                   ),
-                  const SizedBox(width: 12),
-                  InkWell(
-                    onTap: () => Navigator.of(context).maybePop(),
-                    child: const Icon(Icons.close_rounded, size: 19, color: AppColors.ink3),
-                  ),
+                  const SizedBox(width: 8),
+                  _linkButton('Mark all read', _markAllRead, padding: const EdgeInsets.symmetric(vertical: 6)),
+                  const SizedBox(width: 10),
+                  _CloseButton(onTap: () => Navigator.of(context).maybePop()),
                 ],
               ),
             ),
-            const Divider(height: 1, color: AppColors.line),
             if (_loading)
               // A day heading and notification cards (icon, title, text).
               const SkeletonView(
@@ -1842,69 +2374,36 @@ class _NotificationsCardState extends State<_NotificationsCard> {
                 ],
               )
             else if (_unreadCount == 0 || _list.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 48),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 58,
-                      height: 58,
-                      decoration: const BoxDecoration(
-                        color: AppColors.surface2,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.notifications_none_rounded,
-                        size: 24,
-                        color: AppColors.ink3,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      "You’re all caught up",
-                      style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink2),
-                    ),
-                  ],
-                ),
-              )
+              const ProtoEmptyState(icon: Icons.notifications_none_rounded, title: 'You’re all caught up')
             else
               ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(context).size.height * 0.45,
-                ),
+                constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.5),
                 child: Scrollbar(
                   controller: _scrollController,
-                  thumbVisibility: true,
                   child: ListView(
                     controller: _scrollController,
                     shrinkWrap: true,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
                     children: [
-                      for (final day in days) ...[
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(2, 10, 2, 6),
-                          child: Text(
-                            day,
-                            style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink3),
-                          ),
-                        ),
-                        for (final n in grouped[day]!) _itemRow(n),
-                      ],
+                      for (final day in days) ...[_notifGroup(day), for (final n in grouped[day]!) _itemRow(n)],
                     ],
                   ),
                 ),
               ),
-            const Divider(height: 1, color: AppColors.line),
-            InkWell(
-              onTap: () {
-                Navigator.of(context).maybePop();
-                Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NotificationsScreen()));
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                child: Center(
-                  child: Text('View all notifications', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+            Container(
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: AppColors.line2)),
+              ),
+              child: InkWell(
+                onTap: () {
+                  Navigator.of(context).maybePop();
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NotificationsScreen()));
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Center(
+                    child: Text('View all notifications', style: _sans(12.5, w: 700, color: AppColors.evaGreenDark)),
+                  ),
                 ),
               ),
             ),
@@ -1914,93 +2413,46 @@ class _NotificationsCardState extends State<_NotificationsCard> {
     );
   }
 
+  /// `.nrow`: tile, title, text, time; unread rows tinted with a dot.
   Widget _itemRow(NotificationDto n) {
-    final type = n.type.toLowerCase();
-    final isTicket = type.contains('ticket') || type == 'status_changed';
-    final isLead = type.contains('lead') || type == 'lead_reminder';
-    final isAppt = type.contains('appointment');
-
-    final IconData icon;
-    final Color iconColor;
-    final Color iconBg;
-
-    if (isTicket) {
-      icon = Icons.receipt_long_rounded;
-      iconColor = const Color(0xFF8B5CF6);
-      iconBg = const Color(0xFFF3E8FF);
-    } else if (isLead) {
-      icon = Icons.person_outline_rounded;
-      iconColor = AppColors.evaGreenDeep;
-      iconBg = AppColors.evaGreen50;
-    } else if (isAppt) {
-      icon = Icons.event_outlined;
-      iconColor = const Color(0xFF3B82F6);
-      iconBg = const Color(0xFFDBEAFE);
-    } else {
-      icon = Icons.notifications_none_rounded;
-      iconColor = const Color(0xFF4B5563);
-      iconBg = const Color(0xFFF3F4F6);
-    }
-
     final timeStr = _relativeTime(n.createdAt);
 
-    return InkWell(
-      onTap: () => _onNotificationClick(n),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: n.isRead ? AppColors.surface : AppColors.evaGreen50,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: n.isRead ? AppColors.line : AppColors.evaGreen200),
-          boxShadow: [
-            BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 4, offset: const Offset(0, 2)),
-          ],
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: iconBg,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, size: 18, color: iconColor),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    n.title,
-                    style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    n.body,
-                    style: AppText.poppins(size: 12, weight: FontWeight.w500, color: AppColors.ink2, height: 1.35),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    timeStr,
-                    style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-                  ),
-                ],
-              ),
-            ),
-            if (!n.isRead)
-              Padding(
-                padding: const EdgeInsets.only(left: 8, top: 4),
-                child: Container(
-                  width: 8,
-                  height: 8,
-                  decoration: const BoxDecoration(color: AppColors.evaGreenDeep, shape: BoxShape.circle),
+    return Material(
+      color: n.isRead ? Colors.white : const Color(0xFFF3FAEA),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => _onNotificationClick(n),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _notifTileBox(n),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(n.title, style: _sans(13, w: 700)),
+                    const SizedBox(height: 2),
+                    Text(n.body, style: _sans(12, color: AppColors.ink2, height: 1.3)),
+                    const SizedBox(height: 2),
+                    Text(timeStr, style: _sans(11, color: AppColors.ink3)),
+                  ],
                 ),
               ),
-          ],
+              if (!n.isRead)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8, top: 6),
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -2016,7 +2468,8 @@ class NotificationsScreen extends StatefulWidget {
 class _NotificationsScreenState extends State<NotificationsScreen> {
   final ScrollController _scrollController = ScrollController();
   int _tab = 0;
-  static const _tabs = ['All', 'Tickets', 'Leads', 'Appointments', 'Catalog Orders'];
+  // The web's tabs: All Notifications, Tickets, Leads, Appointments.
+  static const _tabs = ['All', 'Tickets', 'Leads', 'Appointments'];
 
   List<NotificationDto> _all = [];
   bool _loading = true;
@@ -2038,10 +2491,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   Future<void> _loadNotifications() async {
     try {
       final s = AppScope.of(context);
-      final list = await s.notifications.fetchNotifications(
-        limit: 200,
-        isRead: _unreadFilter ? false : null,
-      );
+      // The newest 200, read or not, as the web loads them; "Unread" filters
+      // on screen, so the tab counts stay the same.
+      final list = await s.notifications.fetchNotifications(limit: 200);
       final count = await s.notifications.fetchUnreadCount();
       if (mounted) {
         setState(() {
@@ -2063,15 +2515,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       final s = AppScope.of(context);
       if (mounted) {
         setState(() {
-          _all = _all.map((n) => NotificationDto(
-            id: n.id,
-            title: n.title,
-            body: n.body,
-            type: n.type,
-            isRead: true,
-            createdAt: n.createdAt,
-            data: n.data,
-          )).toList();
+          _all = _all
+              .map((n) => NotificationDto(id: n.id, title: n.title, body: n.body, type: n.type, isRead: true, createdAt: n.createdAt, data: n.data))
+              .toList();
         });
       }
       kNotificationUnreadCount.value = 0;
@@ -2084,8 +2530,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('All notifications', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white), textAlign: TextAlign.center),
-                Text('marked read', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white), textAlign: TextAlign.center),
+                Text(
+                  'All notifications',
+                  style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white),
+                  textAlign: TextAlign.center,
+                ),
+                Text(
+                  'marked read',
+                  style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white),
+                  textAlign: TextAlign.center,
+                ),
               ],
             ),
             behavior: SnackBarBehavior.floating,
@@ -2122,24 +2576,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     } catch (_) {}
   }
 
-  Future<void> _deleteNotification(NotificationDto n) async {
-    try {
-      final s = AppScope.of(context);
-      await s.notifications.deleteNotification(n.id);
-      appToast(context, 'Notification deleted', isSuccess: true);
-      _loadNotifications();
-    } catch (e) {
-      appToast(context, e.toString(), isError: true);
-    }
-  }
-
   Future<void> _selectDateRange() async {
-    final picked = await showAppDateRangePicker(
-      context,
-      initialRange: _selectedDateRange,
-      firstDate: DateTime(2025),
-      lastDate: DateTime.now(),
-    );
+    final picked = await showAppDateRangePicker(context, initialRange: _selectedDateRange, firstDate: DateTime(2025), lastDate: DateTime.now());
     if (picked != null) {
       setState(() {
         _selectedDateRange = picked;
@@ -2149,10 +2587,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final topPad = MediaQuery.of(context).padding.top;
+    // Who sees what, as on the web.
+    final session = AppScope.sessionOf(context);
+    final scoped = notificationsPageScope(_all, role: session.role, email: session.email);
 
     // Apply Filters & Date Ranges
-    final countAll = _all.where((n) {
+    final countAll = scoped.where((n) {
       if (_unreadFilter && n.isRead) return false;
       if (_selectedDateRange != null && n.createdAt != null) {
         final start = DateTime(_selectedDateRange!.start.year, _selectedDateRange!.start.month, _selectedDateRange!.start.day);
@@ -2162,19 +2602,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       return true;
     }).toList();
 
-    final countTickets = countAll.where((n) => n.type.toLowerCase().contains('ticket') || n.type.toLowerCase() == 'status_changed').length;
-    final countLeads = countAll.where((n) => n.type.toLowerCase().contains('lead') || n.type.toLowerCase() == 'lead_reminder').length;
-    final countAppts = countAll.where((n) => n.type.toLowerCase().contains('appointment')).length;
-    final countCatalog = countAll.where((n) => n.type.toLowerCase().contains('catalog') || n.type.toLowerCase().contains('order')).length;
-
-    final filtered = countAll.where((n) {
-      final typeLower = n.type.toLowerCase();
-      if (_tab == 1 && !(typeLower.contains('ticket') || typeLower == 'status_changed')) return false;
-      if (_tab == 2 && !(typeLower.contains('lead') || typeLower == 'lead_reminder')) return false;
-      if (_tab == 3 && !typeLower.contains('appointment')) return false;
-      if (_tab == 4 && !(typeLower.contains('catalog') || typeLower.contains('order'))) return false;
-      return true;
-    }).toList();
+    final filtered = countAll.where((n) => notificationInTab(n, _tab)).toList();
 
     // Group by Day Label
     final grouped = <String, List<NotificationDto>>{};
@@ -2184,207 +2612,97 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
     final days = grouped.keys.toList();
 
+    final range = _selectedDateRange;
+    String dm(DateTime d) => '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}';
+
     return Scaffold(
       backgroundColor: AppColors.surface2,
       body: Column(
         children: [
-          Container(
-            color: AppColors.surface,
-            padding: EdgeInsets.fromLTRB(16, topPad + 8, 16, 12),
-            child: Row(
-              children: [
-                GestureDetector(
-                  onTap: () => Navigator.of(context).pop(),
-                  child: Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: const Icon(Icons.chevron_left_rounded, size: 24, color: AppColors.ink),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Container(
-                  padding: const EdgeInsets.all(7),
-                  decoration: BoxDecoration(
-                    color: AppColors.evaGreen,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.notifications_none_rounded, color: Colors.white, size: 20),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Notifications', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-                      const SizedBox(height: 1),
-                      Text('See all updates at a glance', style: AppText.poppins(size: 10.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                    ],
-                  ),
-                ),
-                Theme(
-                  data: Theme.of(context).copyWith(
-                    popupMenuTheme: PopupMenuThemeData(
-                      color: Colors.white,
-                      elevation: 8,
-                      shadowColor: const Color(0x22000000),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                    ),
-                  ),
-                  child: PopupMenuButton<bool>(
-                    onSelected: (val) {
-                      setState(() {
-                        _unreadFilter = val;
-                        _loading = true;
-                      });
-                      _loadNotifications();
-                    },
-                    offset: const Offset(0, 40),
-                    itemBuilder: (context) => [
-                      PopupMenuItem<bool>(
-                        value: false,
-                        padding: const EdgeInsets.fromLTRB(6, 6, 6, 3),
-                        child: Container(
-                          width: 140,
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: !_unreadFilter ? const Color(0xFFE8F5E9) : Colors.transparent,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            'All status',
-                            style: AppText.poppins(
-                              size: 13.5,
-                              weight: FontWeight.w700,
-                              color: AppColors.evaGreen,
-                            ),
-                          ),
-                        ),
-                      ),
-                      PopupMenuItem<bool>(
-                        value: true,
-                        padding: const EdgeInsets.fromLTRB(6, 3, 6, 6),
-                        child: Container(
-                          width: 140,
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: _unreadFilter ? const Color(0xFFE8F5E9) : Colors.transparent,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            'Unread',
-                            style: AppText.poppins(
-                              size: 13.5,
-                              weight: FontWeight.w700,
-                              color: _unreadFilter ? AppColors.evaGreen : AppColors.ink,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _unreadFilter ? 'Unread' : 'All status',
-                            style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2),
-                          ),
-                          const SizedBox(width: 3),
-                          const Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: AppColors.ink3),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+          GreenHeaderBar(
+            title: 'Notifications',
+            subtitle: 'See all updates at a glance',
+            leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: () => Navigator.of(context).pop()),
+            overlap: false,
           ),
+          // Status, date range and Mark all read (the prototype's top row).
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
             child: Row(
               children: [
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: InkWell(
-                      onTap: _selectDateRange,
-                      borderRadius: BorderRadius.circular(10),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                        decoration: BoxDecoration(
-                          color: AppColors.evaGreen50,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: AppColors.evaGreen200),
-                        ),
+                PopupMenuButton<bool>(
+                  tooltip: 'Status',
+                  onSelected: (val) {
+                    setState(() {
+                      _unreadFilter = val;
+                      _loading = true;
+                    });
+                    _loadNotifications();
+                  },
+                  position: PopupMenuPosition.under,
+                  offset: const Offset(0, 6),
+                  color: AppColors.surface,
+                  elevation: 10,
+                  shadowColor: const Color(0x5509180E),
+                  constraints: const BoxConstraints(minWidth: 180),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  itemBuilder: (context) => [
+                    for (final (val, label) in const [(false, 'All status'), (true, 'Unread')])
+                      PopupMenuItem<bool>(
+                        value: val,
+                        height: 44,
                         child: Row(
-                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Flexible(
-                              child: Text(
-                                _selectedDateRange == null
-                                    ? 'Start date → End date'
-                                    : '${_selectedDateRange!.start.day.toString().padLeft(2, '0')}/${_selectedDateRange!.start.month.toString().padLeft(2, '0')} → ${_selectedDateRange!.end.day.toString().padLeft(2, '0')}/${_selectedDateRange!.end.month.toString().padLeft(2, '0')}',
-                                style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                                overflow: TextOverflow.ellipsis,
-                                maxLines: 1,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            if (_selectedDateRange != null)
-                              InkWell(
-                                onTap: () {
-                                  setState(() {
-                                    _selectedDateRange = null;
-                                  });
-                                },
-                                child: const Icon(Icons.close_rounded, size: 14, color: AppColors.evaGreenDeep),
-                              )
-                            else
-                              const Icon(Icons.calendar_today_outlined, size: 13, color: AppColors.evaGreenDeep),
+                            Expanded(child: Text(label, style: _sans(13.5, w: 600))),
+                            if (_unreadFilter == val) const Icon(Icons.check_rounded, size: 17, color: AppColors.evaGreenDeep),
                           ],
                         ),
                       ),
-                    ),
+                  ],
+                  child: _FilterChip(
+                    label: _unreadFilter ? 'Unread' : 'All status',
+                    trailing: const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: AppColors.ink2),
                   ),
                 ),
                 const SizedBox(width: 8),
-                TextButton(
-                  onPressed: _markAllRead,
-                  child: Text('Mark all read', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: _FilterChip(
+                          label: range == null ? 'Start date → End date' : '${dm(range.start)} → ${dm(range.end)}',
+                          icon: Icons.calendar_today_outlined,
+                          selected: range != null,
+                          onTap: _selectDateRange,
+                        ),
+                      ),
+                      if (range != null)
+                        // `.ibtn`: clears the dates.
+                        IconButton(
+                          tooltip: 'Clear dates',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () {
+                            setState(() {
+                              _selectedDateRange = null;
+                            });
+                          },
+                          icon: const Icon(Icons.close_rounded, size: 17, color: AppColors.ink3),
+                        ),
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 8),
+                ConstrainedBox(constraints: const BoxConstraints(maxWidth: 58), child: _linkButton('Mark all read', _markAllRead, size: 12.5)),
               ],
             ),
           ),
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 38,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                const SizedBox(width: 16),
-                _tabChip(0, 'All Notifications', countAll.length),
-                _tabChip(1, 'Tickets', countTickets),
-                _tabChip(2, 'Leads', countLeads),
-                _tabChip(3, 'Appointments', countAppts),
-                _tabChip(4, 'Catalog Orders', countCatalog),
-                const SizedBox(width: 16),
-              ],
-            ),
+          ProtoChipRow(
+            chips: [
+              // Badges count unread notifications, as on the web.
+              for (final (i, label) in [(0, 'All Notifications'), (1, 'Tickets'), (2, 'Leads'), (3, 'Appointments')])
+                _tabChip(i, label, notificationTabBadge(scoped, i)),
+            ],
           ),
-          const SizedBox(height: 8),
           Expanded(
             child: _loading
                 // A day heading and notification cards, like the list below.
@@ -2399,201 +2717,73 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     ],
                   )
                 : filtered.isEmpty
-                    ? Center(child: Text('No notifications', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink3)))
-                    : Scrollbar(
-                        controller: _scrollController,
-                        thumbVisibility: true,
-                        child: ListView(
-                          controller: _scrollController,
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                          children: [
-                            for (final day in days) ...[
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(2, 12, 2, 8),
-                                child: Text(
-                                  day,
-                                  style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink3),
-                                ),
-                              ),
-                              for (final n in grouped[day]!) _row(n),
-                            ],
-                          ],
-                        ),
-                      ),
+                ? const SingleChildScrollView(
+                    child: ProtoEmptyState(icon: Icons.notifications_none_rounded, title: 'No notifications'),
+                  )
+                : Scrollbar(
+                    controller: _scrollController,
+                    child: ListView(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 30),
+                      children: [
+                        for (final day in days) ...[_notifGroup(day), for (final n in grouped[day]!) _row(n)],
+                      ],
+                    ),
+                  ),
           ),
         ],
       ),
     );
   }
 
+  /// A category chip with its count (`chipTabs`).
   Widget _tabChip(int index, String label, int count) {
-    final active = _tab == index;
-    final bg = active ? AppColors.evaGreen50 : const Color(0xFFF3F4F6);
-    final fg = active ? AppColors.evaGreenDeep : AppColors.ink2;
-    final badgeBg = active ? AppColors.evaGreenDeep : const Color(0xFFE5E7EB);
-    final badgeFg = active ? Colors.white : AppColors.ink2;
-
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: GestureDetector(
-        onTap: () => setState(() => _tab = index),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                style: AppText.poppins(
-                  size: 12,
-                  weight: active ? FontWeight.w800 : FontWeight.w600,
-                  color: fg,
-                ),
-              ),
-              if (count > 0) ...[
-                const SizedBox(width: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: badgeBg,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    '$count',
-                    style: AppText.poppins(
-                      size: 10,
-                      weight: FontWeight.w800,
-                      color: badgeFg,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
+    return ProtoChip(label: label, selected: _tab == index, count: count > 0 ? '$count' : null, onTap: () => setState(() => _tab = index));
   }
 
+  /// `.nrow` on the screen: tile, "Title: text → assignee", time.
+  /// No swipe-to-delete: notifications can't be deleted.
   Widget _row(NotificationDto n) {
-    final type = n.type.toLowerCase();
-    final isTicket = type.contains('ticket') || type == 'status_changed';
-    final isLead = type.contains('lead') || type == 'lead_reminder';
-    final isAppt = type.contains('appointment');
-
-    final IconData icon;
-    final Color iconColor;
-    final Color iconBg;
-
-    if (isTicket) {
-      icon = Icons.confirmation_num_outlined;
-      iconColor = const Color(0xFF8B5CF6); // purple — no AppColors alias, keep
-      iconBg = const Color(0xFFEEF2FF);
-    } else if (isLead) {
-      icon = Icons.person_outline_rounded;
-      iconColor = AppColors.evaGreenDeep;
-      iconBg = AppColors.evaGreen50;
-    } else if (isAppt) {
-      icon = Icons.calendar_today_outlined;
-      iconColor = AppColors.warning;
-      iconBg = const Color(0xFFFFF7ED);
-    } else {
-      icon = Icons.notifications_none_rounded;
-      iconColor = AppColors.ink3;
-      iconBg = AppColors.surface3;
-    }
-
     final assignee = n.data['assignedTo'] ?? n.data['assigned'] ?? '';
     final timeStr = _relativeTime(n.createdAt);
 
-    return Dismissible(
-      key: Key(n.id),
-      direction: DismissDirection.endToStart,
-      onDismissed: (_) => _deleteNotification(n),
-      background: Container(
-        color: Colors.red.shade400,
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 20),
-        child: const Icon(Icons.delete_outline_rounded, color: Colors.white, size: 24),
-      ),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        decoration: BoxDecoration(
-          color: Colors.white,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Material(
+        color: n.isRead ? Colors.white : const Color(0xFFF3FAEA),
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.line),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.02),
-              blurRadius: 6,
-              offset: const Offset(0, 3),
-            ),
-          ],
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(16),
-            onTap: () => _onNotificationClick(n),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: iconBg,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Center(
-                      child: Icon(icon, size: 18, color: iconColor),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+          onTap: () => _onNotificationClick(n),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _notifTileBox(n),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
                       children: [
-                        Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(
-                                text: '${n.title.endsWith(':') ? n.title : '${n.title}:'} ',
-                                style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink),
-                              ),
-                              TextSpan(
-                                text: n.body,
-                                style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2),
-                              ),
-                              if (assignee.toString().isNotEmpty && assignee.toString().toLowerCase() != 'unassigned') ...[
-                                TextSpan(
-                                  text: ' → ${assignee.toString().toLowerCase()}',
-                                  style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                                ),
-                              ],
-                            ],
-                          ),
+                        TextSpan(text: '${n.title.endsWith(':') ? n.title : '${n.title}:'} ', style: _sans(12.5, w: 700, height: 1.45)),
+                        TextSpan(
+                          text: n.body,
+                          style: _sans(12.5, color: AppColors.ink, height: 1.45),
                         ),
+                        if (assignee.toString().isNotEmpty && assignee.toString().toLowerCase() != 'unassigned') ...[
+                          TextSpan(
+                            text: ' → ${assignee.toString().toLowerCase()}',
+                            style: _sans(12.5, w: 700, color: AppColors.evaGreenDark, height: 1.45),
+                          ),
+                        ],
                       ],
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Text(
-                    timeStr,
-                    style: AppText.poppins(
-                      size: 10.5,
-                      weight: FontWeight.w700,
-                      color: AppColors.ink4,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 12),
+                Text(timeStr, style: _sans(11, color: AppColors.ink3)),
+              ],
             ),
           ),
         ),
@@ -2612,14 +2802,11 @@ void _handleNotificationNavigation(BuildContext context, NotificationDto n) {
     final patient = d['name'] ?? d['patientName'] ?? d['customerName'] ?? 'Smile maker';
     final mobile = d['mobile'] ?? d['mobileNumber'] ?? d['contactNumber'] ?? '';
 
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => AppointmentDetailScreen(
-        id: id.toString(),
-        code: code.toString(),
-        patient: patient.toString(),
-        mobile: mobile.toString(),
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AppointmentDetailScreen(id: id.toString(), code: code.toString(), patient: patient.toString(), mobile: mobile.toString()),
       ),
-    ));
+    );
   } else if (type.contains('ticket') || type == 'status_changed') {
     final id = d['ticketId'] ?? d['id'] ?? d['_id'] ?? '';
     final subject = d['subject'] ?? d['ticketSubject'] ?? 'Ticket Notification';
@@ -2627,15 +2814,17 @@ void _handleNotificationNavigation(BuildContext context, NotificationDto n) {
     final priority = d['priority'] ?? 'Critical';
     final agent = d['agent'] ?? 'Unassigned';
 
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => TicketDetailScreen(
-        id: id.toString(),
-        subject: subject.toString(),
-        status: status.toString(),
-        priority: priority.toString(),
-        agent: agent.toString(),
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TicketDetailScreen(
+          id: id.toString(),
+          subject: subject.toString(),
+          status: status.toString(),
+          priority: priority.toString(),
+          agent: agent.toString(),
+        ),
       ),
-    ));
+    );
   } else if (type.contains('lead')) {
     final leadId = d['leadId'] ?? d['id'] ?? d['_id'] ?? '';
     final leadName = d['leadName'] ?? d['name'] ?? 'Lead Details';
@@ -2655,98 +2844,99 @@ void _handleNotificationNavigation(BuildContext context, NotificationDto n) {
       source: source.toString(),
     );
 
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => LeadDetailScreen(lead: lead),
-    ));
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => LeadDetailScreen(lead: lead)));
   }
 }
 
 /// Displays the custom AskEva Log out confirmation dialog box matching the design.
+/// (The prototype's `.dlg`: title in the heading font, a red-tinted tile,
+/// the note, then Cancel / Log out on the right.)
 Future<bool?> showLogoutDialog(BuildContext context) {
   return showDialog<bool>(
     context: context,
+    barrierColor: const Color(0x7309180E),
     builder: (ctx) => Dialog(
       backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 64,
-              height: 64,
-              decoration: const BoxDecoration(
-                color: Color(0xFFFDE8E8),
-                shape: BoxShape.circle,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Log out?', style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4)),
+              const SizedBox(height: 12),
+              Container(
+                width: 48,
+                height: 48,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: AppColors.dangerBg, borderRadius: BorderRadius.circular(16)),
+                child: const Icon(Icons.logout_rounded, size: 22, color: AppColors.danger),
               ),
-              child: const Center(
-                child: Icon(
-                  Icons.output_rounded,
-                  size: 28,
-                  color: Color(0xFFEF5350),
-                ),
+              const SizedBox(height: 12),
+              Text("You'll need to sign in again to access your AskEva workspace.", style: _sans(12.5, color: AppColors.ink2, height: 1.5)),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  ProtoButton.soft('Cancel', small: true, onTap: () => Navigator.of(ctx).pop(false)),
+                  const SizedBox(width: 8),
+                  ProtoButton.danger('Log out', small: true, onTap: () => Navigator.of(ctx).pop(true)),
+                ],
               ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Log out?',
-              style: AppText.poppins(size: 20, weight: FontWeight.w800, color: AppColors.ink),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 10),
-            Text(
-              "You'll need to sign in again to access your AskEva workspace.",
-              style: AppText.poppins(size: 13.5, weight: FontWeight.w500, color: AppColors.ink3, height: 1.4),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                Expanded(
-                  child: SizedBox(
-                    height: 48,
-                    child: ElevatedButton(
-                      onPressed: () => Navigator.of(ctx).pop(false),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFF0F3EF),
-                        foregroundColor: AppColors.ink,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      ),
-                      child: Text(
-                        'Cancel',
-                        style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: SizedBox(
-                    height: 48,
-                    child: ElevatedButton(
-                      onPressed: () => Navigator.of(ctx).pop(true),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFEF5350),
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      ),
-                      child: Text(
-                        'Log out',
-                        style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: Colors.white),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     ),
   );
 }
 
+/// A filter `.chip`: white pill with a hairline; green gradient when set.
+class _FilterChip extends StatelessWidget {
+  final String label;
+  final IconData? icon;
+  final Widget? trailing;
+  final bool selected;
+  final VoidCallback? onTap;
+  const _FilterChip({required this.label, this.icon, this.trailing, this.selected = false, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = selected ? Colors.white : AppColors.ink2;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 34,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: selected ? null : Colors.white,
+          gradient: selected ? AppColors.buttonGradient : null,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: selected ? Colors.transparent : AppColors.line),
+          boxShadow: selected ? const [BoxShadow(color: Color(0x4756C221), blurRadius: 14, offset: Offset(0, 6))] : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[Icon(icon, size: 14, color: fg), const SizedBox(width: 6)],
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _sans(12.5, w: 600, color: fg),
+              ),
+            ),
+            if (trailing != null) ...[const SizedBox(width: 4), trailing!],
+          ],
+        ),
+      ),
+    );
+  }
+}

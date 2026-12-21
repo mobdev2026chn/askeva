@@ -1,20 +1,24 @@
-import 'dart:io';
-import 'package:path_provider/path_provider.dart';
+import 'dart:convert';
 import 'package:open_filex/open_filex.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../api/app_scope.dart';
+import '../api/compose_retrigger.dart';
 import '../api/reports_repository.dart';
 import '../shell/app_nav.dart';
 import '../shell/nav_access.dart';
+import '../theme/app_assets.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/broadcast_message_preview.dart';
 import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, showAppSheet;
 import '../widgets/date_range_sheet.dart';
+import '../widgets/media_viewer.dart' show saveBytesToDownloads;
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
 import '../widgets/trend_chart.dart';
+import 'compose_screen.dart' show kComposeRetrigger;
 
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({super.key});
@@ -27,8 +31,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
   late int _activeTab; // 0 = Broadcast Logs, 1 = API Logs, 2 = Schedule Logs
   int _scheduleSubTab = 0; // 0 = Schedule Reports, 1 = Schedule Logs
 
-  // Date Range state
+  // Date Range state: the picked range, or null for the default below.
   DateTimeRange? _dateRange;
+
+  /// What the reports show: the picked range, else my.askeva.io's default of
+  /// the last 7 days (today − 7 through today), for the chart and the lists.
+  DateTimeRange get _effectiveRange {
+    if (_dateRange != null) return _dateRange!;
+    final today = DateUtils.dateOnly(DateTime.now());
+    return DateTimeRange(start: today.subtract(const Duration(days: 7)), end: today);
+  }
 
   // Data states
   bool _loading = true;
@@ -43,6 +55,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   String _selectedCampaignTab = 'Broadcast';
   List<CampaignDetailRecord> _campaignDetails = [];
   bool _loadingDetails = false;
+  bool _downloadingReport = false;
   String _searchQuery = '';
 
   // Pagination state
@@ -94,14 +107,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final repo = AppScope.of(context).reports;
 
     try {
-      final now = DateTime.now();
-      final startDate = _dateRange?.start ?? now.subtract(const Duration(days: 7));
-      final endDate = _dateRange?.end ?? now;
+      final range = _effectiveRange;
+      final startDate = range.start;
+      final endDate = range.end;
 
       if (_activeTab == 0) {
         final res = await Future.wait([
           repo.fetchBroadcastChartData(startDate: startDate, endDate: endDate),
-          repo.fetchBroadcastCampaigns(),
+          repo.fetchBroadcastCampaigns(startDate: startDate, endDate: endDate),
         ]);
         if (mounted) {
           setState(() {
@@ -112,7 +125,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
       } else if (_activeTab == 1) {
         final res = await Future.wait([
           repo.fetchApiBroadcastChartData(startDate: startDate, endDate: endDate),
-          repo.fetchApiLogsCampaigns(),
+          repo.fetchApiLogsCampaigns(startDate: startDate, endDate: endDate),
         ]);
         if (mounted) {
           setState(() {
@@ -150,56 +163,116 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
 
     if (picked != null && mounted) {
-      setState(() => _dateRange = picked);
+      setState(() {
+        _dateRange = picked;
+        _currentPage = 1;
+      });
       _loadData();
     }
   }
 
   Future<void> _downloadReport() async {
+    if (_downloadingReport) return;
     final repo = AppScope.of(context).reports;
-    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final now = DateTime.now();
+    final isoStamp = now.toIso8601String().split('.').first.replaceAll(':', '-');
 
-    // Detail view: the per-contact log of the open campaign, like the web.
+    // Detail view: the per-contact log of the open campaign (paginated in full),
+    // formatted identically to the web app's report export.
     final campaign = _selectedCampaign;
     if (campaign != null) {
-      if (_campaignDetails.isEmpty) {
-        appToast(context, 'No log records available to download.');
-        return;
+      setState(() => _downloadingReport = true);
+      try {
+        final safeName = campaign.campaignName.replaceAll(RegExp(r'[^\w-]+'), '_');
+        // Same file as the web's Download Report: the server's CSV (with the
+        // Reply column). The CSV built here is only a fallback.
+        final serverCsv = await repo.fetchServerCampaignReportCsv(campaign);
+        if (!mounted) return;
+        if (serverCsv != null) {
+          await _saveCsv(serverCsv, '${safeName}_Report-$isoStamp.csv');
+          return;
+        }
+        var details = _campaignDetails;
+        if (details.isEmpty || campaign.submitted > details.length) {
+          final full = await repo.fetchAllCampaignDetails(campaign.id, campaignName: campaign.campaignName);
+          if (full.isNotEmpty) details = full;
+        }
+        if (!mounted) return;
+        if (details.isEmpty) {
+          appToast(context, 'No log records available to download.');
+          return;
+        }
+        await _saveCsv(
+          repo.generateDetailCsvReport(details, campaign: campaign),
+          '${safeName}_Report-$isoStamp.csv',
+        );
+      } finally {
+        if (mounted) setState(() => _downloadingReport = false);
       }
-      final safeName = campaign.campaignName.replaceAll(RegExp(r'[^\w-]+'), '_');
-      await _saveCsv(repo.generateDetailCsvReport(_campaignDetails), 'AskEva_${safeName}_Logs_$stamp.csv');
       return;
     }
 
     final currentList = _activeTab == 0
         ? _broadcastCampaigns
         : (_activeTab == 1 ? _apiCampaigns : _scheduleCampaigns);
-    if (currentList.isEmpty) {
-      appToast(context, 'No campaign records available to download.');
+    final targetCampaigns = filterCampaignsByDateRange(currentList, _effectiveRange);
+    if (targetCampaigns.isEmpty) {
+      appToast(
+        context,
+        _dateRange != null
+            ? 'No campaign records available in the selected date range.'
+            : 'No campaign records available for the last 7 days.',
+      );
       return;
     }
-    final tabName = _activeTab == 0 ? 'Broadcast' : (_activeTab == 1 ? 'API' : 'Schedule');
-    await _saveCsv(repo.generateCsvReport(currentList), 'AskEva_${tabName}_Report_$stamp.csv');
+
+    setState(() => _downloadingReport = true);
+    appToast(
+      context,
+      'Preparing report for ${targetCampaigns.length} campaign${targetCampaigns.length == 1 ? '' : 's'}...',
+    );
+
+    try {
+      final prefix = _activeTab == 0
+          ? 'BroadcastReport'
+          : (_activeTab == 1 ? 'APIReport' : 'ScheduleReport');
+      // The web's report, built by the server (with the Reply column).
+      final range = _effectiveRange;
+      final serverCsv = await repo.fetchServerOverallReportCsv(
+        tab: _activeTab,
+        campaigns: targetCampaigns,
+        start: range.start,
+        end: range.end,
+      );
+      if (!mounted) return;
+      if (serverCsv != null) {
+        await _saveCsv(serverCsv, '$prefix-$isoStamp.csv');
+        return;
+      }
+
+      final entries = await repo.fetchOverallReportEntries(targetCampaigns);
+      if (!mounted) return;
+      if (entries.isNotEmpty) {
+        await _saveCsv(repo.generateOverallCsvReport(entries), '$prefix-$isoStamp.csv');
+      } else {
+        await _saveCsv(repo.generateCsvReport(targetCampaigns), '$prefix-$isoStamp.csv');
+      }
+    } catch (e) {
+      if (mounted) appToast(context, 'Failed to download report: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _downloadingReport = false);
+    }
   }
 
   Future<void> _saveCsv(String csvContent, String fileName) async {
     try {
-      Directory? targetDir;
-      if (Platform.isAndroid) {
-        final publicDownload = Directory('/storage/emulated/0/Download');
-        if (await publicDownload.exists()) {
-          targetDir = publicDownload;
-        }
-      }
-      targetDir ??= await getApplicationDocumentsDirectory();
-
-      final filePath = '${targetDir.path}/$fileName';
-      final file = File(filePath);
-      await file.writeAsString(csvContent);
-
+      // Same saver as the app's other downloads: Downloads when the phone
+      // allows it, otherwise the app's own folder. The BOM lets Excel read
+      // the file as UTF-8.
+      final saved = await saveBytesToDownloads(utf8.encode(csvContent.startsWith('\uFEFF') ? csvContent : '\uFEFF$csvContent'), fileName);
       if (mounted) {
-        appToast(context, 'CSV Report saved to ${Platform.isIOS ? 'Files › AskEva' : 'Downloads'}: $fileName', isSuccess: true);
-        await OpenFilex.open(filePath);
+        appToast(context, 'Report saved to ${saved.place}: ${saved.file.uri.pathSegments.last}', isSuccess: true);
+        await OpenFilex.open(saved.file.path);
       }
     } catch (e) {
       if (mounted) {
@@ -232,138 +305,91 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
-  bool _isReTriggerEnabled(BroadcastCampaign c) {
-    if (c.reTriggerEnabled != null) {
-      return c.reTriggerEnabled!;
+  /// Campaign whose Trigger request is in flight.
+  String? _triggeringId;
+
+  /// Trigger: asks the server for the campaign's contacts with that status
+  /// (POST /users/triggerStatus) and opens Compose Message to send to them
+  /// again, as my.askeva.io does.
+  Future<void> _runTrigger(BroadcastCampaign c, String value) async {
+    if (_triggeringId != null) return;
+    final nav = AppNav.of(context);
+    final reports = AppScope.of(context).reports;
+    setState(() => _triggeringId = c.id);
+    try {
+      final r = await reports.triggerStatus(c.id, value);
+      if (!mounted) return;
+      if (r.numbers.isEmpty) {
+        appToast(context, 'No contacts to re-trigger for ${r.label}.');
+        return;
+      }
+      kComposeRetrigger = r;
+      nav.goTo(AppRoute.compose);
+    } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '').trim();
+      if (mounted) appToast(context, msg.isEmpty ? 'Something went wrong!' : msg, isError: true);
+    } finally {
+      if (mounted) setState(() => _triggeringId = null);
     }
-    final status = c.status.toLowerCase().trim();
-    if (status == 'processing' || status == 'pending' || status == 'in progress' || status == 'queued' || status == 'running' || status == 'draft' || status == 'stopped' || status == 'cancelled') {
-      return false;
-    }
-    return status == 'completed' || status == 'failed' || c.failedUsers > 0;
   }
 
-  void _showTriggerMenu(BroadcastCampaign campaign) {
-    final canReTrigger = _isReTriggerEnabled(campaign);
-    final nav = AppNav.of(context);
-
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+  /// The web's Trigger column: a round edit button with Duplicate, Read,
+  /// Delivered, Replied and Failed. On Broadcast Logs it is off for chat /
+  /// notification / API-send campaigns; on both tabs it needs create access.
+  Widget _triggerButton(BroadcastCampaign c, {required String permKey, required bool nameRule}) {
+    final blockedByName = nameRule && !ComposeRetrigger.canRetrigger(c.id);
+    final allowed = !blockedByName && NavAccess.canCreate(AppScope.sessionOf(context), permKey);
+    final busy = _triggeringId == c.id;
+    final circle = Container(
+      width: 32,
+      height: 32,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: allowed ? AppColors.buttonGradient : null,
+        color: allowed ? null : AppColors.surface3,
       ),
-      builder: (ctx) {
-        return Container(
-          padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Trigger Actions for "${campaign.campaignName}"',
-                      style: AppText.poppins(size: 16, weight: FontWeight.w700, color: AppColors.ink),
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: canReTrigger ? AppColors.evaGreen50 : AppColors.surface3,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      canReTrigger ? 'Re-Trigger: Enabled' : 'Re-Trigger: Disabled',
-                      style: AppText.poppins(
-                        size: 11,
-                        weight: FontWeight.w700,
-                        color: canReTrigger ? AppColors.evaGreenDeep : AppColors.ink3,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              ListTile(
-                enabled: canReTrigger,
-                leading: Icon(Icons.copy_rounded, color: canReTrigger ? AppColors.evaGreen : AppColors.ink4),
-                title: Text('Duplicate', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: canReTrigger ? AppColors.ink : AppColors.ink4)),
-                onTap: canReTrigger
-                    ? () async {
-                        Navigator.pop(ctx);
-                        await AppScope.of(context).reports.triggerStatus(campaign.id, 'Duplicate');
-                        if (mounted) {
-                          appToast(context, 'Campaign "${campaign.campaignName}" duplicated. Opening Compose Message...', isSuccess: true);
-                          nav.goTo(AppRoute.compose);
-                        }
-                      }
-                    : null,
-              ),
-              ListTile(
-                enabled: canReTrigger,
-                leading: Icon(Icons.mark_email_read_outlined, color: canReTrigger ? AppColors.info : AppColors.ink4),
-                title: Text('Read', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: canReTrigger ? AppColors.ink : AppColors.ink4)),
-                onTap: canReTrigger
-                    ? () async {
-                        Navigator.pop(ctx);
-                        await AppScope.of(context).reports.triggerStatus(campaign.id, 'Read');
-                        if (mounted) {
-                          appToast(context, 'Trigger set to Read. Opening Compose Message...', isSuccess: true);
-                          nav.goTo(AppRoute.compose);
-                        }
-                      }
-                    : null,
-              ),
-              ListTile(
-                enabled: canReTrigger,
-                leading: Icon(Icons.done_all_rounded, color: canReTrigger ? AppColors.evaGreen : AppColors.ink4),
-                title: Text('Delivered', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: canReTrigger ? AppColors.ink : AppColors.ink4)),
-                onTap: canReTrigger
-                    ? () async {
-                        Navigator.pop(ctx);
-                        await AppScope.of(context).reports.triggerStatus(campaign.id, 'Delivered');
-                        if (mounted) {
-                          appToast(context, 'Trigger set to Delivered. Opening Compose Message...', isSuccess: true);
-                          nav.goTo(AppRoute.compose);
-                        }
-                      }
-                    : null,
-              ),
-              ListTile(
-                enabled: canReTrigger,
-                leading: Icon(Icons.reply_rounded, color: canReTrigger ? Colors.purple : AppColors.ink4),
-                title: Text('Replied', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: canReTrigger ? AppColors.ink : AppColors.ink4)),
-                onTap: canReTrigger
-                    ? () async {
-                        Navigator.pop(ctx);
-                        await AppScope.of(context).reports.triggerStatus(campaign.id, 'Replied');
-                        if (mounted) {
-                          appToast(context, 'Trigger set to Replied. Opening Compose Message...', isSuccess: true);
-                          nav.goTo(AppRoute.compose);
-                        }
-                      }
-                    : null,
-              ),
-              ListTile(
-                enabled: canReTrigger,
-                leading: Icon(Icons.highlight_off_rounded, color: canReTrigger ? AppColors.danger : AppColors.ink4),
-                title: Text('Failed', style: AppText.poppins(size: 14, weight: FontWeight.w600, color: canReTrigger ? AppColors.danger : AppColors.ink4)),
-                onTap: canReTrigger
-                    ? () async {
-                        Navigator.pop(ctx);
-                        await AppScope.of(context).reports.triggerStatus(campaign.id, 'Failed');
-                        if (mounted) {
-                          appToast(context, 'Trigger set to Failed. Opening Compose Message...', isSuccess: true);
-                          nav.goTo(AppRoute.compose);
-                        }
-                      }
-                    : null,
-              ),
-            ],
-          ),
+      child: busy
+          ? const Padding(padding: EdgeInsets.all(9), child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+          : Icon(Icons.edit_outlined, size: 16, color: allowed ? Colors.white : AppColors.ink4),
+    );
+    if (!allowed) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => appToast(context, blockedByName ? "This can't be re-triggered" : "You don't have access to re-trigger campaigns"),
+        child: circle,
+      );
+    }
+    PopupMenuItem<String> item(String value, IconData icon, String label, {bool danger = false}) => PopupMenuItem(
+          value: value,
+          height: 44,
+          child: Row(children: [
+            Icon(icon, size: 18, color: danger ? AppColors.danger : AppColors.evaGreen),
+            const SizedBox(width: 10),
+            Text(label, style: AppText.sans(size: 13.5, weight: FontWeight.w700, color: danger ? AppColors.danger : AppColors.ink)),
+          ]),
         );
-      },
+    return PopupMenuButton<String>(
+      enabled: !busy && _triggeringId == null,
+      tooltip: 'Trigger',
+      padding: EdgeInsets.zero,
+      position: PopupMenuPosition.under,
+      offset: const Offset(0, 6),
+      color: AppColors.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 10,
+      shadowColor: const Color(0x5509180E),
+      constraints: const BoxConstraints(minWidth: 170),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      onSelected: (v) => _runTrigger(c, v),
+      itemBuilder: (_) => [
+        item('duplicate', Icons.copy_rounded, 'Duplicate'),
+        item('read', Icons.done_all_rounded, 'Read'),
+        item('delivered', Icons.check_circle_outline_rounded, 'Delivered'),
+        item('replied', Icons.reply_rounded, 'Replied'),
+        const PopupMenuDivider(height: 8),
+        item('failed', Icons.cancel_outlined, 'Failed', danger: true),
+      ],
+      child: circle,
     );
   }
 
@@ -373,7 +399,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Widget build(BuildContext context) {
     final nav = AppNav.of(context);
     final mq = MediaQuery.of(context);
-    final topPad = mq.padding.top;
     final bottomPad = mq.padding.bottom;
     final tabs = allowedTabs(context, AppRoute.reports, _tabLabels);
     if (!tabs.contains(_activeTab)) {
@@ -383,60 +408,96 @@ class _ReportsScreenState extends State<ReportsScreen> {
         if (mounted) _loadData();
       });
     }
-    return Scaffold(
-      backgroundColor: AppColors.evaGreenDeep,
-      body: Column(
-        children: [
-          // Header Bar
-          Container(
-            padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 20),
-            decoration: const BoxDecoration(
-              gradient: AppColors.evaGradient,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    GlassIconButton(
-                      icon: _selectedCampaign != null ? Icons.arrow_back_rounded : Icons.menu_rounded,
-                      onTap: _selectedCampaign != null ? () => setState(() => _selectedCampaign = null) : nav.openDrawer,
-                      tooltip: _selectedCampaign != null ? 'Back' : 'Menu',
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _selectedCampaign != null
-                          ? GestureDetector(
-                              onTap: () => setState(() => _selectedCampaign = null),
-                              child: Text(
-                                '$_tabLabel > ${_selectedCampaign!.campaignName}',
-                                style: AppText.poppins(size: 18, weight: FontWeight.w800, color: Colors.white),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            )
-                          : Text(
-                              'Reports',
-                              style: AppText.poppins(size: 19, weight: FontWeight.w800, color: Colors.white),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                    ),
-                    GlassIconButton(
-                      icon: Icons.notifications_none_rounded,
-                      onTap: () {},
-                      tooltip: 'Notifications',
-                    ),
-                  ],
+
+    // Campaign detail: a plain bar (back, "Tab > Campaign", bell) over the page.
+    if (_selectedCampaign != null) {
+      return ColoredBox(
+        color: AppColors.surface2,
+        child: Column(
+          children: [
+            _ReportsBar(
+              leading: GlassIconButton(
+                icon: Icons.arrow_back_rounded,
+                onTap: () => setState(() => _selectedCampaign = null),
+                tooltip: 'Back',
+              ),
+              title: GestureDetector(
+                onTap: () => setState(() => _selectedCampaign = null),
+                child: Text(
+                  '$_tabLabel > ${_selectedCampaign!.campaignName}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.display(size: 23, weight: FontWeight.w700, color: Colors.white, letterSpacing: -0.6, height: 1.1)
+                      .copyWith(shadows: GlassIconButton.onGreenShadow),
                 ),
-                if (_selectedCampaign == null) ...[
-                  if (tabs.length > 1) const SizedBox(height: 14),
-                  GreenSegmented(
-                    items: [for (final t in tabs) _tabLabels[t]],
-                    selected: tabs.indexOf(_activeTab),
-                    onChanged: (pos) {
-                      final i = tabs[pos];
-                      if (_activeTab != i) {
+              ),
+              actions: [
+                GlassIconButton(
+                  icon: Icons.notifications_none_rounded,
+                  onTap: () {},
+                  tooltip: 'Notifications',
+                ),
+              ],
+            ),
+            Expanded(
+              child: MediaQuery(
+                data: mq.copyWith(padding: mq.padding.copyWith(top: 0, bottom: bottomPad)),
+                child: _buildCampaignDetailView(),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return GreenHeaderScaffold(
+      title: 'Reports',
+      onMenu: nav.openDrawer,
+      actions: [
+        GlassIconButton(
+          icon: Icons.notifications_none_rounded,
+          onTap: () {},
+          tooltip: 'Notifications',
+        ),
+      ],
+      // Broadcast / API / Schedule Logs as text tabs at the top of the sheet;
+      // Schedule Logs adds its two sub-tabs as chips.
+      sheet: Column(
+        children: [
+          if (tabs.length > 1)
+            AppTabBar(
+              tabs: [for (final t in tabs) _tabLabels[t]],
+              selected: tabs.indexOf(_activeTab),
+              onChanged: (pos) {
+                final i = tabs[pos];
+                if (_activeTab != i) {
+                  setState(() {
+                    _activeTab = i;
+                    _selectedCampaign = null;
+                    _searchQuery = '';
+                    _currentPage = 1;
+                  });
+                  if (_scrollController.hasClients) {
+                    _scrollController.jumpTo(0.0);
+                  }
+                  _loadData();
+                }
+              },
+            ),
+          if (_activeTab == 2)
+            SizedBox(
+              width: double.infinity,
+              child: ProtoChipRow(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+              chips: [
+                for (final (i, label) in const ['Schedule Reports', 'Schedule Logs'].indexed)
+                  ProtoChip(
+                    label: label,
+                    selected: _scheduleSubTab == i,
+                    onTap: () {
+                      if (_scheduleSubTab != i) {
                         setState(() {
-                          _activeTab = i;
+                          _scheduleSubTab = i;
                           _selectedCampaign = null;
                           _searchQuery = '';
                           _currentPage = 1;
@@ -444,85 +505,32 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         if (_scrollController.hasClients) {
                           _scrollController.jumpTo(0.0);
                         }
-                        _loadData();
                       }
                     },
                   ),
-                  if (_activeTab == 2) ...[
+              ],
+              ),
+            ),
+          const Divider(height: 1, thickness: 1, color: AppColors.line2),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _loadData,
+              color: AppColors.evaGreen,
+              child: ListView(
+                controller: _scrollController,
+                padding: EdgeInsets.fromLTRB(16, 14, 16, bottomPad + 16),
+                children: [
+                  // `.crumb`: Reports › <tab>
+                  Text('Reports › $_tabLabel', style: _crumb),
+                  const SizedBox(height: 12),
+                  if (_activeTab == 2)
+                    _buildScheduleLogsView()
+                  else ...[
+                    _buildChartCard(),
                     const SizedBox(height: 12),
-                    GreenChipTabs(
-                      items: const ['Schedule Reports', 'Schedule Logs'],
-                      selected: _scheduleSubTab,
-                      onChanged: (i) {
-                        if (_scheduleSubTab != i) {
-                          setState(() {
-                            _scheduleSubTab = i;
-                            _selectedCampaign = null;
-                            _searchQuery = '';
-                            _currentPage = 1;
-                          });
-                          if (_scrollController.hasClients) {
-                            _scrollController.jumpTo(0.0);
-                          }
-                        }
-                      },
-                    ),
+                    _buildCampaignsTableCard(),
                   ],
                 ],
-              ],
-            ),
-          ),
-
-          // Main Content with Curvy Top
-          Expanded(
-            child: Container(
-              decoration: const BoxDecoration(
-                color: AppColors.surface2,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              child: ClipRRect(
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                child: MediaQuery(
-                  data: mq.copyWith(
-                    padding: mq.padding.copyWith(top: 0, bottom: bottomPad),
-                  ),
-                  child: _selectedCampaign != null
-                      ? _buildCampaignDetailView()
-                      : RefreshIndicator(
-                          onRefresh: _loadData,
-                          color: AppColors.evaGreen,
-                          child: ListView(
-                            controller: _scrollController,
-                            padding: EdgeInsets.fromLTRB(14, 16, 14, bottomPad + 16),
-                            children: [
-                              Row(
-                                children: [
-                                  Text(
-                                    'Reports',
-                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
-                                  ),
-                                  const Padding(
-                                    padding: EdgeInsets.symmetric(horizontal: 4),
-                                    child: Icon(Icons.chevron_right_rounded, size: 14, color: AppColors.ink4),
-                                  ),
-                                  Text(
-                                    _tabLabel,
-                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreen),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 12),
-                              if (_activeTab == 2)
-                                _buildScheduleLogsView()
-                              else ...[
-                                _buildChartCard(),
-                                const SizedBox(height: 16),
-                                _buildCampaignsTableCard(),
-                              ],
-                            ],
-                          ),
-                        ),
-                ),
               ),
             ),
           ),
@@ -530,6 +538,35 @@ class _ReportsScreenState extends State<ReportsScreen> {
       ),
     );
   }
+
+  static TextStyle get _crumb => AppText.sans(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3);
+
+  /// `.card`: white, 20 radius, hairline border and a whisper of shadow.
+  static final BoxDecoration _card = BoxDecoration(
+    color: Colors.white,
+    borderRadius: BorderRadius.circular(20),
+    border: Border.all(color: const Color(0xFFE9EFE6)),
+    boxShadow: AppColors.shadowXs,
+  );
+
+  /// The prototype's status colours: green done, red failed, grey cancelled, amber otherwise.
+  static (Color, Color) _statusPal(String status) {
+    final s = status.toLowerCase().trim();
+    if (s == 'completed' || s == 'sent') return ProtoPal.green;
+    if (s == 'failed') return ProtoPal.red;
+    if (s == 'cancelled' || s == 'canceled') return ProtoPal.grey;
+    return ProtoPal.amber;
+  }
+
+  /// `.sno`: the paper-coloured serial-number bubble.
+  Widget _sno(int n) => Container(
+        constraints: const BoxConstraints(minWidth: 26),
+        height: 26,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(999)),
+        child: Text('$n', style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink)),
+      );
 
   Widget _wabaChip(IconData icon, String text) {
     return Container(
@@ -617,92 +654,61 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final dates = _chartPoints.map((p) => p.date).toList();
 
     return Container(
-
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowXs,
-      ),
+      decoration: _card,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Title, with Download Report as an icon at the card's top right.
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: Text(
-                  'Delivery Chart for last 7 Days Report',
-                  style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.ink),
+                  _dateRange == null ? 'Delivery Chart for last 7 Days Report' : 'Delivery Chart ($rangeLabel)',
+                  style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.3),
                 ),
               ),
+              const SizedBox(width: 8),
+              _DownloadIconBtn(busy: _downloadingReport, onTap: _downloadReport),
             ],
           ),
           const SizedBox(height: 12),
-          Row(
+          // Date-range chip (with a clear button once set).
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: GestureDetector(
-                  onTap: _selectDateRange,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: AppColors.accentSoft,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.evaGreen200),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            rangeLabel,
-                            style: AppText.poppins(
-                              size: 12,
-                              weight: FontWeight.w600,
-                              color: _dateRange == null ? AppColors.ink3 : AppColors.evaGreenDeep,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        if (_dateRange == null)
-                          const Icon(Icons.calendar_today_rounded, size: 14, color: AppColors.evaGreenDeep)
-                        else
-                          GestureDetector(
-                            onTap: () {
-                              setState(() => _dateRange = null);
-                              _loadData();
-                            },
-                            child: const Icon(Icons.close_rounded, size: 14, color: AppColors.evaGreenDeep),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
+              ProtoChip(
+                label: rangeLabel,
+                icon: Icons.calendar_today_outlined,
+                selected: _dateRange != null,
+                onTap: _selectDateRange,
               ),
-              const SizedBox(width: 10),
-              ElevatedButton.icon(
-                onPressed: _downloadReport,
-                icon: const Icon(Icons.download_rounded, size: 16, color: Colors.white),
-                label: Text('Download Report', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              if (_dateRange != null)
+                _IBtn(
+                  icon: Icons.close_rounded,
+                  tooltip: 'Clear dates',
+                  onTap: () {
+                    setState(() {
+                      _dateRange = null;
+                      _currentPage = 1;
+                    });
+                    _loadData();
+                  },
                 ),
-              ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
 
-          // Chart Legends matching dashboard_screen.dart
+          // `.legend`: small rounded squares in the series colours.
           Row(
             children: [
               _legendDot(const Color(0xFF177A36), 'Sent'),
-              const SizedBox(width: 16),
+              const SizedBox(width: 14),
               _legendDot(const Color(0xFF3CC23F), 'Delivered'),
-              const SizedBox(width: 16),
+              const SizedBox(width: 14),
               _legendDot(const Color(0xFF85D653), 'Read'),
             ],
           ),
@@ -712,7 +718,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           if (_loading)
             const SizedBox(height: 150, child: SkeletonView(children: [SkeletonBox(height: 150, radius: 12)]))
           else if (sentPts.isEmpty)
-            const SizedBox(height: 150, child: Center(child: Text('No chart data available')))
+            SizedBox(height: 150, child: Center(child: Text('No chart data available', style: ProtoText.t2(color: AppColors.ink3))))
           else
             TrendChart(
               sentValues: sentPts,
@@ -729,108 +735,81 @@ class _ReportsScreenState extends State<ReportsScreen> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(width: 9, height: 9, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+        Container(width: 10, height: 10, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3))),
         const SizedBox(width: 6),
-        Text(label, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3)),
+        Text(label, style: AppText.sans(size: 11, weight: FontWeight.w600, color: AppColors.ink2)),
       ],
     );
   }
 
+  /// `.pager`: "Showing a - b of n" and the page-size chip, then first /
+  /// previous / "Page x of y" / next / last.
   Widget _buildPaginationBar(int totalRecords, int totalPages, int currentPage) {
     if (totalRecords == 0) return const SizedBox.shrink();
     final startNum = (totalRecords == 0) ? 0 : (currentPage - 1) * _pageSize + 1;
     final endNum = (currentPage * _pageSize).clamp(0, totalRecords);
 
-    return Container(
-      margin: const EdgeInsets.only(top: 10, bottom: 20),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowXs,
-      ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 6, 2, 20),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Text(
-                'Showing $startNum - $endNum of $totalRecords',
-                style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
-              ),
+              Text('Showing $startNum - $endNum of $totalRecords', style: ProtoText.t3()),
               const Spacer(),
-              DropdownButtonHideUnderline(
-                child: DropdownButton<int>(
-                  value: _pageSize,
-                  icon: const Icon(Icons.arrow_drop_down_rounded, size: 18, color: AppColors.ink2),
-                  style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink),
-                  onChanged: (val) {
-                    if (val != null && val != _pageSize) {
-                      setState(() {
-                        _pageSize = val;
-                        _currentPage = 1;
-                      });
-                    }
-                  },
-                  items: const [10, 20, 50].map((size) {
-                    return DropdownMenuItem<int>(
-                      value: size,
-                      child: Text('$size / page', style: AppText.poppins(size: 12, weight: FontWeight.w600)),
-                    );
-                  }).toList(),
+              PopupMenuButton<int>(
+                position: PopupMenuPosition.under,
+                offset: const Offset(0, 6),
+                color: Colors.white,
+                surfaceTintColor: Colors.transparent,
+                elevation: 10,
+                shadowColor: const Color(0x5509180E),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                onSelected: (val) {
+                  if (val != _pageSize) {
+                    setState(() {
+                      _pageSize = val;
+                      _currentPage = 1;
+                    });
+                  }
+                },
+                itemBuilder: (_) => const [10, 20, 50].map((size) {
+                  return PopupMenuItem<int>(
+                    value: size,
+                    height: 44,
+                    child: Row(children: [
+                      Expanded(child: Text('$size / page', style: AppText.sans(size: 13.5, weight: FontWeight.w600, color: AppColors.ink))),
+                      if (size == _pageSize) const Icon(Icons.check_rounded, size: 16, color: AppColors.evaGreen),
+                    ]),
+                  );
+                }).toList(),
+                child: Container(
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(999), border: Border.all(color: AppColors.line)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text('$_pageSize / page', style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
+                    const SizedBox(width: 6),
+                    const Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: AppColors.ink2),
+                  ]),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              IconButton(
-                icon: const Icon(Icons.first_page_rounded, size: 20),
-                onPressed: currentPage > 1 ? () => setState(() => _currentPage = 1) : null,
-                color: AppColors.evaGreen,
-                disabledColor: AppColors.ink4,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              ),
-              IconButton(
-                icon: const Icon(Icons.chevron_left_rounded, size: 22),
-                onPressed: currentPage > 1 ? () => setState(() => _currentPage--) : null,
-                color: AppColors.evaGreen,
-                disabledColor: AppColors.ink4,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppColors.evaGreen50,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  'Page $currentPage of $totalPages',
-                  style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                icon: const Icon(Icons.chevron_right_rounded, size: 22),
-                onPressed: currentPage < totalPages ? () => setState(() => _currentPage++) : null,
-                color: AppColors.evaGreen,
-                disabledColor: AppColors.ink4,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              ),
-              IconButton(
-                icon: const Icon(Icons.last_page_rounded, size: 20),
-                onPressed: currentPage < totalPages ? () => setState(() => _currentPage = totalPages) : null,
-                color: AppColors.evaGreen,
-                disabledColor: AppColors.ink4,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              ),
+              _IBtn(icon: Icons.arrow_back_rounded, size: 14, tooltip: 'First page', onTap: currentPage > 1 ? () => setState(() => _currentPage = 1) : null),
+              const SizedBox(width: 2),
+              _IBtn(icon: Icons.chevron_left_rounded, size: 16, tooltip: 'Previous page', onTap: currentPage > 1 ? () => setState(() => _currentPage--) : null),
+              const SizedBox(width: 2),
+              Text('Page $currentPage of $totalPages', style: ProtoText.t3()),
+              const SizedBox(width: 2),
+              _IBtn(icon: Icons.chevron_right_rounded, size: 16, tooltip: 'Next page', onTap: currentPage < totalPages ? () => setState(() => _currentPage++) : null),
+              const SizedBox(width: 2),
+              _IBtn(icon: Icons.arrow_forward_rounded, size: 14, tooltip: 'Last page', onTap: currentPage < totalPages ? () => setState(() => _currentPage = totalPages) : null),
             ],
           ),
         ],
@@ -856,7 +835,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
       sourceTab = 'Schedule Reports';
     }
 
-    final filtered = campaigns.where((c) => c.campaignName.toLowerCase().contains(_searchQuery.toLowerCase())).toList();
+    // Server lists already come narrowed to the range; Schedule Reports (all
+    // campaigns, as on the web) are narrowed here.
+    final dateFiltered = filterCampaignsByDateRange(campaigns, _effectiveRange);
+    final filtered = dateFiltered
+        .where((c) => c.campaignName.toLowerCase().contains(_searchQuery.toLowerCase()))
+        .toList();
 
     final totalRecords = filtered.length;
     final totalPages = (totalRecords / _pageSize).ceil().clamp(1, 9999);
@@ -870,51 +854,34 @@ class _ReportsScreenState extends State<ReportsScreen> {
       children: [
         Row(
           children: [
-            Text(
-              title,
-              style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink),
-            ),
-            const Spacer(),
-            Text('$totalRecords records', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
+            Expanded(child: Text(title, style: ProtoText.h2(17))),
+            Text('$totalRecords records', style: ProtoText.t3()),
           ],
         ),
         const SizedBox(height: 12),
 
         // Search Field
-        TextField(
+        ProtoSearchBox(
+          hint: 'Search campaign name...',
           onChanged: (val) {
             setState(() {
               _searchQuery = val;
               _currentPage = 1;
             });
           },
-          decoration: InputDecoration(
-            hintText: 'Search campaign name...',
-            hintStyle: AppText.poppins(size: 13, color: AppColors.ink3),
-            prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: AppColors.line),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: AppColors.line),
-            ),
-          ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 12),
 
         if (_loading)
-          const SkeletonCards(count: 4, lines: 0, padding: EdgeInsets.only(top: 6))
+          const SkeletonCards(count: 4, lines: 0, padding: EdgeInsets.zero)
         else if (filtered.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(24),
-            child: Center(
-              child: Text('No campaigns found.', style: AppText.poppins(size: 13, color: AppColors.ink3)),
-            ),
+          ProtoEmptyState(
+            icon: Icons.bar_chart_rounded,
+            title: _searchQuery.isNotEmpty
+                ? 'No campaigns found.'
+                : _dateRange != null
+                    ? 'No campaigns found in this date range.'
+                    : 'No campaigns found in the last 7 days.',
           )
         else ...[
           ListView.builder(
@@ -935,113 +902,67 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Widget _buildCampaignCard(int sno, BroadcastCampaign c, [String sourceTab = 'Broadcast']) {
-    final isCompleted = c.status.toLowerCase() == 'completed';
-    final isFailed = c.status.toLowerCase() == 'failed';
-
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowXs,
-      ),
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: _card,
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(20),
         child: InkWell(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(20),
           onTap: () => _openCampaignDetails(c, sourceTab),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Row 1: S.No + Campaign Name + Status + Re-Trigger Button
+                // S.No, campaign name and status
                 Row(
                   children: [
-                    Container(
-                      width: 26,
-                      height: 26,
-                      alignment: Alignment.center,
-                      decoration: const BoxDecoration(
-                        color: AppColors.surface2,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Text('$sno', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink2)),
-                    ),
-                    const SizedBox(width: 10),
+                    _sno(sno),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         c.campaignName,
-                        style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
+                        style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDark),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
                     const SizedBox(width: 8),
-                    // Status Chip
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: isCompleted
-                            ? AppColors.evaGreen50
-                            : (isFailed ? AppColors.danger.withValues(alpha: 0.1) : Colors.amber.withValues(alpha: 0.1)),
-                        borderRadius: BorderRadius.circular(12),
+                    ProtoPill(c.status, pal: _statusPal(c.status)),
+                    // Trigger, as on the web: Broadcast Logs and Schedule Reports (not API Logs).
+                    if (sourceTab == 'Broadcast' || sourceTab == 'Schedule Reports') ...[
+                      const SizedBox(width: 8),
+                      _triggerButton(
+                        c,
+                        permKey: sourceTab == 'Broadcast' ? 'broadcastLogs' : 'scheduleLogs',
+                        nameRule: sourceTab == 'Broadcast',
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              color: isCompleted
-                                  ? AppColors.evaGreen
-                                  : (isFailed ? AppColors.danger : Colors.amber),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            c.status,
-                            style: AppText.poppins(
-                              size: 11,
-                              weight: FontWeight.w800,
-                              color: isCompleted
-                                  ? AppColors.evaGreenDeep
-                                  : (isFailed ? AppColors.danger : Colors.amber.shade900),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    ],
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Row(
                   children: [
-                    const Icon(Icons.access_time_rounded, size: 13, color: AppColors.ink4),
-                    const SizedBox(width: 5),
-                    Text(
-                      'Published: ${c.formattedPublishedTime}',
-                      style: AppText.poppins(size: 12, weight: FontWeight.w500, color: AppColors.ink3),
+                    const Icon(Icons.access_time_rounded, size: 14, color: AppColors.ink3),
+                    const SizedBox(width: 3),
+                    Expanded(
+                      child: Text('Published: ${c.formattedPublishedTime}', style: ProtoText.t3()),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                const Divider(height: 1, color: AppColors.line),
-                const SizedBox(height: 10),
-                // Row 3: Metrics Pills Grid
+                const SizedBox(height: 8),
+                // `.mpill`s: label and bold count; Failed turns red when non-zero.
                 Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
+                  spacing: 5,
+                  runSpacing: 5,
                   children: [
-                    _metricBadge('Submitted: ${c.submitted}', AppColors.ink2),
-                    _metricBadge('Failed: ${c.failedUsers}', c.failedUsers > 0 ? AppColors.danger : AppColors.ink3),
-                    _metricBadge('Sent: ${c.sent}', AppColors.evaGreenDeep),
-                    _metricBadge('Delivered: ${c.delivered}', const Color(0xFF00B4B4)),
-                    _metricBadge('Read: ${c.read}', const Color(0xFF0E9371)),
-                    _metricBadge('Replied: ${c.replied}', Colors.purple),
+                    _metricBadge('Submitted', c.submitted),
+                    _metricBadge('Failed', c.failedUsers, bad: c.failedUsers > 0),
+                    _metricBadge('Sent', c.sent),
+                    _metricBadge('Delivered', c.delivered),
+                    _metricBadge('Read', c.read),
+                    _metricBadge('Replied', c.replied),
                   ],
                 ),
               ],
@@ -1052,16 +973,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
-  Widget _metricBadge(String label, Color color) {
+  Widget _metricBadge(String label, int value, {bool bad = false}) {
+    final fg = bad ? AppColors.danger : AppColors.ink2;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(6),
+        color: bad ? AppColors.dangerBg : AppColors.surface2,
+        borderRadius: BorderRadius.circular(999),
       ),
-      child: Text(
-        label,
-        style: AppText.poppins(size: 11, weight: FontWeight.w700, color: color),
+      child: Text.rich(
+        TextSpan(children: [
+          TextSpan(text: '$label: '),
+          TextSpan(text: '$value', style: const TextStyle(fontWeight: FontWeight.w800)),
+        ]),
+        style: AppText.sans(size: 10.5, weight: FontWeight.w500, color: fg),
       ),
     );
   }
@@ -1119,84 +1044,38 @@ class _ReportsScreenState extends State<ReportsScreen> {
       children: [
         Row(
           children: [
-            Text('Schedule Logs', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-            const Spacer(),
-            Text('$totalRecords records', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
+            Expanded(child: Text('Schedule Logs', style: ProtoText.h2(17))),
+            Text('$totalRecords records', style: ProtoText.t3()),
           ],
         ),
         const SizedBox(height: 12),
 
         // Search Input
-        Container(
-          height: 40,
-          margin: const EdgeInsets.only(bottom: 12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AppColors.line),
-          ),
-          child: TextField(
-            onChanged: (val) => setState(() {
-              _searchQuery = val.trim();
-              _currentPage = 1;
-            }),
-            style: AppText.poppins(size: 13, color: AppColors.ink),
-            decoration: InputDecoration(
-              hintText: 'Search campaign name, phone, status...',
-              hintStyle: AppText.poppins(size: 12.5, color: AppColors.ink4),
-              prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
-              suffixIcon: _searchQuery.isNotEmpty
-                  ? GestureDetector(
-                      onTap: () => setState(() {
-                        _searchQuery = '';
-                        _currentPage = 1;
-                      }),
-                      child: const Icon(Icons.clear_rounded, size: 16, color: AppColors.ink3),
-                    )
-                  : null,
-              border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            ),
-          ),
+        ProtoSearchBox(
+          hint: 'Search campaign name, phone, status...',
+          onChanged: (val) => setState(() {
+            _searchQuery = val.trim();
+            _currentPage = 1;
+          }),
+          trailing: _searchQuery.isNotEmpty
+              ? GestureDetector(
+                  onTap: () => setState(() {
+                    _searchQuery = '';
+                    _currentPage = 1;
+                  }),
+                  child: const Icon(Icons.close_rounded, size: 16, color: AppColors.ink3),
+                )
+              : null,
         ),
+        const SizedBox(height: 12),
 
         if (_loading)
           const SkeletonCards(count: 4, lines: 2, chips: false, padding: EdgeInsets.zero)
         else if (filtered.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppColors.line),
-              boxShadow: AppColors.shadowXs,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  width: 52,
-                  height: 52,
-                  decoration: const BoxDecoration(
-                    color: AppColors.surface2,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.schedule_rounded, size: 26, color: AppColors.ink3),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  _searchQuery.isNotEmpty ? 'No matching schedule logs' : 'No schedule logs found',
-                  style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  _searchQuery.isNotEmpty ? 'Try a different search term.' : 'There are currently no scheduled campaigns in this account.',
-                  style: AppText.poppins(size: 12, color: AppColors.ink3),
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
+          ProtoEmptyState(
+            icon: _searchQuery.isNotEmpty ? Icons.search_rounded : Icons.schedule_rounded,
+            title: _searchQuery.isNotEmpty ? 'No matching schedule logs' : 'No schedule logs found',
+            subtitle: _searchQuery.isNotEmpty ? 'Try a different search term.' : 'There are currently no scheduled campaigns in this account.',
           )
         else ...[
           ListView.builder(
@@ -1212,123 +1091,55 @@ class _ReportsScreenState extends State<ReportsScreen> {
               final isScheduled = lower == 'scheduled' || lower == 'pending' || lower == 'queued';
               final isCancelled = lower == 'cancelled' || lower == 'canceled';
 
-              final Color statusColor;
-              final Color statusBg;
-              final Color statusDot;
-
-              if (isSent) {
-                statusColor = AppColors.evaGreenDeep;
-                statusBg = AppColors.evaGreen50;
-                statusDot = AppColors.evaGreen;
-              } else if (isScheduled) {
-                statusColor = Colors.amber.shade900;
-                statusBg = Colors.amber.withValues(alpha: 0.1);
-                statusDot = Colors.amber;
-              } else if (isCancelled) {
-                statusColor = AppColors.ink3;
-                statusBg = AppColors.surface2;
-                statusDot = AppColors.ink4;
-              } else {
-                statusColor = Colors.red.shade700;
-                statusBg = Colors.red.withValues(alpha: 0.1);
-                statusDot = Colors.red;
-              }
+              final (Color, Color) statusPal = isSent
+                  ? ProtoPal.green
+                  : isScheduled
+                      ? ProtoPal.amber
+                      : isCancelled
+                          ? ProtoPal.grey
+                          : ProtoPal.red;
 
               final canEdit = isScheduled;
 
               return Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.line),
-                  boxShadow: AppColors.shadowXs,
-                ),
+                margin: const EdgeInsets.only(bottom: 10),
+                decoration: _card,
                 padding: const EdgeInsets.all(14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        Container(
-                          width: 26,
-                          height: 26,
-                          alignment: Alignment.center,
-                          decoration: const BoxDecoration(
-                            color: AppColors.surface2,
-                            shape: BoxShape.circle,
-                          ),
-                          child: Text('$sno', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink2)),
-                        ),
-                        const SizedBox(width: 10),
+                        _sno(sno),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             item.campaignName,
-                            style: AppText.poppins(size: 14.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
+                            style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink),
                           ),
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: statusBg,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(width: 6, height: 6, decoration: BoxDecoration(color: statusDot, shape: BoxShape.circle)),
-                              const SizedBox(width: 5),
-                              Text(
-                                item.status,
-                                style: AppText.poppins(size: 11, weight: FontWeight.w800, color: statusColor),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
+                        ProtoPill(item.status, pal: statusPal),
+                        const SizedBox(width: 6),
                         Tooltip(
                           message: canEdit ? 'Edit Schedule Time & Timezone' : 'View Schedule Details',
-                          child: ElevatedButton.icon(
-                            onPressed: () => _openEditScheduleModal(item),
-                            icon: Icon(canEdit ? Icons.edit_rounded : Icons.visibility_rounded, size: 14, color: Colors.white),
-                            label: Text(canEdit ? 'Edit' : 'View', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: Colors.white)),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: canEdit ? AppColors.evaGreen : AppColors.ink2,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              elevation: 0,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                            ),
+                          child: _PillBtn(
+                            label: canEdit ? 'Edit' : 'View',
+                            icon: canEdit ? Icons.edit_outlined : Icons.visibility_outlined,
+                            primary: canEdit,
+                            onTap: () => _openEditScheduleModal(item),
                           ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 10),
-                    const Divider(height: 1, color: AppColors.line),
-                    const SizedBox(height: 10),
+                    // Two `.cstat` boxes: Scheduled Time and Created At.
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('Scheduled Time', style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink4)),
-                              const SizedBox(height: 2),
-                              Text(item.scheduledTime, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink)),
-                            ],
-                          ),
-                        ),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('Created At', style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink4)),
-                              const SizedBox(height: 2),
-                              Text(item.createdAt, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink)),
-                            ],
-                          ),
-                        ),
+                        Expanded(child: _cstat('Scheduled Time', item.scheduledTime)),
+                        const SizedBox(width: 8),
+                        Expanded(child: _cstat('Created At', item.createdAt)),
                       ],
                     ),
                   ],
@@ -1341,6 +1152,19 @@ class _ReportsScreenState extends State<ReportsScreen> {
       ],
     );
   }
+
+  Widget _cstat(String label, String value) => Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: ProtoText.t3()),
+            const SizedBox(height: 2),
+            Text(value, style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink)),
+          ],
+        ),
+      );
 
   // Web broadcast-logs detail table: (header, width) per column.
   static const _logCols = <(String, double)>[
@@ -1372,95 +1196,50 @@ class _ReportsScreenState extends State<ReportsScreen> {
             .toList();
 
     final tabLabel = _tabLabel;
+    final link = AppText.sans(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDark);
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(14, 14, 14, MediaQuery.of(context).padding.bottom + 14),
+      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-        // Breadcrumb Header like Web
+        // `.crumb` with links back: Reports › <tab> › <campaign>
         Row(
           children: [
-            InkWell(
+            GestureDetector(
               onTap: () => setState(() => _selectedCampaign = null),
-              borderRadius: BorderRadius.circular(4),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
-                child: Text('Reports', style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
-              ),
+              child: Text('Reports', style: link),
             ),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 2),
-              child: Icon(Icons.chevron_right_rounded, size: 14, color: AppColors.ink4),
-            ),
-            InkWell(
+            Text(' › ', style: _crumb),
+            GestureDetector(
               onTap: () => setState(() => _selectedCampaign = null),
-              borderRadius: BorderRadius.circular(4),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
-                child: Text(tabLabel, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
-              ),
+              child: Text(tabLabel, style: link),
             ),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 2),
-              child: Icon(Icons.chevron_right_rounded, size: 14, color: AppColors.ink4),
-            ),
+            Text(' › ', style: _crumb),
             Expanded(
               child: Text(
                 c.campaignName,
-                style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.evaGreen),
+                style: _crumb,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
 
-        // Back + Download Report (web keeps these on one bar; search wraps below on phones)
+        // Back, and Download Report as an icon on the right.
         Row(
           children: [
-            ElevatedButton.icon(
-              onPressed: () => setState(() => _selectedCampaign = null),
-              icon: const Icon(Icons.keyboard_return_rounded, size: 17, color: Colors.white),
-              label: Text('Back', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: Colors.white)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                elevation: 0,
-              ),
-            ),
+            ProtoButton.soft('Back', icon: Icons.arrow_back_rounded, small: true, onTap: () => setState(() => _selectedCampaign = null)),
             const Spacer(),
-            ElevatedButton.icon(
-              onPressed: _downloadReport,
-              icon: const Icon(Icons.download_rounded, size: 17, color: Colors.white),
-              label: Text('Download Report', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: Colors.white)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                elevation: 0,
-              ),
-            ),
+            _DownloadIconBtn(busy: _downloadingReport, onTap: _downloadReport),
           ],
         ),
-        const SizedBox(height: 10),
-        TextField(
+        const SizedBox(height: 12),
+        ProtoSearchBox(
+          hint: 'Search Contact',
           onChanged: (val) => setState(() => _searchQuery = val),
-          style: AppText.poppins(size: 13, color: AppColors.ink),
-          decoration: InputDecoration(
-            isDense: true,
-            hintText: 'Search Contact',
-            hintStyle: AppText.poppins(size: 13, color: AppColors.ink4),
-            prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink4),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.line)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.evaGreen)),
-          ),
         ),
         const SizedBox(height: 12),
 
@@ -1468,11 +1247,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         Flexible(
           child: Container(
             clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.line),
-            ),
+            decoration: _card,
             child: LayoutBuilder(
               builder: (ctx, box) {
                 final scale = box.maxWidth > _logTableWidth ? box.maxWidth / _logTableWidth : 1.0;
@@ -1491,7 +1266,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         Flexible(
                           child: SkeletonView(children: [
                             for (var r = 0; r < 10; r++) ...[
-                              if (r > 0) const Divider(height: 1, color: AppColors.line),
+                              if (r > 0) const Divider(height: 1, thickness: 1, color: AppColors.line2),
                               Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
                                 child: Row(children: [
@@ -1506,8 +1281,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         )
                       else
                         Padding(
-                          padding: const EdgeInsets.all(28),
-                          child: Text('No log records found.', style: AppText.poppins(size: 13, color: AppColors.ink3)),
+                          padding: const EdgeInsets.all(24),
+                          child: Text('No log records found.', style: ProtoText.t3()),
                         ),
                     ],
                   );
@@ -1526,7 +1301,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                             shrinkWrap: true,
                             padding: EdgeInsets.zero,
                             itemCount: rows.length,
-                            separatorBuilder: (_, _) => const Divider(height: 1, color: AppColors.line),
+                            separatorBuilder: (_, _) => const Divider(height: 1, thickness: 1, color: AppColors.line2),
                             itemBuilder: (_, i) => _buildLogRow(c, rows[i], i + 1, widths),
                           ),
                         ),
@@ -1546,16 +1321,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Widget _logCell(double width, Widget child, {bool center = false}) => SizedBox(
         width: width,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
           child: Align(alignment: center ? Alignment.center : Alignment.centerLeft, child: child),
         ),
       );
 
   Widget _buildLogHeader(List<double> widths) {
     return Container(
-      height: 48,
+      height: 40,
       decoration: const BoxDecoration(
-        color: AppColors.surface2,
+        color: Colors.white,
         border: Border(bottom: BorderSide(color: AppColors.line)),
       ),
       child: Row(
@@ -1566,8 +1341,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               Text(_logCols[i].$1,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink)),
-              center: i >= 2,
+                  style: AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
             ),
         ],
       ),
@@ -1582,21 +1356,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
         height: 56,
         child: Row(
           children: [
-            _logCell(widths[0], Text('$sno', style: AppText.poppins(size: 13, color: AppColors.ink2))),
+            _logCell(widths[0], Text('$sno', style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink))),
             _logCell(
               widths[1],
               Text(rec.mobileNumber,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink)),
+                  style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink)),
             ),
             for (var s = 0; s < _logStages.length; s++)
               _logCell(
                 widths[2 + s],
                 stage == _logStages[s]
-                    ? const Icon(Icons.check_rounded, size: 22, color: AppColors.evaGreen)
+                    ? Icon(Icons.check_rounded, size: 18, color: _logStages[s] == 'Failed' ? const Color(0xFFDC2626) : AppColors.evaGreen)
                     : const SizedBox.shrink(),
-                center: true,
               ),
             _logCell(
               widths[7],
@@ -1605,20 +1378,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       message: rec.reason.isNotEmpty ? rec.reason : 'Failed to send message',
                       triggerMode: TooltipTriggerMode.tap,
                       showDuration: const Duration(seconds: 4),
-                      child: const Icon(Icons.info_outline_rounded, size: 22, color: AppColors.danger),
+                      child: const SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: Icon(Icons.info_outline_rounded, size: 16, color: Color(0xFFDC2626)),
+                      ),
                     )
                   : const SizedBox.shrink(),
-              center: true,
             ),
             _logCell(
               widths[8],
-              IconButton(
-                onPressed: () => _showPhonePreviewModal(context, c, rec),
+              _IBtn(
+                icon: Icons.visibility_outlined,
                 tooltip: 'Preview message',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.visibility_outlined, size: 22, color: AppColors.evaGreen),
+                onTap: () => _showPhonePreviewModal(context, c, rec),
               ),
-              center: true,
             ),
           ],
         ),
@@ -1628,6 +1402,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   void _showPhonePreviewModal(BuildContext context, BroadcastCampaign campaign, CampaignDetailRecord record) {
     final fallbackText = (record.message ?? '').isNotEmpty ? record.message : campaign.templateMessage;
+    final (Color, Color) statusPal = record.failed
+        ? ProtoPal.red
+        : record.read
+            ? (const Color(0xFFE0F5F2), const Color(0xFF0E8779))
+            : ProtoPal.green;
+    final statusLabel = record.failed
+        ? 'Failed'
+        : record.read
+            ? 'Read'
+            : record.delivered
+                ? 'Delivered'
+                : 'Sent';
 
     showModalBottomSheet(
       context: context,
@@ -1638,116 +1424,104 @@ class _ReportsScreenState extends State<ReportsScreen> {
           height: MediaQuery.of(ctx).size.height * 0.82,
           decoration: const BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
           ),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // Handle bar & header
-              Container(
-                margin: const EdgeInsets.only(top: 10, bottom: 6),
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(color: AppColors.line, borderRadius: BorderRadius.circular(2)),
-              ),
+              const ProtoSheetHandle(),
+              ProtoSheetHeader('Message Preview', onClose: () => Navigator.of(ctx).pop()),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Message Preview', style: AppText.poppins(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
-                          Text('Campaign: ${campaign.campaignName}', style: AppText.poppins(size: 12, color: AppColors.ink3)),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
-                    ),
-                  ],
-                ),
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
+                child: Text('Campaign: ${campaign.campaignName}', style: ProtoText.t3()),
               ),
-              const Divider(height: 1, color: AppColors.line),
               Expanded(
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
                   child: Column(
                     children: [
-                      // Phone Frame Container (Matching Web Screenshot 1)
+                      // `.phonemock`: a dark phone with a notch around a WhatsApp chat.
                       Container(
                         width: 290,
+                        padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF1E1E1E),
-                          borderRadius: BorderRadius.circular(32),
-                          border: Border.all(color: const Color(0xFF333333), width: 6),
-                          boxShadow: [
-                            BoxShadow(color: Colors.black.withOpacity(0.2), blurRadius: 16, offset: const Offset(0, 8)),
-                          ],
+                          color: AppColors.ink,
+                          borderRadius: BorderRadius.circular(34),
+                          boxShadow: const [BoxShadow(color: Color(0x4D09180E), blurRadius: 40, offset: Offset(0, 18))],
                         ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
+                        child: Stack(
                           children: [
-                            // Top Notch / Speaker bar
-                            Container(
-                              margin: const EdgeInsets.only(top: 8, bottom: 8),
-                              width: 60,
-                              height: 5,
-                              decoration: BoxDecoration(color: const Color(0xFF444444), borderRadius: BorderRadius.circular(3)),
-                            ),
-                            // Phone Screen
                             ClipRRect(
-                              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(26)),
-                              child: Container(
-                                color: const Color(0xFFE5DDD5), // WhatsApp chat background
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    // WhatsApp Header
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                      color: const Color(0xFF075E54),
-                                      child: Row(
-                                        children: [
-                                          const CircleAvatar(
-                                            radius: 14,
-                                            backgroundColor: Colors.white24,
-                                            child: Icon(Icons.person_rounded, size: 16, color: Colors.white),
+                              borderRadius: BorderRadius.circular(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  // WhatsApp Header
+                                  Container(
+                                    padding: const EdgeInsets.fromLTRB(10, 22, 10, 10),
+                                    color: const Color(0xFF075E54),
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.arrow_back_rounded, size: 16, color: Colors.white),
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          width: 32,
+                                          height: 32,
+                                          alignment: Alignment.center,
+                                          decoration: const BoxDecoration(color: AppColors.surface3, shape: BoxShape.circle),
+                                          child: const Icon(Icons.person_outline_rounded, size: 16, color: AppColors.ink),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                record.mobileNumber,
+                                                style: AppText.sans(size: 12, weight: FontWeight.w700, color: Colors.white),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                              Text('WhatsApp Business', style: AppText.sans(size: 10, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.85))),
+                                            ],
                                           ),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  record.mobileNumber,
-                                                  style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: Colors.white),
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                ),
-                                                Text('WhatsApp Business', style: AppText.poppins(size: 9.5, color: Colors.white70)),
-                                              ],
-                                            ),
-                                          ),
-                                          const Icon(Icons.more_vert_rounded, size: 16, color: Colors.white),
-                                        ],
+                                        ),
+                                        const Icon(Icons.more_vert_rounded, size: 16, color: Colors.white),
+                                      ],
+                                    ),
+                                  ),
+                                  // WhatsApp Message Canvas (`.wall`)
+                                  Container(
+                                    width: double.infinity,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.waBg,
+                                      image: DecorationImage(
+                                        image: AssetImage(AppAssets.chatBgLight),
+                                        repeat: ImageRepeat.repeat,
+                                        alignment: Alignment.topCenter,
+                                        scale: 640 / 460,
+                                        colorFilter: ColorFilter.mode(AppColors.waBg, BlendMode.multiply),
                                       ),
                                     ),
-                                    // WhatsApp Message Canvas
-                                    Container(
+                                    child: Container(
+                                      color: const Color(0x6BEFEAE2),
                                       padding: const EdgeInsets.all(12),
-                                      constraints: const BoxConstraints(minHeight: 180),
+                                      constraints: const BoxConstraints(minHeight: 200),
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
                                           // Date Badge
                                           Center(
                                             child: Container(
-                                              margin: const EdgeInsets.only(bottom: 12),
-                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                              decoration: BoxDecoration(color: Colors.white70, borderRadius: BorderRadius.circular(8)),
-                                              child: Text('TODAY', style: AppText.poppins(size: 9, weight: FontWeight.w600, color: AppColors.ink3)),
+                                              margin: const EdgeInsets.fromLTRB(0, 6, 0, 10),
+                                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: Colors.white,
+                                                borderRadius: BorderRadius.circular(999),
+                                                boxShadow: const [BoxShadow(color: Color(0x0F000000), blurRadius: 1, offset: Offset(0, 1))],
+                                              ),
+                                              child: Text('TODAY', style: AppText.sans(size: 11, weight: FontWeight.w500, color: AppColors.ink3)),
                                             ),
                                           ),
                                           // Message Bubble
@@ -1755,17 +1529,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                             alignment: Alignment.centerLeft,
                                             child: Container(
                                               constraints: const BoxConstraints(maxWidth: 230),
-                                              padding: const EdgeInsets.all(10),
+                                              padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
                                               decoration: BoxDecoration(
                                                 color: Colors.white,
                                                 borderRadius: const BorderRadius.only(
-                                                  topRight: Radius.circular(12),
-                                                  bottomLeft: Radius.circular(12),
-                                                  bottomRight: Radius.circular(12),
+                                                  topLeft: Radius.circular(14),
+                                                  topRight: Radius.circular(14),
+                                                  bottomRight: Radius.circular(14),
+                                                  bottomLeft: Radius.circular(4),
                                                 ),
-                                                boxShadow: [
-                                                  BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 4, offset: const Offset(0, 2)),
-                                                ],
+                                                boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 2, offset: Offset(0, 1))],
                                               ),
                                               child: Column(
                                                 crossAxisAlignment: CrossAxisAlignment.end,
@@ -1777,13 +1550,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                                     children: [
                                                       Text(
                                                         record.formattedPublishDate.split(' ').skip(1).join(' '),
-                                                        style: AppText.poppins(size: 8.5, color: AppColors.ink4),
+                                                        style: AppText.sans(size: 10, color: AppColors.ink3),
                                                       ),
                                                       const SizedBox(width: 4),
                                                       Icon(
                                                         record.read || record.delivered ? Icons.done_all_rounded : Icons.check_rounded,
-                                                        size: 12,
-                                                        color: record.read ? const Color(0xFF34B7F1) : AppColors.ink4,
+                                                        size: 13,
+                                                        color: record.read ? AppColors.waTickBlue : AppColors.ink3,
                                                       ),
                                                     ],
                                                   ),
@@ -1794,35 +1567,42 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                         ],
                                       ),
                                     ),
-                                    // Bottom WhatsApp Input Bar Mockup
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                                      color: const Color(0xFFF0F0F0),
-                                      child: Row(
-                                        children: [
-                                          const Icon(Icons.sentiment_satisfied_alt_rounded, size: 16, color: AppColors.ink3),
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
-                                              child: Text('Message', style: AppText.poppins(size: 10, color: AppColors.ink4)),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          const Icon(Icons.attach_file_rounded, size: 14, color: AppColors.ink3),
-                                          const SizedBox(width: 6),
-                                          const Icon(Icons.camera_alt_rounded, size: 14, color: AppColors.ink3),
-                                          const SizedBox(width: 6),
-                                          const CircleAvatar(
-                                            radius: 10,
-                                            backgroundColor: Color(0xFF075E54),
-                                            child: Icon(Icons.mic_rounded, size: 10, color: Colors.white),
-                                          ),
-                                        ],
-                                      ),
+                                  ),
+                                  // Bottom WhatsApp Input Bar Mockup
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    color: const Color(0xFFF0F0F0),
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.sentiment_satisfied_alt_outlined, size: 16, color: AppColors.ink3),
+                                        const SizedBox(width: 8),
+                                        Expanded(child: Text('Message', style: AppText.sans(size: 12, color: AppColors.ink3))),
+                                        const Icon(Icons.attach_file_rounded, size: 16, color: AppColors.ink3),
+                                        const SizedBox(width: 8),
+                                        const Icon(Icons.camera_alt_outlined, size: 16, color: AppColors.ink3),
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          width: 30,
+                                          height: 30,
+                                          alignment: Alignment.center,
+                                          decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
+                                          child: const Icon(Icons.mic_none_rounded, size: 14, color: Colors.white),
+                                        ),
+                                      ],
                                     ),
-                                  ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            // The notch.
+                            Align(
+                              alignment: Alignment.topCenter,
+                              child: Container(
+                                width: 90,
+                                height: 16,
+                                decoration: const BoxDecoration(
+                                  color: AppColors.ink,
+                                  borderRadius: BorderRadius.vertical(bottom: Radius.circular(12)),
                                 ),
                               ),
                             ),
@@ -1830,93 +1610,54 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         ),
                       ),
 
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
 
-                      // Log Detail Information Card
+                      // Recipient Details card
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.line),
-                        ),
+                        decoration: _card,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(
                               children: [
-                                Text('Recipient Details', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                                const Spacer(),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: record.failed
-                                        ? Colors.red.withOpacity(0.1)
-                                        : record.read
-                                            ? const Color(0xFF10AC84).withOpacity(0.1)
-                                            : AppColors.evaGreen.withOpacity(0.1),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    record.failed
-                                        ? 'Failed'
-                                        : record.read
-                                            ? 'Read'
-                                            : record.delivered
-                                                ? 'Delivered'
-                                                : 'Sent',
-                                    style: AppText.poppins(
-                                      size: 11,
-                                      weight: FontWeight.w700,
-                                      color: record.failed
-                                          ? Colors.red
-                                          : record.read
-                                              ? const Color(0xFF10AC84)
-                                              : AppColors.evaGreen,
-                                    ),
-                                  ),
-                                ),
+                                Expanded(child: Text('Recipient Details', style: AppText.display(size: 15, weight: FontWeight.w700, letterSpacing: -0.3))),
+                                ProtoPill(statusLabel, pal: statusPal),
                               ],
                             ),
-                            const SizedBox(height: 10),
+                            const SizedBox(height: 8),
                             Row(
                               children: [
-                                const Icon(Icons.phone_iphone_rounded, size: 14, color: AppColors.ink3),
-                                const SizedBox(width: 6),
-                                Text(record.mobileNumber, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink)),
+                                const Icon(Icons.phone_iphone_rounded, size: 14, color: AppColors.ink2),
+                                const SizedBox(width: 4),
+                                Text(record.mobileNumber, style: ProtoText.t2()),
                               ],
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 8),
                             Row(
                               children: [
-                                const Icon(Icons.access_time_rounded, size: 14, color: AppColors.ink3),
-                                const SizedBox(width: 6),
-                                Text(record.formattedPublishDate, style: AppText.poppins(size: 12, color: AppColors.ink3)),
+                                const Icon(Icons.access_time_rounded, size: 14, color: AppColors.ink2),
+                                const SizedBox(width: 4),
+                                Text(record.formattedPublishDate, style: ProtoText.t2()),
                               ],
                             ),
                             if (record.failed && record.reason.isNotEmpty) ...[
-                              const SizedBox(height: 10),
+                              const SizedBox(height: 8),
+                              // `.autherr`: the failure reason on a red tint.
                               Container(
                                 width: double.infinity,
-                                padding: const EdgeInsets.all(10),
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                                 decoration: BoxDecoration(
-                                  color: Colors.red.withOpacity(0.08),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: Colors.red.withOpacity(0.2)),
+                                  color: AppColors.dangerBg,
+                                  borderRadius: BorderRadius.circular(12),
                                 ),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Icon(Icons.error_outline_rounded, size: 16, color: Colors.red),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        'Failure Reason: ${record.reason}',
-                                        style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: Colors.red),
-                                      ),
-                                    ),
-                                  ],
+                                child: Text.rich(
+                                  TextSpan(children: [
+                                    const TextSpan(text: 'Failure Reason: ', style: TextStyle(fontWeight: FontWeight.w800)),
+                                    TextSpan(text: record.reason),
+                                  ]),
+                                  style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: AppColors.danger),
                                 ),
                               ),
                             ],
@@ -2078,20 +1819,32 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
   void _cancelSchedule() async {
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Cancel Schedule', style: AppText.poppins(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
-        content: Text('Are you sure you want to cancel this schedule?', style: AppText.poppins(size: 13, color: AppColors.ink2)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('No', style: AppText.poppins(color: AppColors.ink3, weight: FontWeight.w600)),
+      builder: (ctx) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 25, vertical: 24),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Cancel Schedule', style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4)),
+              const SizedBox(height: 12),
+              Text('Are you sure you want to cancel this schedule?', style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5)),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  ProtoButton.soft('No', small: true, onTap: () => Navigator.pop(ctx, false)),
+                  const SizedBox(width: 8),
+                  ProtoButton.danger('Yes, Cancel', small: true, onTap: () => Navigator.pop(ctx, true)),
+                ],
+              ),
+            ],
           ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, elevation: 0),
-            child: Text('Yes, Cancel', style: AppText.poppins(color: Colors.white, weight: FontWeight.w700)),
-          ),
-        ],
+        ),
       ),
     );
     if (confirm != true || !mounted) return;
@@ -2153,110 +1906,94 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 24),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Header (Screenshot 6)
+          // `.bs-head`: title and the close square.
           Row(
             children: [
-              Text(widget.readOnly ? 'View Schedule' : 'Edit Schedule', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-              const Spacer(),
-              GestureDetector(
-                onTap: () => Navigator.pop(context),
-                child: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
+              Expanded(
+                child: Text(
+                  widget.readOnly ? 'View Schedule' : 'Edit Schedule',
+                  style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4),
+                ),
               ),
+              ProtoIconButton(Icons.close_rounded, onTap: () => Navigator.pop(context)),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
 
           // Campaign ID (Readonly)
           _fieldLabel('Campaign ID'),
-          const SizedBox(height: 4),
           _readOnlyField(widget.item.campaignName),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
 
           // CSV File / Group / Phone Number — matches the web's exact
           // branch: `method` decides which of the three this schedule used.
           if (widget.item.method == 'csv') ...[
             _fieldLabel('CSV File'),
-            const SizedBox(height: 4),
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(child: _readOnlyField(widget.item.csvFileName)),
                 const SizedBox(width: 8),
-                SizedBox(
-                  height: 42,
-                  child: ElevatedButton.icon(
-                    onPressed: () async {
-                      final url = widget.item.csvFileUrl;
-                      if (url.isEmpty) {
-                        appToast(context, 'No downloadable file available for this schedule', isError: true);
-                        return;
-                      }
-                      final uri = Uri.tryParse(url);
-                      if (uri == null || !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-                        if (context.mounted) appToast(context, 'Could not open the CSV file', isError: true);
-                      }
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.evaGreen,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    icon: const Icon(Icons.download_rounded, size: 15, color: Colors.white),
-                    label: Text('Export', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
-                  ),
+                ProtoButton(
+                  'Export',
+                  icon: Icons.file_download_outlined,
+                  small: true,
+                  onTap: () async {
+                    final url = widget.item.csvFileUrl;
+                    if (url.isEmpty) {
+                      appToast(context, 'No downloadable file available for this schedule', isError: true);
+                      return;
+                    }
+                    final uri = Uri.tryParse(url);
+                    if (uri == null || !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+                      if (context.mounted) appToast(context, 'Could not open the CSV file', isError: true);
+                    }
+                  },
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              'Total Contacts: ${widget.item.totalContacts}',
-              style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 6),
+            Text('Total Contacts: ${widget.item.totalContacts}', style: ProtoText.t3()),
+            const SizedBox(height: 14),
           ] else if (widget.item.method == 'group') ...[
             _fieldLabel('Group'),
-            const SizedBox(height: 4),
             _readOnlyField(widget.item.groups.isNotEmpty ? widget.item.groups.join(', ') : 'N/A'),
-            const SizedBox(height: 8),
-            Text(
-              'Total Contacts: ${widget.item.totalContacts}',
-              style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 6),
+            Text('Total Contacts: ${widget.item.totalContacts}', style: ProtoText.t3()),
+            const SizedBox(height: 14),
           ] else ...[
             _fieldLabel('Phone Number'),
-            const SizedBox(height: 4),
             _readOnlyField(widget.item.phoneNumber),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
           ],
 
           // * Timezone (dropdown when editing, read-only when viewing)
           if (widget.readOnly) ...[
             _fieldLabel('Timezone'),
-            const SizedBox(height: 4),
             _readOnlyField(_selectedTimezone),
           ] else ...[
             _requiredFieldLabel('Timezone'),
-            const SizedBox(height: 4),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              height: 48,
+              padding: const EdgeInsets.only(left: 14, right: 8),
               decoration: BoxDecoration(
                 color: AppColors.surface,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AppColors.line),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.line, width: 1.5),
               ),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
                   value: _timezones.contains(_selectedTimezone) ? _selectedTimezone : _timezones.first,
                   isExpanded: true,
-                  style: AppText.poppins(size: 13, color: AppColors.ink),
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3),
+                  borderRadius: BorderRadius.circular(16),
+                  dropdownColor: Colors.white,
+                  style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                   onChanged: (val) {
                     if (val != null) setState(() => _selectedTimezone = val);
                   },
@@ -2270,134 +2007,331 @@ class _EditScheduleModalSheetState extends State<EditScheduleModalSheet> {
               ),
             ),
           ],
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
 
           // * Schedule Time (picker when editing, read-only when viewing)
           if (widget.readOnly) ...[
             _fieldLabel('Schedule Time'),
-            const SizedBox(height: 4),
             _readOnlyField(_scheduleTimeCtrl.text),
           ] else ...[
             _requiredFieldLabel('Schedule Time'),
-            const SizedBox(height: 4),
             TextField(
               controller: _scheduleTimeCtrl,
               readOnly: true,
               onTap: _pickDateTime,
-              style: AppText.poppins(size: 13, color: AppColors.ink),
+              style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
               decoration: InputDecoration(
+                isDense: true,
                 suffixIcon: IconButton(
-                  icon: const Icon(Icons.calendar_today_outlined, size: 18, color: AppColors.ink3),
+                  icon: const Icon(Icons.calendar_month_outlined, size: 18, color: AppColors.ink),
                   onPressed: _pickDateTime,
                 ),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
                 filled: true,
                 fillColor: AppColors.surface,
                 enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: const BorderSide(color: AppColors.line),
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: AppColors.line, width: 1.5),
                 ),
                 focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: const BorderSide(color: AppColors.evaGreen),
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
                 ),
               ),
             ),
           ],
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
 
           // Type (Readonly)
           _fieldLabel('Type'),
-          const SizedBox(height: 4),
           _readOnlyField(widget.item.type),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
 
           // Body (Readonly)
           if (widget.item.body.isNotEmpty) ...[
             _fieldLabel('Body'),
-            const SizedBox(height: 4),
             _readOnlyField(widget.item.body),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
           ],
 
           // Status (Readonly)
           _fieldLabel('Status'),
-          const SizedBox(height: 4),
           _readOnlyField(widget.item.status),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
 
-          // Bottom Action Buttons (Close & Save)
-          Row(
-            children: [
-              if (!widget.readOnly) ...[
-                OutlinedButton.icon(
-                  onPressed: _cancelSchedule,
-                  icon: const Icon(Icons.cancel_outlined, size: 14, color: Colors.red),
-                  label: Text('Cancel Schedule', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: Colors.red)),
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Colors.red),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  ),
-                ),
-                const Spacer(),
-              ] else
-                const Spacer(),
-              OutlinedButton(
-                onPressed: () => Navigator.pop(context),
+          // Actions: Cancel Schedule (outlined red), then Close and Re-Schedule.
+          if (!widget.readOnly) ...[
+            SizedBox(
+              height: 48,
+              child: OutlinedButton(
+                onPressed: _cancelSchedule,
                 style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: AppColors.line),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  backgroundColor: Colors.white,
+                  side: const BorderSide(color: AppColors.danger, width: 1.5),
+                  shape: const StadiumBorder(),
                 ),
-                child: Text('Close', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
+                child: Text('Cancel Schedule', style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.danger)),
               ),
-              if (!widget.readOnly) ...[
-                const SizedBox(width: 10),
-                ElevatedButton(
-                  onPressed: _saveSchedule,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.evaGreen,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                  ),
-                  child: Text('Re-Schedule', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
-                ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(child: ProtoButton.soft('Close', block: true, onTap: () => Navigator.pop(context))),
+                const SizedBox(width: 8),
+                Expanded(child: ProtoButton('Re-Schedule', block: true, onTap: _saveSchedule)),
               ],
-            ],
+            ),
+          ] else
+            ProtoButton.soft('Close', block: true, onTap: () => Navigator.pop(context)),
+        ],
+      ),
+    );
+  }
+
+  /// `.field > span`: the small bold label above a field.
+  Widget _fieldLabel(String label) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text(label, style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
+    );
+  }
+
+  /// A label with the red `*` after it (`.req`).
+  Widget _requiredFieldLabel(String label) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(text: label),
+            const TextSpan(text: ' *', style: TextStyle(color: AppColors.danger)),
+          ],
+        ),
+        style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2),
+      ),
+    );
+  }
+
+  /// A static field: an input box on the page colour.
+  Widget _readOnlyField(String value) {
+    return Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 48),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      alignment: Alignment.centerLeft,
+      decoration: BoxDecoration(
+        color: AppColors.surface2,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.line, width: 1.5),
+      ),
+      child: Text(value, style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink)),
+    );
+  }
+}
+
+/// The bar above a report (`.hdr` without a sheet): the gradient with its
+/// lime glow, rounded bottom corners, [leading], a [title] widget and [actions].
+class _ReportsBar extends StatelessWidget {
+  final Widget leading;
+  final Widget title;
+  final List<Widget> actions;
+  const _ReportsBar({required this.leading, required this.title, this.actions = const []});
+
+  @override
+  Widget build(BuildContext context) {
+    final topPad = MediaQuery.of(context).padding.top;
+    return Container(
+      width: double.infinity,
+      clipBehavior: Clip.antiAlias,
+      decoration: const BoxDecoration(
+        gradient: AppColors.evaGradient,
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(30)),
+        boxShadow: [BoxShadow(color: Color(0x3D56C221), blurRadius: 30, offset: Offset(0, 12))],
+      ),
+      child: Stack(
+        children: [
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(1, -1),
+                  radius: 1.15,
+                  colors: [Color(0x80D6FF78), Color(0x00D6FF78)],
+                  stops: [0, 0.55],
+                ),
+              ),
+            ),
+          ),
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(-1, 1),
+                  radius: 1.2,
+                  colors: [Color(0x1AFFFFFF), Color(0x00FFFFFF)],
+                  stops: [0, 0.6],
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(6, topPad + 6, 8, 22),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 46),
+              child: Row(
+                children: [
+                  leading,
+                  const SizedBox(width: 12),
+                  Expanded(child: title),
+                  ...actions.expand((a) => [const SizedBox(width: 4), a]),
+                ],
+              ),
+            ),
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _fieldLabel(String label) {
-    return Text(label, style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink));
-  }
+/// `.ibtn`: a 36px round, borderless icon button (muted; faded when disabled).
+/// Download Report as a 38px green-tint icon button; a spinner while the
+/// file downloads.
+class _DownloadIconBtn extends StatelessWidget {
+  final bool busy;
+  final VoidCallback onTap;
+  const _DownloadIconBtn({required this.busy, required this.onTap});
 
-  Widget _requiredFieldLabel(String label) {
-    return RichText(
-      text: TextSpan(
-        children: [
-          TextSpan(text: '* ', style: AppText.poppins(size: 12, color: Colors.red, weight: FontWeight.w700)),
-          TextSpan(text: label, style: AppText.poppins(size: 12, color: AppColors.ink, weight: FontWeight.w700)),
-        ],
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: 'Download Report',
+        child: Material(
+          color: AppColors.evaGreen50,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: AppColors.evaGreen200)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: busy ? null : onTap,
+            child: SizedBox(
+              width: 38,
+              height: 38,
+              child: Center(
+                child: busy
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.evaGreen))
+                    : const Icon(Icons.file_download_outlined, size: 20, color: AppColors.evaGreenDark),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+class _IBtn extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback? onTap;
+  final String? tooltip;
+  final double size;
+  const _IBtn({required this.icon, this.onTap, this.tooltip, this.size = 16});
+
+  @override
+  Widget build(BuildContext context) {
+    final btn = Opacity(
+      opacity: onTap == null ? 0.35 : 1,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(width: 36, height: 36, child: Icon(icon, size: size, color: AppColors.ink3)),
+        ),
       ),
     );
+    return tooltip == null ? btn : Tooltip(message: tooltip!, child: btn);
   }
+}
 
-  Widget _readOnlyField(String value) {
+/// A 32px pill button (schedule logs' Edit / View): green primary or soft.
+class _PillBtn extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final bool primary;
+  final VoidCallback onTap;
+  const _PillBtn({required this.label, required this.icon, required this.primary, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = primary ? Colors.white : AppColors.ink;
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      height: 32,
       decoration: BoxDecoration(
-        color: AppColors.surface2,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.line),
+        gradient: primary ? AppColors.buttonGradient : null,
+        color: primary ? null : AppColors.surface2,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: primary ? const [BoxShadow(color: Color(0x4D56C221), blurRadius: 18, offset: Offset(0, 8))] : null,
       ),
-      child: Text(value, style: AppText.poppins(size: 13, color: AppColors.ink3)),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 14, color: fg),
+              const SizedBox(width: 8),
+              Text(label, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: fg)),
+            ]),
+          ),
+        ),
+      ),
     );
   }
+}
+
+/// Filters [campaigns] inclusively by [range] on local calendar day.
+List<BroadcastCampaign> filterCampaignsByDateRange(
+  List<BroadcastCampaign> campaigns,
+  DateTimeRange? range,
+) {
+  if (range == null) return campaigns;
+  final start = DateTime(range.start.year, range.start.month, range.start.day);
+  final end = DateTime(range.end.year, range.end.month, range.end.day);
+
+  DateTime? parsePublished(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+    if (RegExp(r'^\d{9,16}$').hasMatch(s)) {
+      final n = int.tryParse(s);
+      if (n != null) {
+        return DateTime.fromMillisecondsSinceEpoch(n > 10000000000 ? n : n * 1000).toLocal();
+      }
+    }
+    final iso = DateTime.tryParse(s);
+    if (iso != null && iso.year >= 1970 && iso.year <= 2100) {
+      return iso.toLocal();
+    }
+    final datePart = s.split(RegExp(r'[\sT]')).first;
+    final dmy = RegExp(r'^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$').firstMatch(datePart);
+    if (dmy != null) {
+      final d = int.tryParse(dmy.group(1)!);
+      final m = int.tryParse(dmy.group(2)!);
+      final y = int.tryParse(dmy.group(3)!);
+      if (d != null && m != null && y != null) return DateTime(y, m, d);
+    }
+    final ymd = RegExp(r'^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$').firstMatch(datePart);
+    if (ymd != null) {
+      final y = int.tryParse(ymd.group(1)!);
+      final m = int.tryParse(ymd.group(2)!);
+      final d = int.tryParse(ymd.group(3)!);
+      if (d != null && m != null && y != null) return DateTime(y, m, d);
+    }
+    return null;
+  }
+
+  return campaigns.where((c) {
+    final dt = parsePublished(c.publishedTime);
+    if (dt == null) return false;
+    final day = DateTime(dt.year, dt.month, dt.day);
+    return !day.isBefore(start) && !day.isAfter(end);
+  }).toList();
 }

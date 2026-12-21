@@ -14,86 +14,68 @@ import '../widgets/common.dart';
 import '../shell/app_nav.dart';
 import '../widgets/dashboard_sheets.dart' show appToast, kInAppPayments, showAppSheet;
 import '../widgets/date_range_sheet.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/leads_sheets.dart' show SelectTemplateBottomSheet;
 import '../widgets/profile_sheets.dart' show showRenewPlanSheet;
+import '../widgets/media_viewer.dart' show saveAndOpenCsv;
 import '../widgets/skeleton.dart';
 
+/// Saves an export (Catalog Orders, Payments) through the system's save
+/// dialog, like the other exports. Cancelling the dialog cancels the export.
+/// Only if the dialog can't open is the file written to the app's own folder
+/// and opened, so it can still be shared. Never just the clipboard.
 Future<void> saveExportFile({
   required BuildContext context,
   required String filename,
-  required String content,
+  String content = '',
+  Uint8List? fileBytes, // binary files (e.g. a PDF invoice); otherwise [content] as UTF-8
+  String savedLabel = 'Saved export to',
 }) async {
+  final ext = filename.contains('.') ? filename.split('.').last.toLowerCase() : 'csv';
+  // A CSV saved through Android's save dialog often can't be opened (the
+  // viewer gets no file name or type). Save it to Downloads and open it as a
+  // spreadsheet instead, as the Contacts exports do.
+  if (fileBytes == null && ext == 'csv') {
+    await saveAndOpenCsv(context, content, filename, doneMessage: savedLabel == 'Saved export to' ? null : '$savedLabel: $filename');
+    return;
+  }
+  final Uint8List bytes = fileBytes ?? Uint8List.fromList(utf8.encode(content));
+  String? savePath;
   try {
-    final Uint8List bytes = Uint8List.fromList(utf8.encode(content));
-    String? savePath;
-
+    savePath = await FilePicker.platform.saveFile(
+      dialogTitle: 'Select location to save export file',
+      fileName: filename,
+      type: FileType.custom,
+      allowedExtensions: [ext],
+      bytes: bytes,
+    );
+    if (savePath == null) return; // the user cancelled
+    // Desktop returns a path without writing the bytes.
     try {
-      savePath = await FilePicker.platform.saveFile(
-        dialogTitle: 'Select location to save export file',
-        fileName: filename,
-        type: FileType.custom,
-        allowedExtensions: ['csv'],
-        bytes: bytes,
-      );
+      final file = File(savePath);
+      if (!file.existsSync() || file.lengthSync() == 0) await file.writeAsBytes(bytes);
     } catch (_) {}
-
-    if (savePath == null) {
-      try {
-        final selectedDir = await FilePicker.platform.getDirectoryPath(
-          dialogTitle: 'Select folder to save export file',
-        );
-        if (selectedDir != null && selectedDir.isNotEmpty) {
-          savePath = '$selectedDir/$filename';
-          final file = File(savePath);
-          await file.writeAsBytes(bytes);
-        }
-      } catch (_) {}
-    } else {
-      final file = File(savePath);
-      if (!file.existsSync() || file.lengthSync() == 0) {
-        await file.writeAsBytes(bytes);
-      }
-    }
-
-    if (savePath == null) {
-      Directory? dir;
-      if (Platform.isAndroid) {
-        dir = Directory('/storage/emulated/0/Download');
-        if (!await dir.exists()) {
-          dir = await getExternalStorageDirectory();
-        }
-      } else if (Platform.isIOS) {
-        dir = await getApplicationDocumentsDirectory();
-      } else {
-        dir = await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
-      }
-      if (dir != null) {
-        savePath = '${dir.path}/$filename';
-        final file = File(savePath);
-        await file.writeAsBytes(bytes);
-      }
-    }
-
-    if (savePath != null && savePath.isNotEmpty) {
-      final file = File(savePath);
-      await Clipboard.setData(ClipboardData(text: content));
-      if (context.mounted) {
-        final nameOnly = savePath.split(RegExp(r'[/\\]')).last;
-        appToast(context, '✅ Saved export CSV to: $nameOnly', isSuccess: true);
-        try {
-          await OpenFilex.open(file.path);
-        } catch (_) {}
-      }
+  } catch (e) {
+    debugPrint('Save dialog failed: $e');
+    try {
+      final dir = Platform.isAndroid
+          ? (await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory())
+          : await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}/$filename');
+      await file.writeAsBytes(bytes);
+      savePath = file.path;
+    } catch (e2) {
+      debugPrint('Export save failed: $e2');
+      if (context.mounted) appToast(context, 'Could not save $filename. Please try again.', isError: true);
       return;
     }
-  } catch (e) {
-    debugPrint('File download error: $e');
   }
-
-  await Clipboard.setData(ClipboardData(text: content));
-  if (context.mounted) {
-    appToast(context, 'Exported $filename (Copied to Clipboard)');
-  }
+  if (!context.mounted) return;
+  final nameOnly = savePath.split(RegExp(r'[/\\]')).last;
+  appToast(context, '$savedLabel: $nameOnly', isSuccess: true);
+  try {
+    await OpenFilex.open(savePath);
+  } catch (_) {}
 }
 
 class CatalogOrdersScreen extends StatefulWidget {
@@ -463,72 +445,50 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
     final isBelowEcommerceUnlimited = session.isBelowEcommerceUnlimited;
 
     if (session.isStandardPlan) {
-      return GreenHeaderScaffold(
+      return _plainPage(
         title: 'Catalog & Orders',
         onMenu: nav?.openDrawer,
-        sheet: Center(
+        child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24.0),
+            padding: const EdgeInsets.all(16),
             child: Container(
-              padding: const EdgeInsets.all(24.0),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppColors.line),
-                boxShadow: AppColors.shadowSm,
-              ),
+              padding: const EdgeInsets.all(20),
+              decoration: _cardDeco(),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 60,
-                    height: 60,
+                    width: 56,
+                    height: 56,
                     alignment: Alignment.center,
-                    decoration: const BoxDecoration(
-                      color: AppColors.evaGreen50,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.shopping_bag_outlined, size: 30, color: AppColors.evaGreenDeep),
-                  ),
-                  const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: AppColors.accentDeep.withAlpha(25),
-                      borderRadius: BorderRadius.circular(20),
+                      gradient: const LinearGradient(colors: [Color(0xFFF1FBE7), Color(0xFFE2F5D0)]),
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: const [BoxShadow(color: Color(0x2E56C221), blurRadius: 20, offset: Offset(0, 8))],
                     ),
-                    child: Text(
-                      'STANDARD PLAN RESTRICTION',
-                      style: AppText.poppins(size: 10.5, weight: FontWeight.w800, color: AppColors.accentDeep),
-                    ),
+                    child: const Icon(Icons.shopping_bag_outlined, size: 24, color: AppColors.evaGreen),
                   ),
                   const SizedBox(height: 12),
+                  const ProtoPill('STANDARD PLAN RESTRICTION', pal: ProtoPal.amber),
+                  const SizedBox(height: 10),
                   Text(
                     'Catalog Unavailable',
-                    style: AppText.poppins(size: 19, weight: FontWeight.w800, color: AppColors.ink),
+                    style: AppText.display(size: 17, weight: FontWeight.w600, color: AppColors.ink),
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 8),
                   Text(
                     'Product catalog and order management are not included in your current Standard Plan. Upgrade to Enterprise or Ecommerce plan to access product catalog features.',
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
+                    style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
                     textAlign: TextAlign.center,
                   ),
                   if (kInAppPayments) ...[
-                    const SizedBox(height: 22),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton.icon(
-                        onPressed: () => showRenewPlanSheet(context, planName: 'enterprises'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.evaGreen,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        icon: const Icon(Icons.workspace_premium_rounded, size: 18),
-                        label: Text('Upgrade Plan', style: AppText.poppins(size: 13.5, weight: FontWeight.w700)),
-                      ),
+                    const SizedBox(height: 16),
+                    ProtoButton(
+                      'Upgrade Plan',
+                      icon: Icons.workspace_premium_rounded,
+                      block: true,
+                      onTap: () => showRenewPlanSheet(context, planName: 'enterprises'),
                     ),
                   ],
                 ],
@@ -539,54 +499,42 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
       );
     }
 
+    final bottomPad = MediaQuery.of(context).padding.bottom;
     return Scaffold(
       backgroundColor: AppColors.surface2,
-      body: GreenHeaderScaffold(
+      body: _plainPage(
         title: 'Orders',
         onMenu: nav?.openDrawer,
-        sheet: RefreshIndicator(
+        child: RefreshIndicator(
           onRefresh: _loadData,
+          color: AppColors.evaGreen,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 30),
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomPad),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (isBelowEcommerceUnlimited && kInAppPayments) ...[
                   _buildPlanRenewBanner(),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                 ],
 
-                // Stats Cards Overview (matching Screenshot 1)
+                // Stats cards (`stat()` in a 2-column grid)
                 _buildStatsOverview(),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
 
-                // Toolbar Actions (Filter, Order Notify, Search, Dates, Export)
+                // Filters card (payment status, Order Notify, order status, Status Config, search, dates, Export)
                 _buildToolbar(),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
 
-                // Orders Table / List
+                // Orders list
                 _loading
                     ? const SkeletonCards(count: 4, lines: 2, padding: EdgeInsets.zero)
                     : _filteredOrders.isEmpty
-                        ? Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(32),
-                            decoration: BoxDecoration(
-                              color: AppColors.surface,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(color: AppColors.line),
-                            ),
-                            child: Column(
-                              children: [
-                                const Icon(Icons.shopping_bag_outlined, size: 48, color: AppColors.ink4),
-                                const SizedBox(height: 12),
-                                Text('No catalog orders found',
-                                    style: AppText.poppins(size: 15, weight: FontWeight.w700, color: AppColors.ink2)),
-                                Text('Try adjusting your search or filters',
-                                    style: AppText.poppins(size: 12, color: AppColors.ink4)),
-                              ],
-                            ),
+                        ? const ProtoEmptyState(
+                            icon: Icons.shopping_bag_outlined,
+                            title: 'No catalog orders found',
+                            subtitle: 'Try adjusting your search or filters',
                           )
                         : Column(
                             children: [
@@ -594,9 +542,7 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                                 _buildOrderCard(order),
                                 const SizedBox(height: 10),
                               ],
-                              const SizedBox(height: 12),
-
-                              // Pagination Control Bar (matching Screenshot 2: < 1 2 3 > 10/page)
+                              const SizedBox(height: 2),
                               _buildPaginationControl(),
                             ],
                           ),
@@ -608,64 +554,66 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
     );
   }
 
+  /// The prototype's plain screen: the header bar alone (rounded bottom, no
+  /// sheet), the page below it.
+  Widget _plainPage({required String title, VoidCallback? onMenu, required Widget child}) {
+    return Column(
+      children: [
+        GreenHeaderBar(
+          title: title,
+          leading: GlassIconButton(icon: Icons.menu_rounded, onTap: onMenu, tooltip: 'Menu'),
+          overlap: false,
+        ),
+        Expanded(child: MediaQuery.removePadding(context: context, removeTop: true, child: child)),
+      ],
+    );
+  }
+
+  /// `.gcard`: the green renewal card with a white "Renew Now" button.
   Widget _buildPlanRenewBanner() {
+    const shadow = GlassIconButton.onGreenShadow;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [
-            AppColors.evaGreenDeep,
-            AppColors.evaGreen,
-          ],
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: AppColors.shadowEva,
+        gradient: AppColors.evaGradient,
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: const [BoxShadow(color: Color(0x4056C221), blurRadius: 24, offset: Offset(0, 10))],
       ),
       child: Row(
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: Colors.white.withAlpha(40),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(Icons.shopping_bag_outlined, color: Colors.white, size: 22),
-          ),
-          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'Catalog Plan Renewal',
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.white),
+                  style: AppText.sans(size: 16, weight: FontWeight.w800, color: Colors.white).copyWith(shadows: shadow),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   'Upgrade to Ecommerce Unlimited for unlimited scale.',
-                  style: AppText.poppins(size: 11, weight: FontWeight.w500, color: Colors.white.withAlpha(220)),
+                  style: AppText.sans(size: 11.5, weight: FontWeight.w500, color: Colors.white.withValues(alpha: 0.9)).copyWith(shadows: shadow),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 10),
-          ElevatedButton(
-            onPressed: () => showRenewPlanSheet(context, planName: 'ecommerce'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.white,
-              foregroundColor: AppColors.evaGreenDeep,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              elevation: 0,
-            ),
-            child: Text(
-              'Renew Now',
-              style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
+          const SizedBox(width: 12),
+          Material(
+            color: Colors.white,
+            shape: const StadiumBorder(),
+            child: InkWell(
+              customBorder: const StadiumBorder(),
+              onTap: () => showRenewPlanSheet(context, planName: 'ecommerce'),
+              child: Container(
+                height: 38,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                alignment: Alignment.center,
+                child: Text(
+                  'Renew Now',
+                  style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.evaGreenDark),
+                ),
+              ),
             ),
           ),
         ],
@@ -681,467 +629,272 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
   }
 
   Widget _buildStatsOverview() {
+    Widget stat(String label, String value, IconData icon, (Color, Color) pal, {double size = 23}) => Expanded(
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: _cardDeco(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ProtoTile(icon, size: 34, pal: pal),
+                const SizedBox(height: 8),
+                Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.num(size)),
+                const SizedBox(height: 8),
+                Text(label, style: AppText.sans(size: 11.5, weight: FontWeight.w500, color: AppColors.ink3)),
+              ],
+            ),
+          ),
+        );
     return Column(
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: _statCard(
-                title: 'TOTAL REVENUE',
-                value: _formatRevenueDisplay(_totalRevenue),
-                icon: Icons.account_balance_wallet_outlined,
-                accentColor: AppColors.evaGreenDeep,
-                bgColor: const Color(0xFFF4FBF4),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _statCard(
-                title: 'ORDERS PAID',
-                value: '$_paidCount',
-                icon: Icons.check_circle_outline_rounded,
-                accentColor: const Color(0xFF2E7D32),
-                bgColor: const Color(0xFFE8F5E9),
-              ),
-            ),
-          ],
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              stat('TOTAL REVENUE', _formatRevenueDisplay(_totalRevenue), Icons.currency_rupee_rounded, ProtoPal.green, size: 19),
+              const SizedBox(width: 12),
+              stat('ORDERS PAID', '$_paidCount', Icons.check_circle_outline_rounded, ProtoPal.green),
+            ],
+          ),
         ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: _statCard(
-                title: 'ORDERS PENDING',
-                value: '$_pendingCount',
-                icon: Icons.hourglass_empty_rounded,
-                accentColor: const Color(0xFFED6C02),
-                bgColor: const Color(0xFFFFF3E0),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _statCard(
-                title: 'ORDERS FAILED',
-                value: '$_failedCount',
-                icon: Icons.error_outline_rounded,
-                accentColor: const Color(0xFFD32F2F),
-                bgColor: const Color(0xFFFFEBEE),
-              ),
-            ),
-          ],
+        const SizedBox(height: 12),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              stat('ORDERS PENDING', '$_pendingCount', Icons.schedule_rounded, ProtoPal.amber),
+              const SizedBox(width: 12),
+              stat('ORDERS FAILED', '$_failedCount', Icons.close_rounded, ProtoPal.red),
+            ],
+          ),
         ),
       ],
     );
   }
 
-  Widget _statCard({
-    required String title,
-    required String value,
-    required IconData icon,
-    required Color accentColor,
-    required Color bgColor,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowSm,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Text(
-            value,
-            style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 3),
-          Text(
-            title,
-            style: AppText.poppins(size: 10.5, weight: FontWeight.w800, color: AppColors.ink3),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// `.pager`: "Showing a–b of n orders", the page-size chip and page numbers.
   Widget _buildPaginationControl() {
     final totalPages = _totalPages;
     final totalCount = _filteredOrders.length;
     final startIdx = totalCount == 0 ? 0 : (_currentPage - 1) * _pageSize + 1;
     final endIdx = (_currentPage * _pageSize).clamp(0, totalCount);
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowSm,
-      ),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Showing $startIdx–$endIdx of $totalCount orders',
-                style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
-              ),
-              Container(
-                height: 32,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: AppColors.surface2,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<int>(
-                    value: _pageSize,
-                    isDense: true,
-                    icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: AppColors.ink3),
-                    items: const [
-                      DropdownMenuItem(value: 10, child: Text('10 / page')),
-                      DropdownMenuItem(value: 20, child: Text('20 / page')),
-                      DropdownMenuItem(value: 50, child: Text('50 / page')),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) {
-                        setState(() {
-                          _pageSize = val;
-                          _currentPage = 1;
-                        });
-                      }
-                    },
-                    style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink),
-                  ),
-                ),
-              ),
-            ],
+    Widget pgBtn({required Widget child, required bool on, VoidCallback? onTap}) => GestureDetector(
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 32),
+            height: 32,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: on ? AppColors.ink : Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: on ? AppColors.ink : AppColors.line),
+            ),
+            child: child,
           ),
-          const SizedBox(height: 10),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                // Prev <
-                InkWell(
-                  onTap: _currentPage > 1 ? () => setState(() => _currentPage--) : null,
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    width: 32,
-                    height: 32,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: _currentPage > 1 ? AppColors.surface2 : AppColors.surface2.withAlpha(120),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Icon(Icons.chevron_left_rounded, size: 18, color: _currentPage > 1 ? AppColors.ink : AppColors.ink4),
-                  ),
-                ),
-                const SizedBox(width: 6),
+        );
 
-                // Page buttons 1 2 3 ...
-                for (int p = 1; p <= totalPages; p++) ...[
-                  InkWell(
-                    onTap: () => setState(() => _currentPage = p),
-                    borderRadius: BorderRadius.circular(6),
-                    child: Container(
-                      width: 32,
-                      height: 32,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: _currentPage == p ? AppColors.evaGreen : AppColors.surface,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: _currentPage == p ? AppColors.evaGreen : AppColors.line),
-                      ),
-                      child: Text(
-                        '$p',
-                        style: AppText.poppins(
-                          size: 12,
-                          weight: FontWeight.w700,
-                          color: _currentPage == p ? Colors.white : AppColors.ink,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-
-                // Next >
-                InkWell(
-                  onTap: _currentPage < totalPages ? () => setState(() => _currentPage++) : null,
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    width: 32,
-                    height: 32,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: _currentPage < totalPages ? AppColors.surface2 : AppColors.surface2.withAlpha(120),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Icon(Icons.chevron_right_rounded, size: 18, color: _currentPage < totalPages ? AppColors.ink : AppColors.ink4),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 6, 2, 20),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          Text('Showing $startIdx–$endIdx of $totalCount orders', style: ProtoText.t3()),
+          PopupMenuButton<int>(
+            initialValue: _pageSize,
+            position: PopupMenuPosition.under,
+            color: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            onSelected: (val) {
+              setState(() {
+                _pageSize = val;
+                _currentPage = 1;
+              });
+            },
+            itemBuilder: (_) => [
+              for (final n in const [10, 20, 50])
+                PopupMenuItem(value: n, child: Text('$n / page', style: AppText.sans(size: 13, weight: FontWeight.w700, color: AppColors.ink))),
+            ],
+            child: _chip('$_pageSize / page', height: 30),
+          ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              pgBtn(
+                on: false,
+                onTap: _currentPage > 1 ? () => setState(() => _currentPage--) : null,
+                child: Icon(Icons.chevron_left_rounded, size: 18, color: _currentPage > 1 ? AppColors.ink2 : AppColors.ink4),
+              ),
+              for (int p = 1; p <= totalPages; p++) ...[
+                const SizedBox(width: 4),
+                pgBtn(
+                  on: _currentPage == p,
+                  onTap: () => setState(() => _currentPage = p),
+                  child: Text(
+                    '$p',
+                    style: AppText.sans(size: 12, weight: FontWeight.w800, color: _currentPage == p ? Colors.white : AppColors.ink),
                   ),
                 ),
               ],
-            ),
+              const SizedBox(width: 4),
+              pgBtn(
+                on: false,
+                onTap: _currentPage < totalPages ? () => setState(() => _currentPage++) : null,
+                child: Icon(Icons.chevron_right_rounded, size: 18, color: _currentPage < totalPages ? AppColors.ink2 : AppColors.ink4),
+              ),
+            ],
           ),
         ],
       ),
+    );
+  }
+
+  /// `.chip` with a trailing chevron (a menu trigger).
+  Widget _chip(String label, {IconData? icon, double height = 34, bool on = false, bool expand = false}) {
+    final fg = on ? Colors.white : AppColors.ink2;
+    return Container(
+      height: height,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: on ? null : Colors.white,
+        gradient: on ? AppColors.buttonGradient : null,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: on ? Colors.transparent : AppColors.line),
+      ),
+      child: Row(
+        mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (icon != null) ...[Icon(icon, size: 14, color: fg), const SizedBox(width: 6)],
+          Flexible(
+            child: Text(label,
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: fg)),
+          ),
+          if (icon == null) ...[const SizedBox(width: 6), Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: fg)],
+        ],
+      ),
+    );
+  }
+
+  Widget _menuChip<T>({required String label, required T value, required List<(T, String)> items, required ValueChanged<T> onSelected}) {
+    return PopupMenuButton<T>(
+      initialValue: value,
+      position: PopupMenuPosition.under,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      onSelected: onSelected,
+      itemBuilder: (_) => [
+        for (final it in items)
+          PopupMenuItem<T>(value: it.$1, child: Text(it.$2, style: AppText.sans(size: 13, weight: FontWeight.w700, color: AppColors.ink))),
+      ],
+      child: _chip(label),
     );
   }
 
   Widget _buildToolbar() {
+    final statusNames = ['All', ..._orderStatuses.map((s) => s.name)];
+    final orderStatusValue = statusNames.contains(_orderStatusFilter) ? _orderStatusFilter : 'All';
     return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowSm,
-      ),
+      padding: const EdgeInsets.all(12),
+      decoration: _cardDeco(),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              // Status Dropdown (All, PAID, PENDING, FAILED)
-              Expanded(
-                flex: 4,
-                child: Container(
-                  height: 42,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.evaGreen.withAlpha(150)),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _statusFilter,
-                      isExpanded: true,
-                      icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3),
-                      items: const [
-                        DropdownMenuItem(value: 'All', child: Text('All')),
-                        DropdownMenuItem(value: 'PAID', child: Text('PAID')),
-                        DropdownMenuItem(value: 'PENDING', child: Text('PENDING')),
-                        DropdownMenuItem(value: 'FAILED', child: Text('FAILED')),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) {
-                          setState(() {
-                            _statusFilter = val;
-                            _currentPage = 1;
-                          });
-                        }
-                      },
-                      style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                    ),
-                  ),
-                ),
+              // Payment status (All, PAID, PENDING, FAILED)
+              _menuChip<String>(
+                label: _statusFilter,
+                value: _statusFilter,
+                items: const [('All', 'All'), ('PAID', 'PAID'), ('PENDING', 'PENDING'), ('FAILED', 'FAILED')],
+                onSelected: (val) {
+                  setState(() {
+                    _statusFilter = val;
+                    _currentPage = 1;
+                  });
+                },
               ),
               const SizedBox(width: 8),
-
-              // Order Notify Button (matching screenshot 1)
-              Expanded(
-                flex: 5,
-                child: SizedBox(
-                  height: 42,
-                  child: ElevatedButton.icon(
-                    onPressed: _openOrderNotifyModal,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.evaGreen,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    icon: const Icon(Icons.notifications_active_outlined, size: 16, color: Colors.white),
-                    label: Text(
-                      'Order Notify',
-                      style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-              ),
+              Flexible(child: ProtoButton('Order Notify', icon: Icons.notifications_none_rounded, small: true, onTap: _openOrderNotifyModal)),
             ],
           ),
           const SizedBox(height: 10),
           Row(
             children: [
-              // Order Status Dropdown (dynamic, from Order Status Configuration)
-              Expanded(
-                flex: 4,
-                child: Container(
-                  height: 42,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.evaGreen.withAlpha(150)),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: ([ 'All', ..._orderStatuses.map((s) => s.name) ].contains(_orderStatusFilter))
-                          ? _orderStatusFilter
-                          : 'All',
-                      isExpanded: true,
-                      icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3),
-                      items: [
-                        const DropdownMenuItem(value: 'All', child: Text('Order Status: All')),
-                        ..._orderStatuses.map((s) => DropdownMenuItem(value: s.name, child: Text(s.name))),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) {
-                          setState(() {
-                            _orderStatusFilter = val;
-                            _currentPage = 1;
-                          });
-                        }
-                      },
-                      style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                    ),
-                  ),
+              // Order status (dynamic, from Order Status Configuration)
+              Flexible(
+                child: _menuChip<String>(
+                  label: orderStatusValue == 'All' ? 'Order Status: All' : orderStatusValue,
+                  value: orderStatusValue,
+                  items: [('All', 'Order Status: All'), for (final s in _orderStatuses) (s.name, s.name)],
+                  onSelected: (val) {
+                    setState(() {
+                      _orderStatusFilter = val;
+                      _currentPage = 1;
+                    });
+                  },
                 ),
               ),
               const SizedBox(width: 8),
-
-              // Order Status Configuration button (matching web's modal, max 10 statuses)
-              Expanded(
-                flex: 5,
-                child: SizedBox(
-                  height: 42,
-                  child: ElevatedButton.icon(
-                    onPressed: _openOrderStatusConfigModal,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.evaGreen,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    icon: const Icon(Icons.layers_outlined, size: 16, color: Colors.white),
-                    label: Text(
-                      'Status Config',
-                      style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-              ),
+              // Order Status Configuration (web's modal, max 10 statuses)
+              ProtoButton('Status Config', icon: Icons.settings_outlined, small: true, onTap: _openOrderStatusConfigModal),
             ],
           ),
           const SizedBox(height: 10),
-          // Search Input
-          TextField(
+          ProtoSearchBox(
             controller: _searchCtrl,
+            hint: 'Search your order',
             onChanged: (val) => setState(() => _searchQuery = val),
-            style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink),
-            decoration: InputDecoration(
-              hintText: 'Search your order',
-              hintStyle: AppText.poppins(size: 12.5, color: AppColors.ink4),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              filled: true,
-              fillColor: AppColors.surface2,
-              prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
-              suffixIcon: _searchQuery.isNotEmpty
-                  ? GestureDetector(
-                      onTap: () {
-                        _searchCtrl.clear();
-                        setState(() => _searchQuery = '');
-                      },
-                      child: const Icon(Icons.clear_rounded, size: 16, color: AppColors.ink3),
-                    )
-                  : null,
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.evaGreen)),
-            ),
+            trailing: _searchQuery.isNotEmpty
+                ? GestureDetector(
+                    onTap: () {
+                      _searchCtrl.clear();
+                      setState(() => _searchQuery = '');
+                    },
+                    child: const Icon(Icons.close_rounded, size: 16, color: AppColors.ink3),
+                  )
+                : null,
           ),
           const SizedBox(height: 10),
           Row(
             children: [
-              // Date Range Selector
+              // Date range
               Expanded(
-                child: Container(
-                  height: 40,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEAF9E6),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.evaGreen.withAlpha(100)),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: InkWell(
-                          onTap: _selectDateRange,
-                          borderRadius: BorderRadius.circular(8),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.calendar_today_outlined, size: 14, color: AppColors.evaGreenDeep),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  _selectedDateRange == null
-                                      ? 'Start Date   End Date'
-                                      : '${_selectedDateRange!.start.day.toString().padLeft(2, '0')}/${_selectedDateRange!.start.month.toString().padLeft(2, '0')}/${_selectedDateRange!.start.year} - ${_selectedDateRange!.end.day.toString().padLeft(2, '0')}/${_selectedDateRange!.end.month.toString().padLeft(2, '0')}/${_selectedDateRange!.end.year}',
-                                  style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.evaGreenDeep),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (_selectedDateRange != null) ...[
-                        const SizedBox(width: 4),
-                        GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              _selectedDateRange = null;
-                              _currentPage = 1;
-                            });
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(2),
-                            decoration: BoxDecoration(
-                              color: AppColors.evaGreenDeep.withAlpha(30),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.close_rounded, size: 14, color: AppColors.evaGreenDeep),
-                          ),
-                        ),
-                      ],
-                    ],
+                child: GestureDetector(
+                  onTap: _selectDateRange,
+                  child: _chip(
+                    _selectedDateRange == null
+                        ? 'Start Date   End Date'
+                        : '${_selectedDateRange!.start.day.toString().padLeft(2, '0')}/${_selectedDateRange!.start.month.toString().padLeft(2, '0')}/${_selectedDateRange!.start.year} - ${_selectedDateRange!.end.day.toString().padLeft(2, '0')}/${_selectedDateRange!.end.month.toString().padLeft(2, '0')}/${_selectedDateRange!.end.year}',
+                    icon: Icons.calendar_today_outlined,
+                    on: _selectedDateRange != null,
+                    expand: true,
                   ),
                 ),
               ),
+              if (_selectedDateRange != null) ...[
+                const SizedBox(width: 4),
+                SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    tooltip: 'Clear dates',
+                    onPressed: () {
+                      setState(() {
+                        _selectedDateRange = null;
+                        _currentPage = 1;
+                      });
+                    },
+                    icon: const Icon(Icons.close_rounded, size: 16, color: AppColors.ink3),
+                  ),
+                ),
+              ],
               const SizedBox(width: 8),
-
-              // Export Button
-              SizedBox(
-                height: 40,
-                child: ElevatedButton.icon(
-                  onPressed: _exportData,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.evaGreen,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: const Icon(Icons.upload_file_rounded, size: 16, color: Colors.white),
-                  label: Text('Export', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
-                ),
-              ),
+              ProtoButton.outline('Export', icon: Icons.download_rounded, small: true, onTap: _exportData),
             ],
           ),
         ],
@@ -1149,108 +902,64 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
     );
   }
 
-  Widget _buildOrderCard(CatalogOrderDto order) {
-    Color statusColor;
-    Color statusBg;
-    switch (order.paymentStatus) {
+  (Color, Color) _payPal(String s) {
+    switch (s) {
       case 'PAID':
-        statusColor = const Color(0xFF2E7D32);
-        statusBg = const Color(0xFFE8F5E9);
-        break;
+        return ProtoPal.green;
       case 'FAILED':
-        statusColor = const Color(0xFFD32F2F);
-        statusBg = const Color(0xFFFFEBEE);
-        break;
-      case 'PENDING':
+        return ProtoPal.red;
       default:
-        statusColor = const Color(0xFFED6C02);
-        statusBg = const Color(0xFFFFF3E0);
-        break;
+        return ProtoPal.orange;
     }
+  }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.line),
-        boxShadow: AppColors.shadowSm,
-      ),
+  Widget _buildOrderCard(CatalogOrderDto order) {
+    final pal = _payPal(order.paymentStatus);
+    return Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: Color(0xFFE9EFE6))),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
         onTap: () => _showOrderDetailSheet(order),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header Row: S.No + Order ID + Status
+              // S.No + Order ID + payment status
               Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Text(
-                      '#${order.sNo}',
-                      style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
+                  _SNo('#${order.sNo}'),
                   Expanded(
                     child: Text(
                       order.orderId,
-                      style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
+                      style: AppText.mono(size: 12, weight: FontWeight.w700, color: AppColors.ink),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: statusBg,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          order.paymentStatus,
-                          style: AppText.poppins(size: 10.5, weight: FontWeight.w900, color: statusColor),
-                        ),
-                      ],
-                    ),
-                  ),
+                  ProtoPill(order.paymentStatus, pal: pal, dot: true),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
 
-              // Product Thumbnail + Customer info & Price
+              // Product thumbnail + customer + price
               Row(
                 children: [
-                  _buildProductThumbnail(order.primaryImageUrl, size: 48),
-                  const SizedBox(width: 12),
+                  _buildProductThumbnail(order.primaryImageUrl, size: 48, seed: order.items.isNotEmpty ? order.items.first.productName : order.orderId),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           order.customerName,
-                          style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.sans(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          order.userNumber,
-                          style: AppText.poppins(size: 11.5, color: AppColors.ink3),
-                        ),
+                        Text(order.userNumber, style: ProtoText.t3()),
                         if (order.items.isNotEmpty && order.items.first.productName != '-') ...[
                           const SizedBox(height: 2),
                           Text(
@@ -1259,50 +968,33 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                                 : order.items.first.productName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.evaGreenDeep),
+                            style: AppText.sans(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDark),
                           ),
                         ],
                       ],
                     ),
                   ),
+                  const SizedBox(width: 8),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      Text(
-                        '₹${order.totalPrice.toStringAsFixed(2)}',
-                        style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                      ),
-                      const SizedBox(height: 2),
+                      Text('₹${order.totalPrice.toStringAsFixed(2)}', style: ProtoText.num(15)),
                       Text(
                         '${order.itemCount} Item${order.itemCount > 1 ? 's' : ''}',
-                        style: AppText.poppins(size: 11, color: AppColors.ink4),
+                        style: ProtoText.t3(),
                       ),
                     ],
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
               Row(
                 children: [
-                  Text(
-                    'Order Status: ',
-                    style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Text(
-                      order.orderStatus.isNotEmpty ? order.orderStatus : 'PENDING',
-                      style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.ink2),
-                    ),
-                  ),
+                  Text('Order Status: ', style: ProtoText.t3()),
+                  ProtoPill(order.orderStatus.isNotEmpty ? order.orderStatus : 'PENDING', pal: ProtoPal.blue),
                 ],
               ),
-              const Divider(height: 18, color: AppColors.line),
-
+              const SizedBox(height: 8),
               Builder(
                 builder: (context) {
                   final dt = _parseOrderDate(order.orderDate);
@@ -1315,16 +1007,8 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                   }
                   return Row(
                     children: [
-                      const Icon(Icons.access_time_rounded, size: 13, color: AppColors.ink4),
-                      const SizedBox(width: 5),
-                      Text(
-                        displayDate,
-                        style: AppText.poppins(size: 11, color: AppColors.ink3),
-                      ),
-                      const Spacer(),
-                      Text('View Details', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                      const SizedBox(width: 4),
-                      const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.evaGreenDeep),
+                      Expanded(child: Text(displayDate, style: ProtoText.t3())),
+                      Text('View Details ›', style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.evaGreenDark)),
                     ],
                   );
                 },
@@ -1336,47 +1020,61 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
     );
   }
 
-  Widget _buildProductThumbnail(String imageUrl, {double size = 48}) {
+  /// A 48px tile: the product image, else a pastel tile with a package icon.
+  Widget _buildProductThumbnail(String imageUrl, {double size = 48, String seed = ''}) {
+    const pastels = [Color(0xFFFDEEE0), Color(0xFFFDEAE3), Color(0xFFE5EEFD), Color(0xFFFBF1D8)];
+    final bg = pastels[seed.hashCode.abs() % pastels.length];
+    final fallback = Icon(Icons.inventory_2_outlined, color: AppColors.ink, size: size * 0.38);
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        color: AppColors.surface2,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppColors.line),
-      ),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
       clipBehavior: Clip.antiAlias,
       child: imageUrl.isNotEmpty
           ? Image.network(
               imageUrl,
               fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const Icon(Icons.shopping_bag_outlined, color: AppColors.ink3, size: 24),
+              errorBuilder: (_, _, _) => fallback,
             )
-          : const Icon(Icons.shopping_bag_outlined, color: AppColors.ink3, size: 24),
+          : fallback,
     );
   }
 
-  Widget _orderStatBox(String label, double value) {
+  /// `.cstat`: a page-coloured tile — small caps label over a bold value.
+  Widget _cstat(String label, String value) {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.line),
-        boxShadow: [
-          BoxShadow(color: Colors.black.withAlpha(8), blurRadius: 10, offset: const Offset(0, 4)),
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3, letterSpacing: 0.3)),
+          const SizedBox(height: 2),
+          Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
         ],
       ),
-      child: Column(
-        children: [
-          Text(label, style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.ink4)),
-          const SizedBox(height: 6),
-          Text(
-            '₹${value.toStringAsFixed(value.truncateToDouble() == value ? 0 : 2)}',
-            style: AppText.poppins(size: 15, weight: FontWeight.w900, color: AppColors.ink),
+    );
+  }
+
+  Widget _orderStatBox(String label, double value) =>
+      _cstat(label, '₹${value.toStringAsFixed(value.truncateToDouble() == value ? 0 : 2)}');
+
+  /// Lays tiles out two to a row (`.grid2`).
+  Widget _grid2(List<Widget> tiles) {
+    return Column(
+      children: [
+        for (var i = 0; i < tiles.length; i += 2) ...[
+          if (i > 0) const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(child: tiles[i]),
+              const SizedBox(width: 12),
+              Expanded(child: i + 1 < tiles.length ? tiles[i + 1] : const SizedBox()),
+            ],
           ),
         ],
-      ),
+      ],
     );
   }
 
@@ -1386,45 +1084,47 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.8),
-        decoration: const BoxDecoration(color: Colors.white, borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-        padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + MediaQuery.of(ctx).padding.bottom),
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.88),
+        decoration: const BoxDecoration(color: Colors.white, borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+        padding: EdgeInsets.only(bottom: 16 + MediaQuery.of(ctx).padding.bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              children: [
-                const Icon(Icons.assignment_outlined, color: AppColors.evaGreenDeep, size: 20),
-                const SizedBox(width: 8),
-                Text('Flow Responses', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-                const Spacer(),
-                IconButton(onPressed: () => Navigator.of(ctx).pop(), icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3)),
-              ],
-            ),
+            const ProtoSheetHandle(),
+            ProtoSheetHeader('Flow Responses', onClose: () => Navigator.of(ctx).pop()),
             Flexible(
               child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                 child: Column(
                   children: flowResponses.map((fr) {
                     final response = fr['response'];
                     final entries = response is Map ? response.entries.toList() : <MapEntry>[];
                     return Container(
-                      margin: const EdgeInsets.only(top: 10),
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 12),
                       padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(10)),
+                      decoration: _cardDeco(),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           if ((fr['flowToken'] ?? '').toString().isNotEmpty) ...[
-                            Text('Flow Name', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3)),
-                            Text('${fr['flowToken']}', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
-                            const SizedBox(height: 8),
+                            Text('Flow Name', style: ProtoText.t3()),
+                            const SizedBox(height: 6),
+                            Text('${fr['flowToken']}', style: AppText.mono(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
+                            const SizedBox(height: 6),
                           ],
                           for (final e in entries)
                             Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: Text('${e.key}: ${e.value}', style: AppText.poppins(size: 12.5, color: AppColors.ink2)),
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text.rich(TextSpan(
+                                style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink),
+                                children: [
+                                  TextSpan(text: '${e.key}: ', style: const TextStyle(fontWeight: FontWeight.w700)),
+                                  TextSpan(text: '${e.value}'),
+                                ],
+                              )),
                             ),
-                          if (entries.isEmpty) Text('No response data', style: AppText.poppins(size: 12.5, color: AppColors.ink4)),
+                          if (entries.isEmpty) Text('No response data', style: ProtoText.t3()),
                         ],
                       ),
                     );
@@ -1464,111 +1164,40 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
           catalogId: order.catalogId,
           orderItems: order.rawOrderItems,
         );
-
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.9),
+        height: MediaQuery.of(ctx).size.height * 0.88,
         decoration: const BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         ),
-        padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + MediaQuery.of(ctx).padding.bottom),
+        padding: EdgeInsets.only(bottom: 16 + MediaQuery.of(ctx).padding.bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top Header: Payment Status + Close icon (matching Web App modal)
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Spacer(),
-                const Icon(Icons.check_circle_outline_rounded, color: AppColors.evaGreenDeep, size: 22),
-                const SizedBox(width: 8),
-                RichText(
-                  text: TextSpan(
-                    children: [
-                      TextSpan(text: 'Payment Status : ', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-                      TextSpan(
-                        text: order.paymentStatus,
-                        style: AppText.poppins(
-                          size: 16,
-                          weight: FontWeight.w900,
-                          color: order.paymentStatus == 'PAID'
-                              ? const Color(0xFF2E7D32)
-                              : order.paymentStatus == 'FAILED'
-                                  ? const Color(0xFFD32F2F)
-                                  : const Color(0xFFED6C02),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const Spacer(),
-                IconButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink3),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // Top Cards Row: User Number & Total Price (matching Web App cards)
-            Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.line),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withAlpha(8),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: Column(
-                      children: [
-                        Text('USER NUMBER', style: AppText.poppins(size: 10.5, weight: FontWeight.w700, color: AppColors.ink4)),
-                        const SizedBox(height: 6),
-                        Text(order.userNumber, style: AppText.poppins(size: 14, weight: FontWeight.w900, color: AppColors.ink)),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: _orderStatBox('ORDER VALUE', order.totalPrice - order.shippingPrice),
-                ),
-                if (order.shippingPrice > 0) ...[
-                  const SizedBox(width: 14),
-                  Expanded(child: _orderStatBox('SHIPPING PRICE', order.shippingPrice)),
-                ],
-                const SizedBox(width: 14),
-                Expanded(
-                  child: _orderStatBox('TOTAL PRICE', order.totalPrice),
-                ),
-              ],
-            ),
+            const ProtoSheetHandle(),
+            ProtoSheetHeader('Payment Status : ${order.paymentStatus}', onClose: () => Navigator.of(ctx).pop()),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+            // USER NUMBER / ORDER VALUE / SHIPPING PRICE / TOTAL PRICE tiles
+            _grid2([
+              _cstat('USER NUMBER', order.userNumber),
+              _orderStatBox('ORDER VALUE', order.totalPrice - order.shippingPrice),
+              if (order.shippingPrice > 0) _orderStatBox('SHIPPING PRICE', order.shippingPrice),
+              _orderStatBox('TOTAL PRICE', order.totalPrice),
+            ]),
             if (order.flowResponses.isNotEmpty) ...[
               const SizedBox(height: 12),
-              Center(
-                child: OutlinedButton.icon(
-                  onPressed: () => _showFlowResponsesSheet(order.flowResponses),
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: AppColors.evaGreen),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: const Icon(Icons.assignment_outlined, size: 16, color: AppColors.evaGreenDeep),
-                  label: Text('Flow Responses', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                ),
-              ),
+              ProtoButton.outline('Flow Responses',
+                  icon: Icons.account_tree_outlined, block: true, onTap: () => _showFlowResponsesSheet(order.flowResponses)),
             ],
             // Order Status selector (matching Web App modal)
             StatefulBuilder(
@@ -1580,34 +1209,27 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
                   if (currentStatus.isNotEmpty) currentStatus,
                 }.where((s) => s.isNotEmpty).toList();
 
-                return Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface2,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.line),
-                  ),
-                  child: Row(
+                return Padding(
+                  padding: const EdgeInsets.only(top: 12, bottom: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Order Status : ',
-                        style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2),
-                      ),
-                      const Spacer(),
+                      _fieldLabel('Order Status :'),
                       Container(
-                        height: 36,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        height: 48,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
                         decoration: BoxDecoration(
                           color: Colors.white,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: AppColors.evaGreen),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.line, width: 1.5),
                         ),
                         child: DropdownButtonHideUnderline(
                           child: DropdownButton<String>(
+                            isExpanded: true,
                             value: statusOptions.contains(currentStatus) ? currentStatus : statusOptions.first,
-                            icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.evaGreen),
-                            style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink),
+                            icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                            borderRadius: BorderRadius.circular(14),
+                            style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
                             items: statusOptions
                                 .map((st) => DropdownMenuItem(value: st, child: Text(st)))
                                 .toList(),
@@ -1666,116 +1288,97 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
               },
             ),
 
-            // Order ID Label on Right
-            Align(
-              alignment: Alignment.centerRight,
-              child: RichText(
-                text: TextSpan(
-                  children: [
-                    TextSpan(text: 'Order Id : ', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                    TextSpan(text: order.orderId, style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
-                  ],
-                ),
+            // Order ID
+            Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: 'Order Id : ', style: ProtoText.t3()),
+                  TextSpan(text: order.orderId, style: AppText.mono(size: 11, weight: FontWeight.w700, color: AppColors.ink)),
+                ],
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
 
-            // Products Table (matching Web App Table with Image thumbnail!)
-            Flexible(
-              child: FutureBuilder<List<CatalogOrderItemDto>>(
-                future: enrichedFuture,
-                builder: (ctx3, snap) {
-                  final resolvedItems = (snap.connectionState == ConnectionState.done && snap.hasData && snap.data!.isNotEmpty)
-                      ? snap.data!
-                      : itemsToDisplay;
-                  return SingleChildScrollView(
-                    scrollDirection: Axis.vertical,
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: DataTable(
-                        columnSpacing: 16,
-                        horizontalMargin: 12,
-                        headingRowHeight: 40,
-                        dataRowMinHeight: 60,
-                        dataRowMaxHeight: 70,
-                        headingRowColor: WidgetStateProperty.all(AppColors.surface2),
-                        columns: [
-                          DataColumn(label: Text('S.No.', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                          DataColumn(label: Text('Product Image', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                          DataColumn(label: Text('Quantity', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                          DataColumn(label: Text('Product Name', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                          DataColumn(label: Text('Description', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                          DataColumn(label: Text('Retailer Id', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                          DataColumn(label: Text('Brand', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                          DataColumn(label: Text('Price', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink2))),
-                        ],
-                        rows: resolvedItems.map((item) {
-                          // Line-item price can come back as 0 when the API only
-                          // reports an order-level total; fall back to the order
-                          // total (split evenly for multi-item orders) so the
-                          // detail sheet never shows "0.00" next to a paid order.
-                          double effectivePrice = item.price;
-                          if (effectivePrice <= 0 && order.totalPrice > 0) {
-                            effectivePrice = resolvedItems.length > 1 ? order.totalPrice / resolvedItems.length : order.totalPrice;
-                          }
-                          return DataRow(
-                            cells: [
-                              DataCell(Text('${item.sNo}', style: AppText.poppins(size: 12, color: AppColors.ink3))),
-                              DataCell(
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 6),
-                                  child: _buildProductThumbnail(item.imageUrl, size: 48),
-                                ),
+            // Products table (`.tbl` in a card, scrolls sideways)
+            FutureBuilder<List<CatalogOrderItemDto>>(
+              future: enrichedFuture,
+              builder: (ctx3, snap) {
+                final resolvedItems = (snap.connectionState == ConnectionState.done && snap.hasData && snap.data!.isNotEmpty)
+                    ? snap.data!
+                    : itemsToDisplay;
+                TextStyle th() => AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3);
+                TextStyle td({FontWeight w = FontWeight.w500}) => AppText.sans(size: 12, weight: w, color: AppColors.ink);
+                return Container(
+                  decoration: _cardDeco(),
+                  clipBehavior: Clip.antiAlias,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      columnSpacing: 12,
+                      horizontalMargin: 12,
+                      headingRowHeight: 44,
+                      dataRowMinHeight: 60,
+                      dataRowMaxHeight: 72,
+                      dividerThickness: 1,
+                      headingTextStyle: th(),
+                      dataTextStyle: td(),
+                      columns: [
+                        DataColumn(label: Text('S.No.', style: th())),
+                        DataColumn(label: Text('Product Image', style: th())),
+                        DataColumn(label: Text('Quantity', style: th())),
+                        DataColumn(label: Text('Product Name', style: th())),
+                        DataColumn(label: Text('Description', style: th())),
+                        DataColumn(label: Text('Retailer Id', style: th())),
+                        DataColumn(label: Text('Brand', style: th())),
+                        DataColumn(label: Text('Price', style: th())),
+                      ],
+                      rows: resolvedItems.map((item) {
+                        // Line-item price can come back as 0 when the API only
+                        // reports an order-level total; fall back to the order
+                        // total (split evenly for multi-item orders) so the
+                        // detail sheet never shows "0.00" next to a paid order.
+                        double effectivePrice = item.price;
+                        if (effectivePrice <= 0 && order.totalPrice > 0) {
+                          effectivePrice = resolvedItems.length > 1 ? order.totalPrice / resolvedItems.length : order.totalPrice;
+                        }
+                        return DataRow(
+                          cells: [
+                            DataCell(Text('${item.sNo}', style: td())),
+                            DataCell(
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                child: _buildProductThumbnail(item.imageUrl, size: 36, seed: item.productName),
                               ),
-                              DataCell(Text('${item.quantity}', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink))),
-                              DataCell(Text(item.productName, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink))),
-                              DataCell(Text(item.description, style: AppText.poppins(size: 12, color: AppColors.ink2))),
-                              DataCell(Text(item.retailerId, style: AppText.poppins(size: 12, color: AppColors.ink2))),
-                              DataCell(Text(item.brand, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2))),
-                              DataCell(Text(effectivePrice.toStringAsFixed(2), style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink))),
-                            ],
-                          );
-                        }).toList(),
-                      ),
+                            ),
+                            DataCell(Text('${item.quantity}', style: td())),
+                            DataCell(Text(item.productName, style: td(w: FontWeight.w700))),
+                            DataCell(Text(item.description, style: td())),
+                            DataCell(Text(item.retailerId, style: AppText.mono(size: 11, color: AppColors.ink))),
+                            DataCell(Text(item.brand, style: td())),
+                            DataCell(Text(effectivePrice.toStringAsFixed(2), style: td())),
+                          ],
+                        );
+                      }).toList(),
                     ),
-                  );
-                },
-              ),
+                  ),
+                );
+              },
             ),
-            const SizedBox(height: 16),
-
-            // Footer Actions: Cancel & OK (matching Web App Modal)
-            SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    OutlinedButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.ink2,
-                        side: const BorderSide(color: AppColors.line),
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600)),
-                    ),
-                    const SizedBox(width: 10),
-                    ElevatedButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.evaGreen,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        elevation: 0,
-                      ),
-                      child: Text('OK', style: AppText.poppins(size: 13, weight: FontWeight.w700)),
-                    ),
+            const SizedBox(height: 12),
                   ],
                 ),
+              ),
+            ),
+
+            // Footer: Cancel & OK
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+              child: Row(
+                children: [
+                  Expanded(child: ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(ctx).pop())),
+                  const SizedBox(width: 8),
+                  Expanded(child: ProtoButton('OK', block: true, onTap: () => Navigator.of(ctx).pop())),
+                ],
               ),
             ),
           ],
@@ -1783,6 +1386,7 @@ class _CatalogOrdersScreenState extends State<CatalogOrdersScreen> {
       ),
     );
   }
+
 
 
 
@@ -2012,339 +1616,191 @@ class _OrderNotifyModalSheetState extends State<OrderNotifyModalSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final editing = _editingIndex != null;
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
+      padding: const EdgeInsets.fromLTRB(0, 0, 0, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Header (Screenshot 4)
-          Row(
-            children: [
-              const Icon(Icons.notifications_none_rounded, color: AppColors.evaGreen, size: 22),
-              const SizedBox(width: 8),
-              Text('Order Notify',
-                  style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-              const Spacer(),
-              GestureDetector(
-                onTap: () => Navigator.pop(context, _configs),
-                child: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
-              ),
-            ],
+          _sheetHead(context, 'Order Notify', () => Navigator.pop(context, _configs)),
+          const SizedBox(height: 12),
+
+          // Phone Number
+          _fieldLabel('Phone Number', required: true),
+          TextField(
+            controller: _phoneCtrl,
+            keyboardType: TextInputType.phone,
+            style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+            decoration: _protoInput('Enter country code & phone number', error: _phoneError != null),
           ),
-          const SizedBox(height: 16),
+          if (_phoneError != null) _errText(_phoneError!),
+          const SizedBox(height: 12),
 
-          // Form fields row (Screenshot 4 & 5)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Phone Number Field
-              _formLabel('Phone Number'),
-              const SizedBox(height: 4),
-              TextField(
-                controller: _phoneCtrl,
-                keyboardType: TextInputType.phone,
-                style: AppText.poppins(size: 13, color: AppColors.ink),
-                decoration: InputDecoration(
-                  hintText: 'Enter country code & phone number',
-                  hintStyle: AppText.poppins(size: 12, color: AppColors.ink4),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  filled: true,
-                  fillColor: AppColors.surface,
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: BorderSide(color: _phoneError != null ? Colors.red : AppColors.line),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: BorderSide(color: _phoneError != null ? Colors.red : AppColors.evaGreen),
-                  ),
-                ),
+          // Select Template
+          _fieldLabel('Select Template', required: true),
+          GestureDetector(
+            onTap: _showTemplatePicker,
+            child: Container(
+              height: 48,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: _templateError != null ? const Color(0xFFC2410C) : AppColors.line, width: 1.5),
               ),
-              if (_phoneError != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 2),
-                  child: Text(_phoneError!, style: AppText.poppins(size: 11, color: Colors.red)),
-                ),
-              const SizedBox(height: 10),
-
-              // Select Template Field
-              _formLabel('Select Template'),
-              const SizedBox(height: 4),
-              GestureDetector(
-                onTap: _showTemplatePicker,
-                child: Container(
-                  height: 42,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: _templateError != null ? Colors.red : AppColors.line),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          _selectedTemplate != null
-                              ? _selectedTemplate!.name
-                              : (_templateCtrl.text.isNotEmpty ? _templateCtrl.text : 'Select template'),
-                          style: AppText.poppins(
-                            size: 13,
-                            weight: (_selectedTemplate != null || _templateCtrl.text.isNotEmpty) ? FontWeight.w700 : FontWeight.w500,
-                            color: (_selectedTemplate != null || _templateCtrl.text.isNotEmpty) ? AppColors.ink : AppColors.ink4,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      const Icon(Icons.upload_rounded, size: 16, color: AppColors.evaGreenDeep),
-                    ],
-                  ),
-                ),
-              ),
-              if (_templateError != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 2),
-                  child: Text(_templateError!, style: AppText.poppins(size: 11, color: Colors.red)),
-                ),
-              const SizedBox(height: 10),
-
-              // Status Dropdown & Config Button
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Row(
                 children: [
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _formLabel('Status'),
-                        const SizedBox(height: 4),
-                        Container(
-                          height: 42,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: _statusError != null ? Colors.red : AppColors.line),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              value: _selectedStatus,
-                              isExpanded: true,
-                              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.ink3),
-                              items: const [
-                                DropdownMenuItem(value: 'Select status', child: Text('Select status')),
-                                DropdownMenuItem(value: 'All', child: Text('All')),
-                                DropdownMenuItem(value: 'Paid', child: Text('Paid')),
-                              ],
-                              onChanged: (val) {
-                                if (val != null) setState(() => _selectedStatus = val);
-                              },
-                              style: AppText.poppins(size: 13, color: AppColors.ink),
-                            ),
-                          ),
-                        ),
-                        if (_statusError != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4, left: 2),
-                            child: Text(_statusError!, style: AppText.poppins(size: 11, color: Colors.red)),
-                          ),
-                      ],
-                    ),
+                    child: (_selectedTemplate != null || _templateCtrl.text.isNotEmpty)
+                        ? Text(
+                            _selectedTemplate != null ? _selectedTemplate!.name : _templateCtrl.text,
+                            style: AppText.mono(size: 12, weight: FontWeight.w700, color: AppColors.ink),
+                            overflow: TextOverflow.ellipsis,
+                          )
+                        : Text('Select template', style: ProtoText.t3(), overflow: TextOverflow.ellipsis),
                   ),
-                  const SizedBox(width: 10),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 22.0),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (_editingIndex != null) ...[
-                          IconButton(
-                            onPressed: _cancelEdit,
-                            icon: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
-                            tooltip: 'Cancel Edit',
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        SizedBox(
-                          height: 42,
-                          child: ElevatedButton(
-                            onPressed: _validateAndSubmit,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.evaGreen,
-                              foregroundColor: Colors.white,
-                              elevation: 0,
-                              padding: const EdgeInsets.symmetric(horizontal: 20),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                            ),
-                            child: Text(_editingIndex != null ? 'Update' : 'Config', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                  const SizedBox(width: 6),
+                  const Icon(Icons.upload_rounded, size: 16, color: AppColors.ink3),
                 ],
               ),
+            ),
+          ),
+          if (_templateError != null) _errText(_templateError!),
+          const SizedBox(height: 12),
+
+          // Status
+          _fieldLabel('Status', required: true),
+          Container(
+            height: 48,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: _statusError != null ? const Color(0xFFC2410C) : AppColors.line, width: 1.5),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                value: _selectedStatus,
+                isExpanded: true,
+                borderRadius: BorderRadius.circular(14),
+                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                items: const [
+                  DropdownMenuItem(value: 'Select status', child: Text('Select status')),
+                  DropdownMenuItem(value: 'All', child: Text('All')),
+                  DropdownMenuItem(value: 'Paid', child: Text('Paid')),
+                ],
+                onChanged: (val) {
+                  if (val != null) setState(() => _selectedStatus = val);
+                },
+                style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+              ),
+            ),
+          ),
+          if (_statusError != null) _errText(_statusError!),
+          const SizedBox(height: 12),
+
+          // Config / Update (+ cancel edit)
+          Row(
+            children: [
+              Expanded(child: ProtoButton(editing ? 'Update' : 'Config', block: true, onTap: _validateAndSubmit)),
+              if (editing) ...[
+                const SizedBox(width: 8),
+                ProtoIconButton(Icons.close_rounded, onTap: _cancelEdit, tooltip: 'Cancel Edit'),
+              ],
             ],
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 12),
 
-          // Configured Notifications Section (Screenshot 4)
-          Text(
-            'Configured Notifications',
-            style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-          ),
-          const SizedBox(height: 10),
-
-          // Cards list of configured items
-          if (_configs.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 20.0),
-              child: Center(
-                child: Text('No configured notifications', style: AppText.poppins(size: 12.5, color: AppColors.ink4)),
+          // Configured Notifications
+          Row(
+            children: [
+              Expanded(
+                child: Text('Configured Notifications',
+                    style: AppText.display(size: 16, weight: FontWeight.w700, letterSpacing: -0.3, color: AppColors.ink)),
               ),
-            )
+              if (_configs.isNotEmpty)
+                GestureDetector(
+                  onTap: _clearAll,
+                  child: Text('Clear All', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.danger)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          if (_configs.isEmpty)
+            const ProtoEmptyState(icon: Icons.notifications_none_rounded, title: 'No configured notifications')
           else
-            Column(
-              children: [
-                for (int i = 0; i < _configs.length; i++) ...[
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: _editingIndex == i ? AppColors.accentSoft : AppColors.surface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: _editingIndex == i ? AppColors.accentDeep : AppColors.line),
-                      boxShadow: AppColors.shadowSm,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+            for (int i = 0; i < _configs.length; i++)
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: _cardDeco(
+                  color: _editingIndex == i ? const Color(0xFFF5FBEE) : Colors.white,
+                  border: _editingIndex == i ? AppColors.evaGreen : const Color(0xFFE9EFE6),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.phone_android_rounded, size: 16, color: AppColors.evaGreenDeep),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                _configs[i].phoneNumber,
-                                style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: _configs[i].status.toLowerCase() == 'paid' ? const Color(0xFFE8F5E9) : AppColors.surface2,
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: _configs[i].status.toLowerCase() == 'paid' ? const Color(0xFF81C784) : AppColors.line),
-                              ),
-                              child: Text(
-                                _configs[i].status.toUpperCase(),
-                                style: AppText.poppins(
-                                  size: 10,
-                                  weight: FontWeight.w800,
-                                  color: _configs[i].status.toLowerCase() == 'paid' ? const Color(0xFF2E7D32) : AppColors.ink2,
-                                ),
-                              ),
-                            ),
-                          ],
+                        Expanded(
+                          child: Text(
+                            _configs[i].phoneNumber,
+                            style: AppText.sans(size: 15, weight: FontWeight.w800, color: AppColors.ink),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Text('Template: ', style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
-                            Flexible(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: AppColors.evaGreen50,
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Text(
-                                  _configs[i].template,
-                                  style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            // Edit Action
-                            InkWell(
-                              onTap: () => _editConfigAt(i),
-                              borderRadius: BorderRadius.circular(6),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                child: Row(
-                                  children: [
-                                    const Icon(Icons.edit_outlined, size: 14, color: AppColors.evaGreenDeep),
-                                    const SizedBox(width: 3),
-                                    Text('Edit', style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.evaGreenDeep)),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            // Delete Action
-                            InkWell(
-                              onTap: () => _deleteConfig(i),
-                              borderRadius: BorderRadius.circular(6),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: Colors.red.withValues(alpha: 0.08),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Row(
-                                  children: [
-                                    const Icon(Icons.delete_outline_rounded, size: 14, color: Colors.red),
-                                    const SizedBox(width: 3),
-                                    Text('Delete', style: AppText.poppins(size: 11, weight: FontWeight.w600, color: Colors.red)),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
+                        const SizedBox(width: 6),
+                        ProtoPill(
+                          _configs[i].status.toUpperCase(),
+                          pal: _configs[i].status.toLowerCase() == 'paid' ? ProtoPal.green : ProtoPal.grey,
                         ),
                       ],
                     ),
-                  ),
-                ],
-              ],
-            ),
-          const SizedBox(height: 16),
-
-          // Clear All Button (Screenshot 4)
-          if (_configs.isNotEmpty)
-            Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton(
-                onPressed: _clearAll,
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: AppColors.line),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                              decoration: BoxDecoration(color: ProtoPal.blue.$1, borderRadius: BorderRadius.circular(999)),
+                              child: Text(
+                                'Template: ${_configs[i].template}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.sans(size: 10.5, weight: FontWeight.w800, color: ProtoPal.blue.$2),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onTap: () => _editConfigAt(i),
+                          child: Text('Edit', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.evaGreenDark)),
+                        ),
+                        const SizedBox(width: 12),
+                        GestureDetector(
+                          onTap: () => _deleteConfig(i),
+                          child: Text('Delete', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.danger)),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                child: Text('Clear All', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink2)),
               ),
-            ),
         ],
       ),
     );
   }
 
-  Widget _formLabel(String title) {
-    return RichText(
-      text: TextSpan(
-        children: [
-          TextSpan(text: '* ', style: AppText.poppins(size: 12, color: Colors.red, weight: FontWeight.w700)),
-          TextSpan(text: title, style: AppText.poppins(size: 12, color: AppColors.ink, weight: FontWeight.w700)),
-        ],
-      ),
-    );
-  }
+  Widget _errText(String t) => Padding(
+        padding: const EdgeInsets.only(top: 4, left: 2),
+        child: Text(t, style: AppText.sans(size: 11.5, weight: FontWeight.w700, color: const Color(0xFFC2410C))),
+      );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2437,150 +1893,74 @@ class _OrderStatusConfigModalSheetState extends State<OrderStatusConfigModalShee
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(18, 12, 18, 24 + MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.fromLTRB(0, 0, 0, 12 + MediaQuery.of(context).viewInsets.bottom),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.layers_outlined, color: AppColors.evaGreen, size: 22),
-              const SizedBox(width: 8),
-              Text(
-                'Order Status Configuration',
-                style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-              const Spacer(),
-              GestureDetector(
-                onTap: () => Navigator.pop(context),
-                child: const Padding(
-                  padding: EdgeInsets.all(4),
-                  child: Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
+          _sheetHead(context, 'Order Status Configuration', () => Navigator.pop(context)),
+          const SizedBox(height: 12),
 
-          // Add Status Input Box (styled to match web's #f8f9fa card)
+          // Add status (a page-coloured card)
           Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF8F9FA),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppColors.line),
-            ),
+            padding: const EdgeInsets.all(12),
+            decoration: _cardDeco(color: AppColors.surface2),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _formLabel('Status Name'),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: SizedBox(
-                        height: 38,
-                        child: TextField(
-                          controller: _nameCtrl,
-                          style: AppText.poppins(size: 13, color: AppColors.ink),
-                          decoration: InputDecoration(
-                            hintText: 'e.g., In-Transit, Delayed',
-                            hintStyle: AppText.poppins(size: 12, color: AppColors.ink4),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            filled: true,
-                            fillColor: Colors.white,
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(6),
-                              borderSide: const BorderSide(color: AppColors.line),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(6),
-                              borderSide: const BorderSide(color: AppColors.evaGreen),
-                            ),
-                          ),
-                          onSubmitted: (_) => _addStatus(),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    SizedBox(
-                      height: 38,
-                      child: OutlinedButton(
-                        onPressed: _addStatus,
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.evaGreen,
-                          side: const BorderSide(color: AppColors.evaGreen),
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                        ),
-                        child: Text(
-                          'Add',
-                          style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreen),
-                        ),
-                      ),
-                    ),
-                  ],
+                _fieldLabel('Status Name', required: true),
+                TextField(
+                  controller: _nameCtrl,
+                  style: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink),
+                  decoration: _protoInput('e.g., In-Transit, Delayed'),
+                  onSubmitted: (_) => _addStatus(),
                 ),
+                const SizedBox(height: 8),
+                ProtoButton.outline('Add', icon: Icons.add_rounded, small: true, block: true, onTap: _addStatus),
               ],
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 12),
 
           Row(
             children: [
-              Text(
-                'Current Statuses',
-                style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink),
-              ),
-              const Spacer(),
-              Text(
-                '${_statuses.length}/${CommerceRepository.maxOrderStatuses}',
-                style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3),
-              ),
+              Expanded(child: Text('Current Statuses', style: AppText.sans(size: 16, weight: FontWeight.w800, color: AppColors.ink))),
+              Text('${_statuses.length}/${CommerceRepository.maxOrderStatuses}', style: ProtoText.t3()),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
 
           if (_statuses.isEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 24),
-              alignment: Alignment.center,
-              child: Text(
-                'No custom statuses configured yet.',
-                style: AppText.poppins(size: 12.5, color: AppColors.ink4),
-              ),
-            )
+            Text('No custom statuses configured yet.', style: ProtoText.t3())
           else
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 280),
               child: ListView.separated(
                 shrinkWrap: true,
                 itemCount: _statuses.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                separatorBuilder: (_, _) => const SizedBox(height: 12),
                 itemBuilder: (context, i) {
                   final statusName = _statuses[i];
                   return Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    padding: const EdgeInsets.fromLTRB(12, 12, 6, 12),
                     decoration: BoxDecoration(
                       color: Colors.white,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.line),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.line2),
                     ),
                     child: Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            statusName,
-                            style: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink),
-                          ),
+                          child: Text(statusName, style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
                         ),
-                        InkWell(
-                          onTap: _saving ? null : () => _deleteStatus(statusName),
-                          borderRadius: BorderRadius.circular(6),
-                          child: const Padding(
-                            padding: EdgeInsets.all(4),
-                            child: Icon(Icons.delete_outline_rounded, size: 20, color: Color(0xFFE53935)),
+                        SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: IconButton(
+                            onPressed: _saving ? null : () => _deleteStatus(statusName),
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Remove $statusName',
+                            icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.danger),
                           ),
                         ),
                       ],
@@ -2589,51 +1969,15 @@ class _OrderStatusConfigModalSheetState extends State<OrderStatusConfigModalShee
                 },
               ),
             ),
-          const SizedBox(height: 22),
+          const SizedBox(height: 12),
 
           Row(
-            mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              OutlinedButton(
-                onPressed: _saving ? null : () => Navigator.pop(context),
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: AppColors.line),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                ),
-                child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2)),
-              ),
-              const SizedBox(width: 10),
-              ElevatedButton(
-                onPressed: _saving ? null : _saveChanges,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.evaGreen,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                ),
-                child: _saving
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                      )
-                    : Text('Save Changes', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
-              ),
+              Expanded(child: ProtoButton.soft('Cancel', block: true, onTap: _saving ? null : () => Navigator.pop(context))),
+              const SizedBox(width: 8),
+              Expanded(child: ProtoButton('Save Changes', block: true, busy: _saving, onTap: _saving ? null : _saveChanges)),
             ],
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _formLabel(String title) {
-    return RichText(
-      text: TextSpan(
-        children: [
-          TextSpan(text: '* ', style: AppText.poppins(size: 12, color: Colors.red, weight: FontWeight.w700)),
-          TextSpan(text: title, style: AppText.poppins(size: 12, color: AppColors.ink, weight: FontWeight.w700)),
         ],
       ),
     );
@@ -2658,84 +2002,108 @@ class _ExportOptionsBottomSheetState extends State<ExportOptionsBottomSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 24),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          _sheetHead(context, 'Export Data', () => Navigator.pop(context)),
+          const SizedBox(height: 12),
+          Text('Select Export Format', style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              const Icon(Icons.file_download_outlined, color: AppColors.evaGreen, size: 22),
-              const SizedBox(width: 8),
-              Text('Export Data', style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-              const Spacer(),
-              GestureDetector(
-                onTap: () => Navigator.pop(context),
-                child: const Icon(Icons.close_rounded, size: 20, color: AppColors.ink3),
-              ),
+              ProtoChip(label: 'CSV (.csv)', selected: _format == 'CSV', onTap: () => setState(() => _format = 'CSV')),
             ],
           ),
-          const SizedBox(height: 16),
-          Text('Select Export Format', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              _formatChip('CSV (.csv)', 'CSV'),
-            ],
-          ),
-          const SizedBox(height: 20),
-          SizedBox(
-            width: double.infinity,
-            height: 44,
-            child: ElevatedButton.icon(
-              onPressed: () {
-                Navigator.pop(context, {'format': _format});
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              icon: const Icon(Icons.download_rounded, size: 18),
-              label: Text('Download Export', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white)),
-            ),
+          const SizedBox(height: 12),
+          ProtoButton(
+            'Download Export',
+            icon: Icons.download_rounded,
+            block: true,
+            onTap: () {
+              Navigator.pop(context, {'format': _format});
+            },
           ),
         ],
       ),
     );
   }
-
-  Widget _formatChip(String label, String value) {
-    final selected = _format == value;
-    return GestureDetector(
-      onTap: () => setState(() => _format = value),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? AppColors.evaGreen50 : AppColors.surface2,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: selected ? AppColors.evaGreen : AppColors.line),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (selected) ...[
-              const Icon(Icons.check_circle_rounded, color: AppColors.evaGreen, size: 16),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              label,
-              style: AppText.poppins(
-                size: 12.5,
-                weight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? AppColors.evaGreenDeep : AppColors.ink2,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
+
+// ---------------------------------------------------------------------------
+// New-UI pieces (prototype `.card`, `.sno`, `.input`, sheet heading).
+// ---------------------------------------------------------------------------
+
+/// `.card`: white, r20, hairline, faint shadow.
+BoxDecoration _cardDeco({Color color = Colors.white, Color border = const Color(0xFFE9EFE6)}) => BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: border),
+      boxShadow: const [BoxShadow(color: Color(0x0A15231A), blurRadius: 2, offset: Offset(0, 1))],
+    );
+
+/// `.sno`: the grey serial pill ("#1").
+class _SNo extends StatelessWidget {
+  final String text;
+  const _SNo(this.text);
+  @override
+  Widget build(BuildContext context) => Container(
+        constraints: const BoxConstraints(minWidth: 26),
+        height: 26,
+        margin: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(999)),
+        child: Text(text, style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink)),
+      );
+}
+
+/// `.input`: 48px white box, r14, 1.5px hairline, green when focused
+/// (rust-red when invalid).
+InputDecoration _protoInput(String hint, {Widget? suffix, bool error = false}) {
+  final line = error ? const Color(0xFFC2410C) : AppColors.line;
+  return InputDecoration(
+    hintText: hint,
+    hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
+    isDense: true,
+    filled: true,
+    fillColor: error ? const Color(0xFFFFF8F5) : Colors.white,
+    counterText: '',
+    suffixIcon: suffix,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: line, width: 1.5)),
+    focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: error ? line : AppColors.evaGreen, width: 1.5)),
+    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: line, width: 1.5)),
+  );
+}
+
+/// `.bs-head` inside [showAppSheet] (which already pads 20px): the title in
+/// the heading font and the 40px close square.
+Widget _sheetHead(BuildContext context, String title, VoidCallback onClose) => Row(
+      children: [
+        Expanded(
+          child: Text(title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+        ),
+        ProtoIconButton(Icons.close_rounded, onTap: onClose),
+      ],
+    );
+
+/// `.field > span`: 12px bold label, optional red star.
+Widget _fieldLabel(String t, {bool required = false}) => Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text.rich(TextSpan(
+        style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
+        children: [
+          TextSpan(text: t),
+          if (required) const TextSpan(text: ' *', style: TextStyle(color: AppColors.danger)),
+        ],
+      )),
+    );

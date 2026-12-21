@@ -152,12 +152,16 @@ class PaymentsRepository {
     return 'OTHERS';
   }
 
-  /// Alias for backward compatibility
+  /// The Appointments › Payments list, as on my.askeva.io/appointment-payments:
+  /// every transaction from GET /v1/whatsapp-pays/transactions whose `type`
+  /// is `appointment`, in the order the server sends them.
   Future<List<PaymentTransactionDto>> fetchAppointmentTransactions() async {
     final all = await fetchWhatsappPayTransactions();
-    final appts = all.where((t) => t.paymentType == 'APPOINTMENT' || t.orderId.contains('APMT') || t.orderId.toLowerCase().contains('order')).toList();
-    return appts.isNotEmpty ? appts : all;
+    return appointmentTransactions(all);
   }
+
+  static List<PaymentTransactionDto> appointmentTransactions(List<PaymentTransactionDto> all) =>
+      all.where((t) => (t.rawJson?['type'] ?? '').toString() == 'appointment').toList();
 
   /// POST /v1/whatsapp-pays/notifyPayment
   Future<void> notifyPayment(Map<String, dynamic> payload) async {

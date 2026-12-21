@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
@@ -7,57 +8,553 @@ import '../widgets/mic_permission.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:audioplayers/audioplayers.dart' show AudioPlayer, UrlSource;
 import '../api/app_scope.dart';
+import '../api/note_upload_rules.dart';
+import '../api/appointment_activity.dart';
+import '../api/notes_order.dart';
+import '../api/ticket_web_rules.dart';
+import '../api/ticket_print.dart' show ticketActivityLogText, ticketActivityLogFileName;
 import '../api/dto.dart';
 import '../theme/app_colors.dart';
+import '../theme/app_fonts.dart';
 import '../theme/app_theme.dart';
 import '../theme/app_typography.dart';
 import '../widgets/common.dart';
 import '../widgets/conversation_launch.dart';
 import '../widgets/dashboard_sheets.dart' show appToast;
+import '../widgets/note_media_preview.dart';
+import 'conversation_screen.dart' show VoiceMessagePlayer;
+import '../widgets/media_viewer.dart' show MediaKind, downloadMedia, openMedia, saveBytesToDownloads;
+import '../widgets/proto_ui.dart';
 import '../widgets/skeleton.dart';
 
+// ---------------------------------------------------------------------------
+// New-UI building blocks for the appointment and ticket detail screens,
+// following the prototype (AskEVA-New-UI-Prototype.html › core.js /
+// styles.css). Presentation only: every callback comes from the screen.
+// ---------------------------------------------------------------------------
+
+/// The gradient header bar with a back button (`appbar({ back: true })`).
 Widget _backHeader(BuildContext context, String title, {Widget? trailing}) {
-  final topPad = MediaQuery.of(context).padding.top;
+  return GreenHeaderBar(
+    title: title,
+    leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: () => Navigator.of(context).pop()),
+    actions: [?trailing],
+    overlap: false,
+  );
+}
+
+/// The prototype's text tabs (`.ltabs`): heading font, muted when inactive,
+/// a short green bar under the active one.
+Widget _tabRow(List<String> tabs, int selected, ValueChanged<int> onChanged) =>
+    _LineTabs(tabs: tabs, selected: selected, onChanged: onChanged);
+
+class _LineTabs extends StatefulWidget {
+  final List<String> tabs;
+  final int selected;
+  final ValueChanged<int> onChanged;
+  const _LineTabs({required this.tabs, required this.selected, required this.onChanged});
+
+  @override
+  State<_LineTabs> createState() => _LineTabsState();
+}
+
+class _LineTabsState extends State<_LineTabs> {
+  late List<GlobalKey> _keys = [for (final _ in widget.tabs) GlobalKey()];
+
+  @override
+  void didUpdateWidget(covariant _LineTabs old) {
+    super.didUpdateWidget(old);
+    if (old.tabs.length != widget.tabs.length) _keys = [for (final _ in widget.tabs) GlobalKey()];
+    if (old.selected != widget.selected) _reveal();
+  }
+
+  // Scrolls the active tab into view (like `scrollIntoView({ inline: 'nearest' })`).
+  void _reveal() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.selected < 0 || widget.selected >= _keys.length) return;
+      final ctx = _keys[widget.selected].currentContext;
+      if (ctx == null) return;
+      const d = Duration(milliseconds: 250);
+      Scrollable.ensureVisible(ctx, duration: d, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      Scrollable.ensureVisible(ctx, duration: d, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            for (var i = 0; i < widget.tabs.length; i++)
+              GestureDetector(
+                key: _keys[i],
+                behavior: HitTestBehavior.opaque,
+                onTap: () => widget.onChanged(i),
+                child: Padding(
+                  padding: EdgeInsets.only(right: i == widget.tabs.length - 1 ? 0 : 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 6),
+                      AnimatedDefaultTextStyle(
+                        duration: const Duration(milliseconds: 200),
+                        style: AppText.display(
+                          size: 14,
+                          weight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                          color: i == widget.selected ? AppColors.ink : AppColors.ink4,
+                        ),
+                        child: Text(widget.tabs[i], maxLines: 1),
+                      ),
+                      const SizedBox(height: 6),
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 250),
+                        curve: Curves.easeOut,
+                        width: i == widget.selected ? 28 : 0,
+                        height: 3,
+                        decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(3)),
+                      ),
+                      const SizedBox(height: 3),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// `.card`: white, r20, hairline border and the faintest shadow.
+BoxDecoration _cardDeco({Color color = Colors.white}) => BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: const Color(0xFFE9EFE6)),
+      boxShadow: const [BoxShadow(color: Color(0x0A15231A), blurRadius: 2, offset: Offset(0, 1))],
+    );
+
+/// `card()`: a `.card` with 16px padding and its children 10px apart.
+class _PCard extends StatelessWidget {
+  final List<Widget> children;
+  final EdgeInsetsGeometry padding;
+  final double gap;
+  final Color color;
+  const _PCard({required this.children, this.padding = const EdgeInsets.all(16), this.gap = 10, this.color = Colors.white});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: padding,
+      clipBehavior: padding == EdgeInsets.zero ? Clip.antiAlias : Clip.none,
+      decoration: _cardDeco(color: color),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: gap, children: children),
+    );
+  }
+}
+
+/// Card heading in the display font (`<b style="font-family:var(--display)">`).
+Widget _h(String t, {double size = 16}) => Text(t, style: AppText.display(size: size, weight: FontWeight.w700, letterSpacing: -0.4));
+
+/// A plain bold heading (`<b>`).
+Widget _b(String t, {double size = 16}) => Text(t, style: AppText.sans(size: size, weight: FontWeight.w800, color: AppColors.ink));
+
+/// `.t3`: small muted text.
+Widget _t3(String t, {double size = 11}) => Text(t, style: AppText.sans(size: size, weight: FontWeight.w500, color: AppColors.ink3));
+
+/// `.mono`: code-like text (ticket IDs, template names).
+TextStyle _mono(double size) => TextStyle(fontFamily: AppFonts.mono, fontSize: size, color: AppColors.ink);
+
+/// `.field`: a 12px bold label 6px above its input. A required field shows a
+/// red `*` — in front (the in-card forms) or after it ([starAfter], the sheet
+/// forms); [trailing] sits on the right of the label.
+Widget _field(String label, Widget input, {bool required = false, bool starAfter = false, Widget? trailing}) {
+  final star = TextSpan(text: starAfter ? ' *' : '* ', style: const TextStyle(color: AppColors.danger));
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: 6,
+    children: [
+      Row(children: [
+        Expanded(
+          child: Text.rich(
+            TextSpan(children: [
+              if (required && !starAfter) star,
+              TextSpan(text: label),
+              if (required && starAfter) star,
+            ]),
+            style: AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink2),
+          ),
+        ),
+        ?trailing,
+      ]),
+      input,
+    ],
+  );
+}
+
+/// `.input` text style.
+TextStyle get _inputText => AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink);
+
+OutlineInputBorder _inputBorder(Color c) =>
+    OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c, width: 1.5));
+
+/// `.input`: r14, 1.5px hairline, white; green border when focused.
+InputDecoration _inputDeco(String hint, {Widget? prefixIcon}) => InputDecoration(
+      hintText: hint,
+      hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
+      prefixIcon: prefixIcon,
+      filled: true,
+      fillColor: Colors.white,
+      isDense: true,
+      counterText: '',
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      border: _inputBorder(AppColors.line),
+      enabledBorder: _inputBorder(AppColors.line),
+      disabledBorder: _inputBorder(AppColors.line),
+      focusedBorder: _inputBorder(AppColors.evaGreen),
+    );
+
+/// A read-only `.input` (page-coloured unless [background] is given).
+Widget _staticInput(String text, {Widget? trailing, Color background = AppColors.surface2}) => Container(
+      height: 48,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.line, width: 1.5),
+      ),
+      child: Row(children: [
+        Expanded(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: _inputText)),
+        ?trailing,
+      ]),
+    );
+
+/// `.autherr` used as a notice: tinted box with 12.5px semibold text
+/// (blue by default).
+Widget _noticeBox({required List<Widget> children, (Color, Color) pal = (const Color(0xFFE8F1FD), const Color(0xFF1D4FB8))}) {
   return Container(
     width: double.infinity,
-    color: AppColors.surface,
-    padding: EdgeInsets.fromLTRB(6, topPad + 8, 12, 14),
-    child: Row(
-      children: [
-        IconButton(onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.chevron_left_rounded, size: 28, color: AppColors.ink)),
-        Expanded(child: Text(title, style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink))),
-        ?trailing,
-      ],
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    decoration: BoxDecoration(color: pal.$1, borderRadius: BorderRadius.circular(12)),
+    child: DefaultTextStyle.merge(
+      style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: pal.$2, height: 1.4),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 4, children: children),
     ),
   );
 }
 
-Widget _tabRow(List<String> tabs, int selected, ValueChanged<int> onChanged) {
-  return SizedBox(
-    height: 44,
-    child: ListView.separated(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount: tabs.length,
-      separatorBuilder: (_, _) => const SizedBox(width: 20),
-      itemBuilder: (context, i) {
-        final active = i == selected;
-        return GestureDetector(
-          onTap: () => onChanged(i),
-          child: Column(
-            children: [
-              const SizedBox(height: 10),
-              Text(tabs[i], style: AppText.poppins(size: 13.5, weight: active ? FontWeight.w800 : FontWeight.w600, color: active ? AppColors.evaGreenDeep : AppColors.ink3)),
-              const SizedBox(height: 8),
-              Container(height: 2.5, width: 36, color: active ? AppColors.evaGreen : Colors.transparent),
-            ],
-          ),
-        );
-      },
+/// `.cstat`: a page-coloured stat box — value over label, or label over value.
+Widget _cstat(String value, String label, {bool labelFirst = false}) {
+  final v = Text(value,
+      maxLines: labelFirst ? 2 : 1,
+      overflow: TextOverflow.ellipsis,
+      style: AppText.sans(size: labelFirst ? 12 : 19, weight: FontWeight.w800, color: AppColors.ink));
+  return Container(
+    padding: const EdgeInsets.all(10),
+    decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(14)),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 2,
+      children: labelFirst ? [_t3(label), v] : [v, _t3(label)],
     ),
   );
 }
+
+/// Star rating in the prototype's gold, the rest in grey.
+Widget _stars(int n, {double size = 16}) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < 5; i++)
+          Icon(Icons.star_rounded, size: size, color: i < n ? const Color(0xFFF5B829) : const Color(0xFFD2DACF)),
+      ],
+    );
+
+/// `.tbl`: muted 11px header cells over a line, 12px rows over hairlines.
+Widget _tbl(List<String> head, List<List<Widget>> rows, {Map<int, TableColumnWidth>? widths}) {
+  return Table(
+    columnWidths: widths,
+    defaultVerticalAlignment: TableCellVerticalAlignment.top,
+    children: [
+      TableRow(
+        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
+        children: [
+          for (final h in head)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+              child: Text(h, style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3)),
+            ),
+        ],
+      ),
+      for (final r in rows)
+        TableRow(
+          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line2))),
+          children: [
+            for (final c in r) Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10), child: c),
+          ],
+        ),
+    ],
+  );
+}
+
+Widget _td(String t) => Text(t, style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink));
+
+/// `.ibtn`: a 36px round, transparent icon button.
+class _IBtn extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback? onTap;
+  final Color color;
+  final String? tooltip;
+  const _IBtn(this.icon, {this.onTap, this.color = AppColors.ink3, this.tooltip});
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      onPressed: onTap,
+      tooltip: tooltip,
+      icon: Icon(icon, size: 18, color: color),
+      constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+      padding: EdgeInsets.zero,
+      splashRadius: 18,
+    );
+  }
+}
+
+/// `.av`: a circle with the initials in the heading font.
+class _Avatar extends StatelessWidget {
+  final String name;
+  final double size;
+  final (Color, Color) pal;
+  const _Avatar({required this.name, this.size = 46, this.pal = (AppColors.surface3, AppColors.ink)});
+
+  @override
+  Widget build(BuildContext context) {
+    final w = name.trim().split(RegExp(r'\s+')).where((x) => RegExp(r'[A-Za-z]').hasMatch(x)).toList();
+    final ini = w.isEmpty ? '' : (w[0][0] + (w.length > 1 ? w[1][0] : '')).toUpperCase();
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: pal.$1, shape: BoxShape.circle),
+      child: ini.isEmpty
+          ? Icon(Icons.person_outline_rounded, size: size * 0.46, color: pal.$2)
+          : Text(ini, style: AppText.display(size: size >= 50 ? 15.5 : (size * 0.36 - 1).roundToDouble(), weight: FontWeight.w700, color: pal.$2)),
+    );
+  }
+}
+
+/// A `.btn` whose label may wrap to two lines (the prototype's half-width
+/// buttons do). Primary gradient by default, or flat [colors] (bg, fg).
+class _WrapButton extends StatelessWidget {
+  final String label;
+  final IconData? icon;
+  final VoidCallback? onTap;
+  final (Color, Color)? colors;
+  const _WrapButton(this.label, {this.icon, this.onTap, this.colors});
+
+  static const _onGreen = [Shadow(color: Color(0x40235A0C), blurRadius: 1, offset: Offset(0, 1))];
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = colors == null;
+    final fg = colors?.$2 ?? Colors.white;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 48),
+      decoration: BoxDecoration(
+        color: colors?.$1,
+        gradient: primary ? AppColors.buttonGradient : null,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: primary ? const [BoxShadow(color: Color(0x4D56C221), blurRadius: 18, offset: Offset(0, 8))] : null,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (icon != null) ...[Icon(icon, size: 18, color: fg, shadows: primary ? _onGreen : null), const SizedBox(width: 8)],
+                Flexible(
+                  child: Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    style: AppText.sans(size: 14, weight: FontWeight.w800, color: fg, height: 1.2).copyWith(shadows: primary ? _onGreen : null),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// `.dropzone`: dashed page-coloured box (min 84px tall).
+class _DropZone extends StatelessWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  const _DropZone({required this.child, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: CustomPaint(
+        painter: const _DashPainter(),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 84),
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(16)),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _DashPainter extends CustomPainter {
+  const _DashPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFC9D2C6)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    final path = Path()..addRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(16)));
+    for (final metric in path.computeMetrics()) {
+      var dist = 0.0;
+      while (dist < metric.length) {
+        canvas.drawPath(metric.extractPath(dist, dist + 5), paint);
+        dist += 9;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// `.bsheet` decoration: white with 28px top corners and a soft shadow.
+const BoxDecoration _sheetDeco = BoxDecoration(
+  color: Colors.white,
+  borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+  boxShadow: [BoxShadow(color: Color(0x3309180E), blurRadius: 40, offset: Offset(0, -12))],
+);
+
+/// `sheet()`: grab handle, display-font title with the close square, and a
+/// scrolling body (padding 12/20/28, 14px gaps). Max 88% of the screen.
+class _ProtoSheet extends StatelessWidget {
+  final String title;
+  final List<Widget> children;
+  final bool tall;
+  const _ProtoSheet({required this.title, required this.children, this.tall = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    final maxH = mq.size.height * 0.88;
+    return Padding(
+      padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+      child: Container(
+        constraints: BoxConstraints(maxHeight: maxH, minHeight: tall ? maxH : 0),
+        decoration: _sheetDeco,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const ProtoSheetHandle(),
+            ProtoSheetHeader(title),
+            Flexible(
+              fit: tall ? FlexFit.tight : FlexFit.loose,
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(20, 12, 20, 28 + mq.padding.bottom),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 14, children: children),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// `chooseSheet()` row (`.li`): paper icon tile, label (+ muted sub), check when selected.
+class _ChooseRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String? sub;
+  final bool selected;
+  final VoidCallback onTap;
+  const _ChooseRow({required this.icon, required this.label, this.sub, this.selected = false, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              ProtoTile(icon, size: 38, pal: (AppColors.surface3, AppColors.ink)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 2,
+                  children: [
+                    Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                    if (sub != null && sub!.isNotEmpty) Text(sub!, maxLines: 2, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 11, weight: FontWeight.w500, color: AppColors.ink3)),
+                  ],
+                ),
+              ),
+              if (selected) const Icon(Icons.check_rounded, size: 18, color: AppColors.ink),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Ticket status colours (`TSTP`).
+(Color, Color) _tStatusPal(String s) => switch (s.toLowerCase().trim()) {
+      'pending' => (const Color(0xFFFBF1D8), const Color(0xFF8A5A00)),
+      'assigned' => (const Color(0xFFF1ECFB), const Color(0xFF5B3FA8)),
+      'in progress' || 'inprogress' => (const Color(0xFFF5EBE0), const Color(0xFF7A4A1D)),
+      'awaiting customer response' => (const Color(0xFFE5EEFD), const Color(0xFF1D4FB8)),
+      'complete' || 'completed' || 'resolved' => (const Color(0xFFF1FBE7), const Color(0xFF44A019)),
+      'reopened' => (const Color(0xFFF3E8FF), const Color(0xFF7E22CE)),
+      _ => ProtoPal.grey,
+    };
+
+/// Ticket priority colours (`TPRI`).
+(Color, Color) _tPriorityPal(String p) => switch (p.toLowerCase().trim()) {
+      'critical' => ProtoPal.red,
+      'high' => ProtoPal.orange,
+      'medium' => ProtoPal.blue,
+      'low' => ProtoPal.green,
+      _ => ProtoPal.grey,
+    };
 
 // ---------------------------------------------------------------------------
 // Appointment detail
@@ -65,8 +562,7 @@ Widget _tabRow(List<String> tabs, int selected, ValueChanged<int> onChanged) {
 
 class _AppointmentTab {
   final String label;
-  final IconData icon;
-  _AppointmentTab(this.label, this.icon);
+  _AppointmentTab(this.label);
 }
 
 class AppointmentDetailScreen extends StatefulWidget {
@@ -88,6 +584,21 @@ class AppointmentDetailScreen extends StatefulWidget {
 
 class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
   String _selectedTabLabel = 'Appointment Details'; // Details first
+  // Reschedule starts with no date or time, as on the web: true once the
+  // user picks a new date there.
+  bool _rsPicked = false;
+  // Set once Save Reschedule is tapped: empty fields then show the web's
+  // red message under them.
+  bool _rsTried = false;
+
+  void _openTab(String label) => setState(() {
+        if (label == 'Reschedule' && _selectedTabLabel != 'Reschedule') {
+          _rsPicked = false;
+          _rsTried = false;
+          _rescheduleReasonController.clear();
+        }
+        _selectedTabLabel = label;
+      });
   String _status = 'Pending';
   List<Map<String, dynamic>> _notes = [];
   bool _savingNote = false;
@@ -295,7 +806,8 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
           final notesList = data['notes'] as List?;
           if (notesList != null) {
-            _notes = notesList.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+            // Newest first, like the web's Notes History.
+            _notes = notesNewestFirst(notesList.whereType<Map>().map((m) => m.cast<String, dynamic>()));
           } else {
             _notes = [];
           }
@@ -381,15 +893,6 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     }
   }
 
-  bool _matchesCustomerMobile(String m1, String m2) {
-    final clean1 = m1.replaceAll(RegExp(r'\D'), '');
-    final clean2 = m2.replaceAll(RegExp(r'\D'), '');
-    if (clean1.isEmpty || clean2.isEmpty) return false;
-    final last10_1 = clean1.length >= 10 ? clean1.substring(clean1.length - 10) : clean1;
-    final last10_2 = clean2.length >= 10 ? clean2.substring(clean2.length - 10) : clean2;
-    return last10_1 == last10_2;
-  }
-
   String _fmtDateDisplay(dynamic raw) {
     if (raw == null) return 'N/A';
     final s = raw.toString().trim();
@@ -420,161 +923,33 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     return s;
   }
 
+  /// Visit Statistics, as on the web: the counts and the last visit from
+  /// the server's stats for this mobile number, the rest from the
+  /// appointment itself.
   Future<void> _loadStatsByMobile() async {
     final mob = _rawDetails?['mobile']?.toString() ?? widget.mobile;
-    final patientName = _rawDetails?['name']?.toString() ?? widget.patient;
-    if (mob.isEmpty && patientName.isEmpty) return;
     setState(() => _loadingProfileStats = true);
-    try {
-      Map<String, dynamic> stats = {};
-      if (mob.isNotEmpty) {
-        try {
-          stats = await AppScope.of(context).appointments.fetchStatsByMobile(mob);
-        } catch (_) {}
-      }
-
-      // Fetch all appointments and strictly filter by customer mobile / patient name
-      final allAppts = await AppScope.of(context).appointments.fetchAppointments(limit: 1000).catchError((_) => <AppointmentDto>[]);
-
-      final Set<String> seenIds = {};
-      final List<AppointmentDto> same = [];
-
-      for (final apt in allAppts) {
-        final idKey = apt.id.isNotEmpty ? apt.id : '${apt.name}_${apt.appointmentDate}_${apt.mobile}';
-        if (seenIds.contains(idKey)) continue;
-
-        final matchMob = mob.isNotEmpty && _matchesCustomerMobile(apt.mobile, mob);
-        final matchName = patientName.isNotEmpty && apt.name.isNotEmpty &&
-            apt.name.trim().toLowerCase() == patientName.trim().toLowerCase() &&
-            (apt.mobile.isEmpty || _matchesCustomerMobile(apt.mobile, mob));
-
-        if (matchMob || matchName) {
-          seenIds.add(idKey);
-          same.add(apt);
-        }
-      }
-
-      // Calculate customer-specific Visit Statistics directly from customer's appointments
-      int localCompleted = same.where((a) => a.status.toLowerCase() == 'completed' || a.status.toLowerCase() == 'finished').length;
-      int completed = localCompleted;
-      if (_rawDetails?['status']?.toString().toLowerCase() == 'completed' && completed == 0) {
-        completed = 1;
-      }
-
-      int localRescheduled = same.where((a) => a.status.toLowerCase() == 'rescheduled' || a.isRescheduled).length;
-      int rescheduled = localRescheduled;
-      if (_rawDetails?['status']?.toString().toLowerCase() == 'rescheduled' && rescheduled == 0) {
-        rescheduled = 1;
-      }
-
-      int totalVisits = same.isNotEmpty ? same.length : 1;
-
-      int localNotes = same.fold<int>(0, (sum, a) => sum + a.notesCount);
-      if (_notes.isNotEmpty && localNotes < _notes.length) localNotes = _notes.length;
-      int totalNotes = localNotes;
-
-      DateTime? parseToDt(String str) {
-        final s = str.trim();
-        if (s.isEmpty) return null;
-        final dmy = RegExp(r'^(\d{1,2})[-/](\d{1,2})[-/](\d{4})').firstMatch(s);
-        if (dmy != null) {
-          return DateTime(int.parse(dmy.group(3)!), int.parse(dmy.group(2)!), int.parse(dmy.group(1)!));
-        }
-        final ymd = RegExp(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})').firstMatch(s);
-        if (ymd != null) {
-          return DateTime(int.parse(ymd.group(1)!), int.parse(ymd.group(2)!), int.parse(ymd.group(3)!));
-        }
-        return DateTime.tryParse(s);
-      }
-
-      final currentApptDate = _rawDetails?['appointmentDate']?.toString() ?? '';
-      final currentDt = parseToDt(currentApptDate);
-
-      final List<DateTime> sortedDates = [];
-      for (final a in same) {
-        final dt = parseToDt(a.appointmentDate);
-        if (dt != null) sortedDates.add(dt);
-      }
-      if (currentDt != null && !sortedDates.any((d) => d.year == currentDt.year && d.month == currentDt.month && d.day == currentDt.day)) {
-        sortedDates.add(currentDt);
-      }
-      sortedDates.sort();
-
-      final List<DateTime> sortedCompDates = [];
-      for (final a in same) {
-        if (a.status.toLowerCase() == 'completed' || a.status.toLowerCase() == 'finished') {
-          final dt = parseToDt(a.appointmentDate);
-          if (dt != null) sortedCompDates.add(dt);
-        }
-      }
-      if (_rawDetails?['status']?.toString().toLowerCase() == 'completed' && currentDt != null && !sortedCompDates.any((d) => d.year == currentDt.year && d.month == currentDt.month && d.day == currentDt.day)) {
-        sortedCompDates.add(currentDt);
-      }
-      sortedCompDates.sort();
-
-      // Customer-specific Visit Timeline dates formatted clearly (DD/MM/YYYY)
-      String firstVisit = sortedDates.isNotEmpty
-          ? "${sortedDates.first.day.toString().padLeft(2, '0')}/${sortedDates.first.month.toString().padLeft(2, '0')}/${sortedDates.first.year}"
-          : _fmtDateDisplay(currentApptDate);
-      String lastVisit = sortedCompDates.isNotEmpty
-          ? "${sortedCompDates.last.day.toString().padLeft(2, '0')}/${sortedCompDates.last.month.toString().padLeft(2, '0')}/${sortedCompDates.last.year}"
-          : "N/A";
-      String currentVisit = currentDt != null
-          ? "${currentDt.day.toString().padLeft(2, '0')}/${currentDt.month.toString().padLeft(2, '0')}/${currentDt.year}"
-          : (currentApptDate.isNotEmpty ? _fmtDateDisplay(currentApptDate) : 'N/A');
-
-      List<String> parseListKey(List<String> keys, List<String> fallback) {
-        for (final k in keys) {
-          if (stats.containsKey(k) && stats[k] != null) {
-            final val = stats[k];
-            if (val is List) {
-              final items = val.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList();
-              if (items.isNotEmpty) return items;
-            } else if (val is String && val.trim().isNotEmpty) {
-              return [val.trim()];
-            }
-          }
-        }
-        return fallback;
-      }
-
-      final deptsSet = same.map((a) => a.department).where((d) => d.isNotEmpty).toSet();
-      if (_selectedDept != null && _selectedDept!.isNotEmpty) deptsSet.add(_selectedDept!);
-
-      final mgrsSet = same.map((a) => a.agent).where((m) => m.isNotEmpty).toSet();
-      if (_assignedAgentName.isNotEmpty) mgrsSet.add(_assignedAgentName);
-
-      final depts = parseListKey(
-        ['departments', 'departmentsVisited', 'department_visited', 'department', 'depts'],
-        deptsSet.toList(),
-      );
-
-      final mgrs = parseListKey(
-        ['managers', 'managersInteracted', 'managers_interacted', 'manager', 'agents', 'agent', 'managerName'],
-        mgrsSet.toList(),
-      );
-
-      if (mounted) {
-        setState(() {
-          _profileStats = {
-            'totalVisits': totalVisits,
-            'completed': completed,
-            'rescheduled': rescheduled,
-            'totalNotes': totalNotes,
-            'firstVisitDate': firstVisit,
-            'lastVisitDate': lastVisit,
-            'currentVisitDate': currentVisit,
-            'departments': depts,
-            'managers': mgrs,
-          };
-          _loadingProfileStats = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() => _loadingProfileStats = false);
-      }
+    var stats = <String, dynamic>{};
+    if (mob.isNotEmpty) {
+      try {
+        stats = await AppScope.of(context).appointments.fetchStatsByMobile(mob);
+      } catch (_) {}
     }
+    if (!mounted) return;
+    final v = appointmentVisitStats(_rawDetails ?? const {}, stats);
+    setState(() {
+      _profileStats = {
+        'totalVisits': v.totalVisits,
+        'completed': v.completed,
+        'rescheduled': v.rescheduled,
+        'totalNotes': v.totalNotes,
+        'firstVisitDate': v.firstVisit,
+        'lastVisitDate': v.lastVisit,
+        'departments': v.departments,
+        'managers': v.managers,
+      };
+      _loadingProfileStats = false;
+    });
   }
 
   Future<void> _loadFeedbackResponses() async {
@@ -724,9 +1099,24 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
 
 
+  Widget _fieldError(String text) => Padding(
+        padding: const EdgeInsets.only(top: 6, left: 4),
+        child: Text(text, style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.danger)),
+      );
+
   Future<void> _submitReschedule() async {
+    // All three are required, with the web's messages.
+    setState(() => _rsTried = true);
+    if (!_rsPicked) {
+      _snack('Please select appointment date!');
+      return;
+    }
     if (_slot < 0) {
-      _snack('Select appointment timing slot');
+      _snack('Please select timing!');
+      return;
+    }
+    if (_rescheduleReasonController.text.trim().isEmpty) {
+      _snack('Please input reschedule description!');
       return;
     }
     final date = _days[_day].$3;
@@ -826,16 +1216,8 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
   }
 
   Future<void> _pickFile(String type) async {
-    List<String> allowedExtensions = [];
-    if (type == 'image') {
-      allowedExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'];
-    } else if (type == 'video') {
-      allowedExtensions = ['mp4'];
-    } else if (type == 'document') {
-      allowedExtensions = ['csv', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pdf', 'txt'];
-    } else if (type == 'audio') {
-      allowedExtensions = ['mp3', 'wav', 'm4a', 'aac', 'ogg'];
-    }
+    // The web's Add Note rules (formats and size limits), shared with Lead Notes.
+    final allowedExtensions = kNoteUploadRules[type]?.extensions ?? const <String>[];
 
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -849,9 +1231,9 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
       final path = file.path;
       if (path == null) return;
 
-      final ext = file.extension?.toLowerCase();
-      if (ext == null || !allowedExtensions.contains(ext)) {
-        _snack('Invalid file type. Only ${allowedExtensions.join(', ').toUpperCase()} are allowed.');
+      final error = noteUploadError(type, file.name, file.size);
+      if (error != null) {
+        _snack(error);
         return;
       }
 
@@ -956,15 +1338,15 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
   Color _getTypeColor(String type) {
     switch (type.toLowerCase()) {
       case 'text':
-        return Colors.blue;
+        return const Color(0xFF1D4FB8);
       case 'audio':
-        return Colors.green;
+        return const Color(0xFF44A019);
       case 'image':
-        return Colors.orange;
+        return const Color(0xFFA3470E);
       case 'video':
-        return Colors.purple;
+        return const Color(0xFF5B3FA8);
       default:
-        return Colors.teal;
+        return const Color(0xFF155F86);
     }
   }
 
@@ -1037,8 +1419,15 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
       await AppScope.of(context).appointments.addAppointmentNote(widget.id, noteData, mongoId: mongoId);
       _noteInputController.clear();
       final savedType = _selectedNoteType;
+      // Shown at once with the signed-in user as the author (the server
+      // saves it the same way); without it the note read "by System".
+      final session = AppScope.of(context).session;
       setState(() {
-        _notes.add(noteData);
+        _notes.insert(0, {
+          ...noteData,
+          'createdBy': (session.email ?? '').isNotEmpty ? session.email : session.username,
+          'createdAt': noteData['createdAt'] ?? DateTime.now().toIso8601String(),
+        });
         _recordedPath = null;
         _uploadedFileUrl = null;
         _fileName = null;
@@ -1247,26 +1636,24 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final tabItems = [
-      _AppointmentTab('Appointment Details', Icons.person_outline_rounded),
-      if (!_isDoneOrInactive) _AppointmentTab('Complete', Icons.check_rounded),
-      if (!_isDoneOrInactive) _AppointmentTab('Reschedule', Icons.sync_rounded),
-      _AppointmentTab('Activity Logs', Icons.history_rounded),
-      _AppointmentTab('Profile', Icons.contact_page_outlined),
-      _AppointmentTab('Notes', Icons.edit_note_rounded),
-      _AppointmentTab('Feedback', Icons.forum_outlined),
+      _AppointmentTab('Appointment Details'),
+      if (!_isDoneOrInactive) _AppointmentTab('Complete'),
+      if (!_isDoneOrInactive) _AppointmentTab('Reschedule'),
+      _AppointmentTab('Activity Logs'),
+      _AppointmentTab('Profile'),
+      _AppointmentTab('Notes'),
+      _AppointmentTab('Feedback'),
     ];
 
     return AnnotatedRegion(
-      value: AppTheme.statusDark,
+      value: AppTheme.statusLight,
       child: Scaffold(
         backgroundColor: AppColors.surface2,
         body: Column(
           children: [
             _backHeader(context, 'Appointment ${widget.code}'),
-            const Divider(height: 1, color: AppColors.line),
             _hero(),
-            _appointmentTabRow(tabItems, _selectedTabLabel, (label) => setState(() => _selectedTabLabel = label)),
-            const Divider(height: 1, color: AppColors.line),
+            _appointmentTabRow(tabItems, _selectedTabLabel, _openTab),
             Expanded(child: switch (_selectedTabLabel) {
               'Complete' => _completeTab(),
               'Reschedule' => _rescheduleTab(),
@@ -1282,71 +1669,39 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     );
   }
 
-  Color get _statusColor => switch (_status) {
-        'Completed' => AppColors.evaGreenDeep,
-        'Cancelled' => AppColors.danger,
-        'Rescheduled' => const Color(0xFF3B82F6),
-        _ => const Color(0xFFB07908),
+  /// Status label + pill colours (`AST`): current shows as "Pending".
+  (String, (Color, Color)) get _statusPill => switch (_status.toLowerCase()) {
+        'completed' => ('Completed', ProtoPal.green),
+        'cancelled' => ('Cancelled', ProtoPal.red),
+        'rescheduled' => ('Rescheduled', ProtoPal.orange),
+        'current' => ('Pending', ProtoPal.amber),
+        _ => (_status, ProtoPal.amber),
       };
 
   Widget _appointmentTabRow(List<_AppointmentTab> tabs, String selected, ValueChanged<String> onChanged) {
-    return SizedBox(
-      height: 48,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: tabs.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 20),
-        itemBuilder: (context, i) {
-          final active = tabs[i].label == selected;
-          return GestureDetector(
-            onTap: () => onChanged(tabs[i].label),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Spacer(),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      tabs[i].icon,
-                      size: 15,
-                      color: active ? AppColors.evaGreenDeep : AppColors.ink3,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      tabs[i].label,
-                      style: AppText.poppins(
-                        size: 13,
-                        weight: active ? FontWeight.w800 : FontWeight.w600,
-                        color: active ? AppColors.evaGreenDeep : AppColors.ink3,
-                      ),
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                Container(height: 2.5, width: 44, color: active ? AppColors.evaGreen : Colors.transparent),
-              ],
-            ),
-          );
-        },
-      ),
+    return _tabRow(
+      [for (final t in tabs) t.label],
+      tabs.indexWhere((t) => t.label == selected),
+      (i) => onChanged(tabs[i].label),
     );
   }
 
+  /// The patient strip under the header: blue initials circle, name, number · ID, status pill.
   Widget _hero() {
-    return Container(
-      color: AppColors.surface,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+    final st = _statusPill;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
       child: Row(children: [
-        InitialsAvatar(initials: _ini(widget.patient), color: const Color(0xFF3B82F6), size: 52, radius: 16),
-        const SizedBox(width: 13),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(widget.patient, style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink)),
-          const SizedBox(height: 3),
-          Text('${widget.mobile} · ${widget.code}', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-        ])),
-        Container(padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5), decoration: BoxDecoration(color: _statusColor.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(999)), child: Text(_status, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: _statusColor))),
+        _Avatar(name: widget.patient, size: 52, pal: ProtoPal.blue),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 3, children: [
+            Text(widget.patient, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.display(size: 18, weight: FontWeight.w700, letterSpacing: -0.4)),
+            _t3('${widget.mobile} · ${widget.code}'),
+          ]),
+        ),
+        const SizedBox(width: 8),
+        ProtoPill(st.$1, pal: _status.toLowerCase() == 'rescheduled' ? ProtoPal.blue : st.$2),
       ]),
     );
   }
@@ -1379,12 +1734,7 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
         } else {
           parsed = parsed.toLocal();
         }
-        final dd = parsed.day.toString().padLeft(2, '0');
-        final mm = parsed.month.toString().padLeft(2, '0');
-        final yyyy = parsed.year;
-        final hh = parsed.hour.toString().padLeft(2, '0');
-        final min = parsed.minute.toString().padLeft(2, '0');
-        formattedCreated = "$dd/$mm/$yyyy $hh:$min";
+        formattedCreated = appointmentDateTime12h(parsed);
       } else {
         formattedCreated = createdAtRaw;
       }
@@ -1405,141 +1755,102 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     final department = _selectedDept ?? 'Diagnostics';
     final agent = _assignedAgentName;
 
+    final st = _statusPill;
+
     return ListView(
       padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
       children: [
         // Overview Header Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.person_outline_rounded, color: AppColors.evaGreenDeep, size: 20),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '${widget.patient}\'s Appointment Details',
-                      style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                    ),
-                  ),
-                ],
+        _PCard(
+          children: [
+            _h('${widget.patient}\'s Appointment Details'),
+            ProtoKV('Created At', value: formattedCreated),
+            ProtoKV('ID', value: widget.code),
+            ProtoKV('User', value: agent),
+            ProtoKV('Department', value: department),
+            ProtoKV('Status', valueWidget: ProtoPill(st.$1, pal: st.$2)),
+            if (isCompletedStatus) ...[
+              ProtoKV('Description', value: description),
+              ProtoKV('Completed On', value: _fmtLogDate(completionLog?['createdAt'])),
+              ProtoKV(
+                'Completed By',
+                value: completionLog?['createdBy']?.toString() ??
+                    completionLog?['user']?['name']?.toString() ??
+                    completionLog?['user']?.toString() ??
+                    'Eshan',
               ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 10),
-                child: Divider(height: 1, color: AppColors.line),
-              ),
-              _overviewRow('Created At', formattedCreated),
-              _overviewRow('ID', widget.code),
-              _overviewRow('User', agent),
-              _overviewRow('Department', department),
-              _overviewRow('Status', _status, isBadge: true),
-              if (isCompletedStatus) ...[
-                _overviewRow('Description', description),
-                _overviewRow('Completed On', _fmtLogDate(completionLog?['createdAt'])),
-                _overviewRow(
-                  'Completed By',
-                  completionLog?['createdBy']?.toString() ??
-                      completionLog?['user']?['name']?.toString() ??
-                      completionLog?['user']?.toString() ??
-                      'Eshan',
-                ),
-                _overviewRow('Remarks', completionLog?['description']?.toString() ?? 'test'),
-              ] else
-                _overviewRow('Description', description),
-            ],
-          ),
+              ProtoKV('Remarks', value: completionLog?['description']?.toString() ?? 'test', last: true),
+            ] else
+              ProtoKV('Description', value: description, last: true),
+          ],
         ),
         const SizedBox(height: 12),
 
         // Main Details Card (Read-Only)
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('📝 Appointment Details', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-              const SizedBox(height: 12),
-              _readOnlyRow(Icons.person_outline_rounded, 'Name', widget.patient),
-              _readOnlyRow(Icons.cake_outlined, 'Age', age),
-              _readOnlyRow(Icons.phone_iphone_rounded, 'Mobile', widget.mobile),
-              _readOnlyRow(Icons.mail_outline_rounded, 'Email', email),
-              _readOnlyRow(Icons.cake_outlined, 'DOB', dob),
-              _readOnlyRow(Icons.home_work_outlined, 'Department', department),
-              _readOnlyRow(Icons.person_rounded, 'Select User', agent),
-              _readOnlyRow(Icons.calendar_today_rounded, 'Appointment Date', dateStr),
-              _readOnlyRow(Icons.alarm_on_rounded, 'Appointment Timing', timing),
-              _readOnlyRow(Icons.payments_outlined, 'Payment Type', payType),
-              _readOnlyRow(Icons.description_outlined, 'Description', description),
-              _readOnlyRow(Icons.notes_rounded, 'Bio', bio),
-              _readOnlyRow(Icons.video_camera_back_outlined, 'Appointment mode', mode),
-            ],
-          ),
+        _PCard(
+          children: [
+            _h('📝 Appointment Details'),
+            _readOnlyRow(Icons.person_outline_rounded, 'Name', widget.patient),
+            _readOnlyRow(Icons.info_outline_rounded, 'Age', age),
+            _readOnlyRow(Icons.call_outlined, 'Mobile', widget.mobile),
+            _readOnlyRow(Icons.mail_outline_rounded, 'Email', email),
+            _readOnlyRow(Icons.calendar_today_outlined, 'DOB', dob),
+            _readOnlyRow(Icons.apartment_rounded, 'Department', department),
+            _readOnlyRow(Icons.how_to_reg_outlined, 'Select User', agent),
+            _readOnlyRow(Icons.calendar_today_outlined, 'Appointment Date', dateStr),
+            _readOnlyRow(Icons.schedule_rounded, 'Appointment Timing', timing),
+            _readOnlyRow(Icons.credit_card_rounded, 'Payment Type', payType),
+            _readOnlyRow(Icons.sticky_note_2_outlined, 'Description', description),
+            _readOnlyRow(Icons.insert_drive_file_outlined, 'Bio', bio),
+            _readOnlyRow(Icons.desktop_windows_outlined, 'Appointment mode', mode),
+          ],
         ),
-        const SizedBox(height: 16),
 
         if (!_isEditing && !_isDoneOrInactive) ...[
+          const SizedBox(height: 12),
           // Bottom quick action buttons to reschedule/complete
-          _largeIconButton('Reschedule Appointment', Icons.sync_rounded, const Color(0xFFF97316), () => setState(() => _selectedTabLabel = 'Reschedule')),
-          const SizedBox(height: 10),
-          _largeIconButton('✓ Mark as Complete', Icons.check_rounded, AppColors.evaGreenDeep, () => setState(() => _selectedTabLabel = 'Complete')),
+          Row(
+            children: [
+              Expanded(
+                child: _WrapButton(
+                  'Reschedule Appointment',
+                  colors: (const Color(0xFFFDEEE0), const Color(0xFFA3470E)),
+                  onTap: () => _openTab('Reschedule'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _WrapButton('Mark as Complete', icon: Icons.check_rounded, onTap: () => setState(() => _selectedTabLabel = 'Complete')),
+              ),
+            ],
+          ),
         ]
       ],
     );
   }
 
-  Widget _overviewRow(String label, String value, {bool isBadge = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(width: 110, child: Text(label, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3))),
-          Expanded(
-            child: isBadge
-                ? Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: _statusColor.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          value,
-                          style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: _statusColor),
-                        ),
-                      ),
-                    ],
-                  )
-                : Text(
-                    value.isNotEmpty ? value : '—',
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink),
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// A read-only detail row: paper icon tile, muted label, bold value on the right.
   Widget _readOnlyRow(IconData icon, String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line2))),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 16, color: AppColors.ink3),
+          Container(
+            width: 30,
+            height: 30,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(10)),
+            child: Icon(icon, size: 15, color: AppColors.ink),
+          ),
+          const SizedBox(width: 10),
+          _t3(label),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4)),
-                const SizedBox(height: 2),
-                Text(
-                  value.isNotEmpty ? value : '—',
-                  style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
-                ),
-              ],
+            child: Text(
+              value.isNotEmpty ? value : '—',
+              textAlign: TextAlign.right,
+              style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.ink),
             ),
           ),
         ],
@@ -1565,17 +1876,8 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
       maxLines: maxLines,
       keyboardType: keyboardType,
       inputFormatters: inputFormatters,
-      style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-      decoration: InputDecoration(
-        hintText: hint,
-        hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-        prefixIcon: icon == null ? null : Icon(icon, size: 19, color: AppColors.ink3),
-        filled: true,
-        fillColor: AppColors.surface2,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-      ),
+      style: _inputText,
+      decoration: _inputDeco(hint, prefixIcon: icon == null ? null : Icon(icon, size: 18, color: AppColors.ink3)),
     );
   }
 
@@ -1645,20 +1947,36 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     );
   }
 
-  Widget _largeIconButton(String label, IconData icon, Color color, VoidCallback onTap) {
-    return SizedBox(
-      width: double.infinity,
-      height: 52,
-      child: ElevatedButton.icon(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: color,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          elevation: 0,
-        ),
-        onPressed: onTap,
-        icon: Icon(icon, size: 18, color: Colors.white),
-        label: Text(label, style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: Colors.white)),
-      ),
+  /// The appointment summary card shown above the Complete / Reschedule forms.
+  Widget _overviewCard(String agent, String department) {
+    final st = _statusPill;
+    return _PCard(
+      children: [
+        _h('${widget.patient}\'s Appointment Details'),
+        ProtoKV('ID', value: widget.code),
+        ProtoKV('User', value: agent),
+        ProtoKV('Department', value: department),
+        ProtoKV('Status', valueWidget: ProtoPill(st.$1, pal: st.$2), last: true),
+      ],
+    );
+  }
+
+  /// `histTable()`: a card with a S.No. / Description / Date table, or a muted line.
+  Widget _historyCard(String title, List<(String, String)> rows, String empty) {
+    return _PCard(
+      children: [
+        _b(title),
+        if (rows.isEmpty)
+          _t3(empty)
+        else
+          _tbl(
+            const ['S.No.', 'Description', 'Update Date/Time'],
+            [
+              for (var i = 0; i < rows.length; i++) [_td('${i + 1}'), _td(rows[i].$1), _td(rows[i].$2)],
+            ],
+            widths: const {0: FixedColumnWidth(48), 1: FlexColumnWidth(3), 2: FlexColumnWidth(2)},
+          ),
+      ],
     );
   }
 
@@ -1676,116 +1994,42 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
       padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
       children: [
         // Overview Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('${widget.patient}\'s Appointment Details', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
-              const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Divider(height: 1, color: AppColors.line)),
-              _overviewRow('ID', widget.code),
-              _overviewRow('User', agent),
-              _overviewRow('Department', department),
-              _overviewRow('Status', _status, isBadge: true),
-            ],
-          ),
-        ),
+        _overviewCard(agent, department),
         const SizedBox(height: 12),
 
         // Complete Form Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.check_rounded, color: AppColors.evaGreenDeep, size: 18),
-                  const SizedBox(width: 6),
-                  Text('Complete appointment', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text('Mark this appointment as completed and collect payment.', style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3, height: 1.4)),
-              const SizedBox(height: 16),
-              
-              Row(
-                children: [
-                  Text('*', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.red)),
-                  const SizedBox(width: 4),
-                  Text('Completion Notes/Description', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                ],
-              ),
-              const SizedBox(height: 8),
+        _PCard(
+          children: [
+            _h('Complete appointment'),
+            _t3('Mark this appointment as completed and collect payment.'),
+            _field(
+              'Completion Notes/Description',
+              required: true,
               _input('Enter completion notes and details about the appointment outcome', maxLines: 4, controller: _completionNotesController),
-              const SizedBox(height: 16),
-
-              Row(children: [
-                Expanded(
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), side: const BorderSide(color: AppColors.line)),
-                    onPressed: () => setState(() => _selectedTabLabel = 'Appointment Details'),
-                    child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink3)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(backgroundColor: AppColors.evaGreenDeep, padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-                    onPressed: _submitComplete,
-                    child: Text('✓ Mark as Complete', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-                  ),
-                ),
-              ]),
-            ],
-          ),
+            ),
+            Row(children: [
+              Expanded(
+                flex: 10,
+                child: ProtoButton.soft('Cancel', onTap: () => setState(() => _selectedTabLabel = 'Appointment Details')),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 14,
+                child: _WrapButton('Mark as Complete', icon: Icons.check_rounded, onTap: _submitComplete),
+              ),
+            ]),
+          ],
         ),
         const SizedBox(height: 12),
 
         // Completion History Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('✓ Completion History', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-              const SizedBox(height: 10),
-              if (completionLogs.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  child: Center(child: Text('No completion history available', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4))),
-                )
-              else
-                Table(
-                  columnWidths: const {
-                    0: FlexColumnWidth(1),
-                    1: FlexColumnWidth(3),
-                    2: FlexColumnWidth(2),
-                  },
-                  children: [
-                    TableRow(
-                      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
-                      children: [
-                        Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('S.No.', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3))),
-                        Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('Description', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3))),
-                        Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('Update Date/Time', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3))),
-                      ]
-                    ),
-                    for (int idx = 0; idx < completionLogs.length; idx++)
-                      TableRow(
-                        children: [
-                          Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('${idx + 1}', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink))),
-                          Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(completionLogs[idx]['description']?.toString() ?? 'Completed', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink))),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              _fmtLogDate(completionLogs[idx]['createdAt']?.toString()),
-                              style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink2),
-                            ),
-                          ),
-                        ]
-                      )
-                  ],
-                ),
-            ],
-          ),
+        _historyCard(
+          '✓ Completion History',
+          [
+            for (final log in completionLogs)
+              (log['description']?.toString() ?? 'Completed', _fmtLogDate(log['createdAt']?.toString())),
+          ],
+          'No completion history available',
         ),
       ],
     );
@@ -1802,7 +2046,7 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     } else {
       d = d.toLocal();
     }
-    return "${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}";
+    return appointmentDateTime12h(d);
   }
 
   Future<void> _pickRescheduleDateTime() async {
@@ -1847,6 +2091,7 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     setState(() {
       _day = newDayIdx;
       _slot = -1;
+      _rsPicked = true;
     });
 
     await _loadOccupiedSlots();
@@ -1854,101 +2099,79 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     if (!mounted) return;
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => StatefulBuilder(
-        builder: (ctx, setModalState) => Container(
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-          ),
-          padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Select Time Slot',
-                style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-              const SizedBox(height: 4),
-              Text(
+        builder: (ctx, setModalState) => _ProtoSheet(
+          title: 'Select Time Slot',
+          tall: true,
+          children: [
+            _field(
+              'Date',
+              _staticInput(
                 "${pickedDate.day.toString().padLeft(2, '0')}/${pickedDate.month.toString().padLeft(2, '0')}/${pickedDate.year}",
-                style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3),
+                trailing: const Icon(Icons.calendar_today_outlined, size: 16, color: AppColors.ink3),
+                background: Colors.white,
               ),
-              const SizedBox(height: 12),
-              Flexible(
-                child: SingleChildScrollView(
-                  child: Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: List.generate(_activeSlots.length, (i) {
-                      final slotStr = _activeSlots[i];
-                      final isPast = _isSlotPast(slotStr, pickedDate);
-                      final bookedCount = _bookedSlotCounts[slotStr] ?? 0;
-                      final maxOccupancy = _maxOccupancy;
-                      final isFull = bookedCount >= maxOccupancy;
-                      final isOccupied = isPast || isFull;
-                      final active = _slot == i;
-                      return GestureDetector(
-                        onTap: isOccupied
-                            ? null
-                            : () {
-                                setState(() => _slot = i);
-                                setModalState(() {});
-                                Navigator.of(ctx).pop();
-                              },
+            ),
+            // `.slots`: two columns of `.slot` buttons.
+            LayoutBuilder(
+              builder: (context, box) {
+                final w = (box.maxWidth - 8) / 2;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: List.generate(_activeSlots.length, (i) {
+                    final slotStr = _activeSlots[i];
+                    final isPast = _isSlotPast(slotStr, pickedDate);
+                    final bookedCount = _bookedSlotCounts[slotStr] ?? 0;
+                    final maxOccupancy = _maxOccupancy;
+                    final isFull = bookedCount >= maxOccupancy;
+                    final isOccupied = isPast || isFull;
+                    final active = _slot == i;
+                    return GestureDetector(
+                      onTap: isOccupied
+                          ? null
+                          : () {
+                              setState(() => _slot = i);
+                              setModalState(() {});
+                              Navigator.of(ctx).pop();
+                            },
+                      child: Opacity(
+                        opacity: isOccupied ? 0.45 : 1,
                         child: Container(
-                          width: (MediaQuery.of(context).size.width - 32 - 10) / 2,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+                          width: w,
+                          padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: active
-                                ? AppColors.evaGreen50
-                                : (isOccupied ? Colors.grey.shade100 : AppColors.surface),
+                            color: active ? const Color(0xFFF5FBEE) : Colors.white,
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: active
-                                  ? AppColors.evaGreen
-                                  : (isOccupied ? Colors.grey.shade200 : AppColors.line),
-                            ),
+                            border: Border.all(color: active ? AppColors.evaGreen : AppColors.line, width: 1.5),
                           ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 2,
                             children: [
-                              Expanded(
-                                child: Text(
-                                  slotStr,
-                                  style: AppText.poppins(
-                                    size: 11.5,
-                                    weight: FontWeight.w700,
-                                    color: active
-                                        ? AppColors.evaGreenDeep
-                                        : (isOccupied ? Colors.grey.shade500 : AppColors.ink2),
-                                  ).copyWith(decoration: isOccupied ? TextDecoration.lineThrough : null),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                              Text(
+                                slotStr,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.sans(size: 11.5, weight: FontWeight.w800, color: AppColors.ink)
+                                    .copyWith(decoration: isOccupied ? TextDecoration.lineThrough : null),
                               ),
-                              const SizedBox(width: 4),
                               Text(
                                 isPast ? 'Past' : (isFull ? 'Full' : '$bookedCount/$maxOccupancy'),
-                                style: AppText.poppins(
-                                  size: 11,
-                                  weight: FontWeight.w800,
-                                  color: isPast
-                                      ? Colors.grey.shade400
-                                      : (isFull ? Colors.red.shade400 : (active ? AppColors.evaGreenDeep : AppColors.evaGreen)),
-                                ),
+                                style: AppText.sans(size: 10, weight: FontWeight.w700, color: isFull && !isPast ? AppColors.danger : AppColors.ink3),
                               ),
                             ],
                           ),
                         ),
-                      );
-                    }),
-                  ),
-                ),
-              ),
-            ],
-          ),
+                      ),
+                    );
+                  }),
+                );
+              },
+            ),
+          ],
         ),
       ),
     );
@@ -1958,200 +2181,120 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     final department = _selectedDept ?? 'Diagnostics';
     final agent = _assignedAgentName;
 
-    final hasSelection = _slot >= 0;
+    final hasSelection = _rsPicked && _slot >= 0;
     final date = _days[_day].$3;
     final dateStr = "${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}";
     final timingVal = hasSelection ? _activeSlots[_slot] : '';
-    final displayStr = hasSelection ? "$dateStr · $timingVal" : 'Select date & time';
+    final displayStr = hasSelection
+        ? "$dateStr · $timingVal"
+        : (_rsPicked ? '$dateStr · Select time slot' : 'Select date & time');
+    final dateError = !_rsTried
+        ? null
+        : (!_rsPicked ? 'Please select appointment date!' : (_slot < 0 ? 'Please select timing!' : null));
+    final reasonError = _rsTried && _rescheduleReasonController.text.trim().isEmpty
+        ? 'Please input reschedule description!'
+        : null;
 
-    final rescheduleLogs = _auditLogs.where((log) => 
-      log['action']?.toString().toLowerCase().contains('reschedule') == true ||
-      log['description']?.toString().toLowerCase().contains('reschedule') == true
-    ).toList();
+    final history = rescheduleHistoryRows(_rawDetails?['rescheduleHistory']);
 
     return ListView(
       padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
       children: [
         // Overview Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('${widget.patient}\'s Appointment Details', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
-              const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Divider(height: 1, color: AppColors.line)),
-              _overviewRow('ID', widget.code),
-              _overviewRow('User', agent),
-              _overviewRow('Department', department),
-              _overviewRow('Status', _status, isBadge: true),
-            ],
-          ),
-        ),
+        _overviewCard(agent, department),
         const SizedBox(height: 12),
 
         // Reschedule Form Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+        _PCard(
+          children: [
+            _h('Reschedule Appointment'),
+            _field(
+              'New Appointment Date & Time',
+              required: true,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Icon(Icons.sync_rounded, color: AppColors.evaGreenDeep, size: 18),
-                  const SizedBox(width: 6),
-                  Text('Reschedule Appointment', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-                ],
-              ),
-              const SizedBox(height: 14),
-
-              Row(
-                children: [
-                  Text('*', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.red)),
-                  const SizedBox(width: 4),
-                  Text('New Appointment Date & Time', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                ],
-              ),
-              const SizedBox(height: 8),
-              GestureDetector(
-                onTap: _pickRescheduleDateTime,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEAF8F1),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.evaGreen, width: 1.5),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        displayStr,
-                        style: AppText.poppins(
-                          size: 14,
-                          weight: FontWeight.w600,
-                          color: hasSelection ? AppColors.evaGreenDeep : AppColors.ink4,
+                  Material(
+                    color: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(color: dateError != null ? AppColors.danger : AppColors.line, width: 1.5),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: _pickRescheduleDateTime,
+                      child: Container(
+                        height: 48,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                displayStr,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.sans(size: hasSelection ? 14 : 11, weight: FontWeight.w500, color: hasSelection ? AppColors.ink : AppColors.ink3),
+                              ),
+                            ),
+                            const Icon(Icons.calendar_today_outlined, size: 16, color: AppColors.ink3),
+                          ],
                         ),
                       ),
-                      const Icon(Icons.calendar_today_outlined, size: 18, color: AppColors.evaGreenDeep),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Text('*', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: Colors.red)),
-                  const SizedBox(width: 4),
-                  Text('Reschedule Reason/Description', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
+                  if (dateError != null) _fieldError(dateError),
                 ],
               ),
-              const SizedBox(height: 8),
+            ),
+            _field(
+              'Reschedule Reason/Description',
+              required: true,
+              trailing: _t3('${_rescheduleReasonController.text.length}/500'),
               TextField(
                 controller: _rescheduleReasonController,
+                minLines: 3,
                 maxLines: 4,
                 maxLength: 500,
                 onChanged: (_) => setState(() {}),
-                style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink),
-                decoration: InputDecoration(
-                  hintText: 'Enter reason for rescheduling',
-                  hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-                  filled: true,
-                  fillColor: AppColors.surface2,
-                  counterText: '',
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
-                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+                style: _inputText,
+                decoration: _inputDeco('Enter reason for rescheduling').copyWith(
+                  errorText: reasonError,
+                  errorBorder: _inputBorder(AppColors.danger),
+                  focusedErrorBorder: _inputBorder(AppColors.danger),
                 ),
               ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    '${_rescheduleReasonController.text.length}/500',
-                    style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3),
-                  ),
-                ),
+            ),
+            Row(children: [
+              Expanded(
+                flex: 10,
+                child: ProtoButton.soft('Cancel', onTap: () => setState(() => _selectedTabLabel = 'Appointment Details')),
               ),
-              const SizedBox(height: 18),
-
-              Row(children: [
-                Expanded(
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), side: const BorderSide(color: AppColors.line)),
-                    onPressed: () => setState(() => _selectedTabLabel = 'Appointment Details'),
-                    child: Text('Cancel', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink3)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.evaGreenDeep,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    onPressed: _submitReschedule,
-                    icon: const Icon(Icons.repeat, size: 18, color: Colors.white),
-                    label: Text('Save Reschedule', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-                  ),
-                ),
-              ]),
-            ],
-          ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 14,
+                child: ProtoButton('Save Reschedule', onTap: _submitReschedule),
+              ),
+            ]),
+          ],
         ),
         const SizedBox(height: 12),
 
-        // Reschedule History Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('🕒 Reschedule History', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-              const SizedBox(height: 10),
-              if (rescheduleLogs.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  child: Center(
-                    child: Text(
-                      'No reschedule history available',
-                      style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4),
-                    ),
-                  ),
-                )
-              else
-                Table(
-                  columnWidths: const {
-                    0: FlexColumnWidth(1),
-                    1: FlexColumnWidth(3),
-                    2: FlexColumnWidth(2),
-                  },
-                  children: [
-                    TableRow(
-                      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
-                      children: [
-                        Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('S.No.', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3))),
-                        Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('Description', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3))),
-                        Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('Update Date/Time', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3))),
-                      ]
-                    ),
-                    for (int idx = 0; idx < rescheduleLogs.length; idx++)
-                      TableRow(
-                        children: [
-                          Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('${idx + 1}', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink))),
-                          Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(rescheduleLogs[idx]['description']?.toString() ?? 'Rescheduled', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink))),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              _fmtLogDate(rescheduleLogs[idx]['createdAt']?.toString()),
-                              style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink2),
-                            ),
-                          ),
-                        ]
-                      )
-                  ],
-                ),
-            ],
-          ),
+        // Reschedule History: the appointment's own list, as on the web.
+        _PCard(
+          children: [
+            _b('🕒 Reschedule History'),
+            if (history.isEmpty)
+              _t3('No reschedule history available')
+            else
+              _tbl(
+                const ['S.No.', 'Description', 'Update Date', 'Update Time'],
+                [
+                  for (var i = 0; i < history.length; i++)
+                    [_td('${i + 1}'), _td(history[i].$1), _td(history[i].$2), _td(history[i].$3)],
+                ],
+                widths: const {0: FixedColumnWidth(48), 1: FlexColumnWidth(3), 2: FlexColumnWidth(2), 3: FlexColumnWidth(2)},
+              ),
+          ],
         ),
       ],
     );
@@ -2161,252 +2304,130 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     if (_loadingAuditLogs) {
       return const SkeletonList(itemCount: 6, avatarSize: 12, trailing: false, dividers: false, padding: EdgeInsets.symmetric(vertical: 8));
     }
-    if (_auditLogs.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.history_rounded, size: 40, color: AppColors.ink4),
-              const SizedBox(height: 12),
-              Text('No activity logs found', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink3)),
-            ],
-          ),
-        ),
-      );
-    }
-
     return ListView(
       padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
       children: [
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.history_rounded, size: 18, color: AppColors.evaGreenDeep),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Appointment Activity Timeline',
-                    style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                ],
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 10),
-                child: Divider(height: 1, color: AppColors.line),
-              ),
-              ListView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: _auditLogs.length,
-                itemBuilder: (context, i) {
-                  final log = _auditLogs[i];
-                  final isExpanded = _expandedLogIndices.contains(i);
-                  final isLast = i == _auditLogs.length - 1;
-                  return _activityTimelineItem(log, i, isExpanded, isLast);
-                },
-              ),
-            ],
-          ),
+        _PCard(
+          children: [
+            _h('Appointment Activity Timeline'),
+            if (_auditLogs.isEmpty)
+              const ProtoEmptyState(icon: Icons.history_rounded, title: 'No audit logs available')
+            else
+              Builder(builder: (_) {
+                // Oldest first, as on the web.
+                final logs = appointmentLogsWebOrder(_auditLogs);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < logs.length; i++)
+                      _activityTimelineItem(logs[i], i, _expandedLogIndices.contains(i), i == logs.length - 1),
+                  ],
+                );
+              }),
+          ],
         ),
       ],
     );
   }
 
+  /// One log as the web shows it: a green dot on the timeline, the
+  /// description, the activity and time, and "View Details" with the rows
+  /// the web lists for that kind of log.
   Widget _activityTimelineItem(Map<String, dynamic> log, int index, bool isExpanded, bool isLast) {
-    final title = log['description']?.toString() ?? log['action']?.toString() ?? 'Action occurred';
-    final rawDate = log['createdAt']?.toString();
-    final dateStr = _fmtLogDate(rawDate);
+    final title = (log['description'] ?? log['action'] ?? '').toString();
+    final activity = (log['activity'] ?? '').toString();
+    final created = DateTime.tryParse((log['createdAt'] ?? '').toString());
+    final when = created == null ? '' : webDateTimeText(created);
+    final notes = _rawDetails?['notes'];
+    final sections = appointmentLogDetails(log, notes: notes is List ? notes : const []);
 
-    final details = <(String, String)>[];
-    final meta = log['meta'];
-    final action = log['action']?.toString().toLowerCase() ?? '';
-
-    if (meta is Map && meta.isNotEmpty) {
-      if (action.contains('complete') || title.toLowerCase().contains('complete')) {
-        if (meta['completedBy'] != null || log['createdBy'] != null) details.add(('Completed by', (meta['completedBy'] ?? log['createdBy']).toString()));
-        if (meta['prevStatus'] != null) details.add(('Previous Status', meta['prevStatus'].toString()));
-        if (rawDate != null) details.add(('Completed at', dateStr));
-        if (meta['dept'] != null || _rawDetails?['department'] != null) details.add(('Department', (meta['dept'] ?? _rawDetails?['department']).toString()));
-        if (meta['date'] != null || _rawDetails?['appointmentDate'] != null) {
-          final rawD = (meta['date'] ?? _rawDetails?['appointmentDate']).toString();
-          final d = _fmtDateDisplay(rawD);
-          final t = (meta['time'] ?? meta['timing'] ?? _rawDetails?['timing'] ?? '').toString();
-          details.add(('Appointment', t.isNotEmpty ? '$d · $t' : d));
-        }
-        if (meta['amount'] != null) {
-          final amt = meta['amount'].toString();
-          final paySt = meta['payStatus']?.toString() ?? '';
-          details.add(('Payment', paySt.isNotEmpty ? '$amt · $paySt' : amt));
-        }
-        if (meta['note'] != null || _rawDetails?['description'] != null) details.add(('Description', (meta['note'] ?? _rawDetails?['description']).toString()));
-      } else if (action.contains('reschedule') || title.toLowerCase().contains('rescheduled')) {
-        final rawD = meta['date']?.toString() ?? _rawDetails?['appointmentDate']?.toString() ?? '';
-        final d = _fmtDateDisplay(rawD);
-        final t = meta['time']?.toString() ?? meta['timing']?.toString() ?? _rawDetails?['timing']?.toString() ?? '';
-        if (d.isNotEmpty && d != 'N/A' || t.isNotEmpty) {
-          details.add(('Rescheduled to', t.isNotEmpty ? '$d · $t' : d));
-        }
-        if (meta['note'] != null) details.add(('Reason', meta['note'].toString()));
-        if (rawDate != null) details.add(('At', dateStr));
-      } else if (action.contains('status') || action.contains('agent') || meta['Field'] != null) {
-        details.add(('Field', meta['Field']?.toString() ?? (action.contains('agent') ? 'Agent' : 'Status')));
-        if (meta['prevStatus'] != null) {
-          final p = meta['prevStatus'].toString();
-          details.add(('Old Value', (p.contains('T00:00:00') || p.contains('T24:00:00') || p.contains('Z')) ? _fmtDateDisplay(p) : p));
-        }
-        if (meta['newStatus'] != null) {
-          final n = meta['newStatus'].toString();
-          details.add(('Updated Value', (n.contains('T00:00:00') || n.contains('T24:00:00') || n.contains('Z')) ? _fmtDateDisplay(n) : n));
-        }
-        if (rawDate != null) details.add(('At', dateStr));
-      } else {
-        meta.forEach((k, v) {
-          if (v != null && v.toString().isNotEmpty) {
-            final label = k.replaceAllMapped(RegExp(r'([A-Z])'), (m) => ' ${m.group(1)}').trim();
-            final capLabel = label.isEmpty ? k : '${label[0].toUpperCase()}${label.substring(1)}';
-            final vStr = v.toString();
-            final formattedVal = (k.toLowerCase().contains('date') || k.toLowerCase().contains('dob') || vStr.contains('T00:00:00'))
-                ? _fmtDateDisplay(vStr)
-                : vStr;
-            details.add((capLabel, formattedVal));
-          }
-        });
-      }
-    }
-
-    // Fallback details if meta was empty or missed specific fields
-    if (details.isEmpty) {
-      if (action.contains('complete') || title.toLowerCase().contains('complete')) {
-        final compBy = log['createdBy']?.toString() ?? log['user']?.toString() ?? 'Eshan';
-        details.add(('Completed By', compBy));
-        details.add(('Status', 'Completed'));
-        final dept = _rawDetails?['department']?.toString() ?? '';
-        if (dept.isNotEmpty) details.add(('Department', dept));
-        final dt = _fmtDateDisplay(_rawDetails?['appointmentDate']);
-        final tm = _rawDetails?['timing']?.toString() ?? '';
-        if (dt != 'N/A') details.add(('Scheduled', tm.isNotEmpty ? '$dt · $tm' : dt));
-      } else if (action.contains('create') || title.toLowerCase().contains('created')) {
-        details.add(('Action', 'Appointment Created'));
-        final dept = _rawDetails?['department']?.toString() ?? '';
-        if (dept.isNotEmpty) details.add(('Department', dept));
-        final dt = _fmtDateDisplay(_rawDetails?['appointmentDate']);
-        final tm = _rawDetails?['timing']?.toString() ?? '';
-        if (dt != 'N/A') details.add(('Scheduled', tm.isNotEmpty ? '$dt · $tm' : dt));
-      } else {
-        if (log['createdBy'] != null) details.add(('Performed By', log['createdBy'].toString()));
-        if (log['user'] != null && !details.any((d) => d.$1 == 'Performed By')) details.add(('User', log['user'].toString()));
-        if (dateStr != '—') details.add(('Timestamp', dateStr));
-      }
-    }
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Column(
-          children: [
-            Container(
-              width: 12,
-              height: 12,
-              margin: const EdgeInsets.only(top: 4),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                shape: BoxShape.circle,
-                border: Border.all(color: AppColors.evaGreen, width: 2),
-              ),
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 20,
+            child: Column(
+              children: [
+                const SizedBox(height: 3),
+                Container(
+                  width: 11,
+                  height: 11,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white,
+                    border: Border.all(color: AppColors.evaGreen, width: 2),
+                  ),
+                ),
+                if (!isLast) Expanded(child: Container(width: 1.5, color: AppColors.line2)),
+              ],
             ),
-            if (!isLast)
-              Container(
-                width: 2,
-                height: isExpanded ? (details.length * 28 + 58).toDouble() : 58,
-                color: AppColors.line,
-              ),
-          ],
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                dateStr,
-                style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-              ),
-              const SizedBox(height: 4),
-              GestureDetector(
-                onTap: () {
-                  setState(() {
-                    if (isExpanded) {
-                      _expandedLogIndices.remove(index);
-                    } else {
-                      _expandedLogIndices.add(index);
-                    }
-                  });
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: isLast ? 0 : 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(title, style: AppText.sans(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
+                  const SizedBox(height: 4),
+                  Row(
                     children: [
-                      Icon(
-                        isExpanded ? Icons.keyboard_arrow_down_rounded : Icons.keyboard_arrow_right_rounded,
-                        size: 16,
-                        color: AppColors.evaGreenDeep,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        'View Details',
-                        style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                      ),
+                      Expanded(child: _t3(activity)),
+                      if (when.isNotEmpty) _t3(when),
                     ],
                   ),
-                ),
-              ),
-              if (isExpanded && details.isNotEmpty)
-                Container(
-                  margin: const EdgeInsets.only(top: 6, bottom: 8),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface2,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.line),
-                  ),
-                  child: Column(
-                    children: details.map((d) => Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 3),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SizedBox(
-                            width: 100,
-                            child: Text(
-                              d.$1,
-                              style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              d.$2,
-                              style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink),
-                            ),
-                          ),
-                        ],
+                  if (sections.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    InkWell(
+                      onTap: () => setState(() {
+                        if (isExpanded) {
+                          _expandedLogIndices.remove(index);
+                        } else {
+                          _expandedLogIndices.add(index);
+                        }
+                      }),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(isExpanded ? Icons.keyboard_arrow_down_rounded : Icons.keyboard_arrow_right_rounded,
+                                size: 18, color: AppColors.ink2),
+                            const SizedBox(width: 4),
+                            Text('View Details', style: AppText.sans(size: 13, weight: FontWeight.w600, color: AppColors.ink2)),
+                          ],
+                        ),
                       ),
-                    )).toList(),
-                  ),
-                ),
-              const SizedBox(height: 12),
-            ],
+                    ),
+                    if (isExpanded)
+                      for (final rows in sections)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(22, 2, 0, 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (final r in rows)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Text.rich(
+                                    TextSpan(children: [
+                                      TextSpan(text: '${r.$1}: ', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
+                                      TextSpan(text: r.$2, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink)),
+                                    ]),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                  ],
+                ],
+              ),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -2426,359 +2447,133 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
     final age = _rawDetails?['age']?.toString() ?? '—';
 
-    final totalVisits = _profileStats?['totalVisits'] ?? 1;
+    final totalVisits = _profileStats?['totalVisits'] ?? 0;
     final completed = _profileStats?['completed'] ?? 0;
     final rescheduled = _profileStats?['rescheduled'] ?? 0;
-    final totalNotes = _profileStats?['totalNotes'] ?? _notes.length;
+    final totalNotes = _profileStats?['totalNotes'] ?? 0;
 
-    final firstVisitRaw = _profileStats?['firstVisitDate']?.toString() ?? _rawDetails?['appointmentDate']?.toString();
-    final firstVisit = _fmtDateDisplay(firstVisitRaw);
-
-    final lastVisitRaw = _profileStats?['lastVisitDate']?.toString() ?? _profileStats?['firstVisitDate']?.toString() ?? _rawDetails?['appointmentDate']?.toString();
-    final lastVisit = (lastVisitRaw != null && lastVisitRaw.isNotEmpty && lastVisitRaw != 'N/A') ? _fmtDateDisplay(lastVisitRaw) : 'N/A';
+    final firstVisit = _profileStats?['firstVisitDate']?.toString() ?? 'N/A';
+    final lastVisit = _profileStats?['lastVisitDate']?.toString() ?? 'N/A';
 
     final currentVisitRaw = _rawDetails?['appointmentDate']?.toString() ?? _profileStats?['currentVisitDate']?.toString();
     final currentVisit = _fmtDateDisplay(currentVisitRaw);
 
     final deptsRaw = _profileStats?['departments'];
-    final depts = (deptsRaw is List && deptsRaw.isNotEmpty) ? deptsRaw.map((e) => e.toString()).toList() : [_selectedDept ?? 'Diagnostics'];
+    final depts = deptsRaw is List ? deptsRaw.map((e) => e.toString()).toList() : const <String>[];
 
     final mgrsRaw = _profileStats?['managers'];
-    final mgrs = (mgrsRaw is List && mgrsRaw.isNotEmpty) ? mgrsRaw.map((e) => e.toString()).toList() : [_assignedAgentName];
+    final mgrs = mgrsRaw is List ? mgrsRaw.map((e) => e.toString()).toList() : const <String>[];
+
+    final st = _statusPill;
 
     return ListView(
       padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
       children: [
         // 1. Profile Overview Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.assignment_ind_outlined, size: 18, color: AppColors.evaGreenDeep),
-                  const SizedBox(width: 8),
-                  Text('Profile Overview', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-                ],
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 10),
-                child: Divider(height: 1, color: AppColors.line),
-              ),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 52,
-                      height: 52,
-                      decoration: const BoxDecoration(
-                        color: AppColors.evaGreenDeep,
-                        shape: BoxShape.circle,
-                      ),
-                      alignment: Alignment.center,
-                      child: const Icon(Icons.person_rounded, color: Colors.white, size: 28),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+        _PCard(
+          children: [
+            _h('Profile Overview'),
+            Row(
+              children: [
+                _Avatar(name: widget.patient, size: 46),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 4,
+                    children: [
+                      Text(widget.patient, style: AppText.sans(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
                         children: [
-                          Text(
-                            widget.patient,
-                            style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink),
-                          ),
-                          const SizedBox(height: 6),
-                          Row(
-                            children: [
-                              _profileChip(Icons.phone_iphone_rounded, widget.mobile),
-                              const SizedBox(width: 8),
-                              _profileChip(Icons.cake_outlined, 'Age: $age'),
-                            ],
-                          ),
+                          ProtoPill(widget.mobile, pal: ProtoPal.grey, icon: Icons.call_rounded),
+                          ProtoPill('Age: $age', pal: ProtoPal.grey),
                         ],
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // 2. Visit Statistics section
-        Row(
-          children: [
-            const Icon(Icons.people_outline_rounded, size: 18, color: AppColors.evaGreenDeep),
-            const SizedBox(width: 8),
-            Text('Visit Statistics', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
+              ],
+            ),
           ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
 
-        // 4 Grid Stat Cards
+        // 2. Visit Statistics
+        _b('Visit Statistics'),
+        const SizedBox(height: 12),
         Row(
           children: [
-            Expanded(child: _statCard('Total Visits', '$totalVisits', Icons.access_time_rounded)),
+            Expanded(child: _cstat('$totalVisits', 'Total Visits')),
             const SizedBox(width: 12),
-            Expanded(child: _statCard('Completed', '$completed', Icons.check_rounded)),
+            Expanded(child: _cstat('$completed', 'Completed')),
           ],
         ),
         const SizedBox(height: 12),
         Row(
           children: [
-            Expanded(child: _statCard('Rescheduled', '$rescheduled', Icons.repeat)),
+            Expanded(child: _cstat('$rescheduled', 'Rescheduled')),
             const SizedBox(width: 12),
-            Expanded(child: _statCard('Total Notes', '$totalNotes', Icons.chat_bubble_outline_rounded)),
+            Expanded(child: _cstat('$totalNotes', 'Total Notes')),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
 
         // 3. Visit Timeline Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.calendar_today_outlined, size: 18, color: AppColors.evaGreenDeep),
-                  const SizedBox(width: 8),
-                  Text('Visit Timeline', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-                ],
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 10),
-                child: Divider(height: 1, color: AppColors.line),
-              ),
-              _timelineRow('First Visit', firstVisit),
-              _timelineRow('Last Visit', lastVisit, isMut: lastVisit == 'N/A'),
-              _timelineRow('Current Visit', currentVisit),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // 4. Service Details Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.business_center_outlined, size: 18, color: AppColors.evaGreenDeep),
-                  const SizedBox(width: 8),
-                  Text('Service Details', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-                ],
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 10),
-                child: Divider(height: 1, color: AppColors.line),
-              ),
-              Text(
-                'Departments Visited',
-                style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: depts.map((d) => Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEAF2FE),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    d,
-                    style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: Colors.blue.shade800),
-                  ),
-                )).toList(),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'Managers Interacted',
-                style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: mgrs.map((m) => Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEAF8F1),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    m,
-                    style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                  ),
-                )).toList(),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // 5. Current Appointment Details Card
-        Row(
+        _PCard(
           children: [
-            const Icon(Icons.alarm_on_rounded, size: 18, color: AppColors.evaGreenDeep),
-            const SizedBox(width: 8),
-            Text('Current Appointment Details', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
+            _b('Visit Timeline'),
+            ProtoKV('First Visit', value: firstVisit),
+            ProtoKV(
+              'Last Visit',
+              valueWidget: Text(lastVisit,
+                  textAlign: TextAlign.right,
+                  style: AppText.sans(size: 13, weight: FontWeight.w800, color: lastVisit == 'N/A' ? AppColors.ink3 : AppColors.ink)),
+            ),
+            ProtoKV('Current Visit', value: currentVisit, last: true),
           ],
         ),
-        const SizedBox(height: 10),
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        '#1 ',
-                        style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink3),
-                      ),
-                      Text(
-                        widget.code,
-                        style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                      ),
-                    ],
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: _statusColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      _status,
-                      style: AppText.poppins(size: 11, weight: FontWeight.w800, color: _statusColor),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              GridView.count(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: 2,
-                childAspectRatio: 2.2,
-                children: [
-                  _kvGridItem('Date', currentVisit),
-                  _kvGridItem('Timing', _rawDetails?['timing']?.toString() ?? 'N/A'),
-                  _kvGridItem('Department', _selectedDept ?? 'Diagnostics'),
-                  _kvGridItem('Manager', _assignedAgentName),
-                ],
-              ),
-            ],
-          ),
+        const SizedBox(height: 12),
+
+        // 4. Service Details Card
+        _PCard(
+          children: [
+            _b('Service Details'),
+            _t3('Departments Visited'),
+            if (depts.isEmpty) _t3('No departments') else Wrap(spacing: 8, runSpacing: 8, children: [for (final d in depts) ProtoPill(d, pal: ProtoPal.blue)]),
+            _t3('Managers Interacted'),
+            if (mgrs.isEmpty) _t3('No managers') else Wrap(spacing: 8, runSpacing: 8, children: [for (final m in mgrs) ProtoPill(m, pal: ProtoPal.green)]),
+          ],
         ),
-      ],
-    );
-  }
+        const SizedBox(height: 12),
 
-  Widget _profileChip(IconData icon, String label) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: const Color(0xFFEAF8F1),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 13, color: AppColors.evaGreenDeep),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _statCard(String label, String value, IconData icon) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 14),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.line),
-      ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            label,
-            style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 16, color: AppColors.evaGreenDeep),
-              const SizedBox(width: 6),
-              Text(
-                value,
-                style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _timelineRow(String label, String value, {bool isMut = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2),
-          ),
-          Text(
-            value,
-            style: AppText.poppins(
-              size: 12.5,
-              weight: FontWeight.w800,
-              color: isMut ? AppColors.ink4 : AppColors.evaGreenDeep,
+        // 5. Current Appointment Details Card
+        _PCard(
+          children: [
+            Row(
+              children: [
+                Expanded(child: _b('Current Appointment Details')),
+                const SizedBox(width: 8),
+                ProtoPill(st.$1, pal: st.$2),
+              ],
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _kvGridItem(String key, String value) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          key,
-          style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-        ),
-        const SizedBox(height: 3),
-        Expanded(
-          child: Text(
-            value,
-            style: AppText.poppins(size: 12, weight: FontWeight.w800, color: AppColors.ink),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+            _t3('#1 ${widget.code}'),
+            Row(
+              children: [
+                Expanded(child: _cstat(currentVisit, 'Date', labelFirst: true)),
+                const SizedBox(width: 8),
+                Expanded(child: _cstat(_rawDetails?['timing']?.toString() ?? 'N/A', 'Timing', labelFirst: true)),
+              ],
+            ),
+            Row(
+              children: [
+                Expanded(child: _cstat(_selectedDept ?? 'Diagnostics', 'Department', labelFirst: true)),
+                const SizedBox(width: 8),
+                Expanded(child: _cstat(_assignedAgentName, 'Manager', labelFirst: true)),
+              ],
+            ),
+          ],
         ),
       ],
     );
@@ -2789,212 +2584,70 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
       padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
       children: [
         // 1. Add Note Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.edit_note_rounded, size: 20, color: AppColors.evaGreenDeep),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Appointment Notes',
-                    style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                ],
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 10),
-                child: Divider(height: 1, color: AppColors.line),
-              ),
-              Text(
-                'Add New Note',
-                style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                'Select Note Type:',
-                style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink3),
-              ),
-              const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: _noteTypes.map((t) {
-                    final isSel = _selectedNoteType == t.$1;
-                    return GestureDetector(
-                      onTap: () => _changeType(t.$1),
-                      child: Container(
-                        margin: const EdgeInsets.only(right: 8),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: isSel ? const Color(0xFFEAF8F1) : AppColors.surface,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isSel ? AppColors.evaGreenDeep : AppColors.line,
-                            width: 1.5,
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              t.$2,
-                              size: 15,
-                              color: isSel ? AppColors.evaGreenDeep : AppColors.ink3,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              t.$1[0].toUpperCase() + t.$1.substring(1),
-                              style: AppText.poppins(
-                                size: 12.5,
-                                weight: FontWeight.w700,
-                                color: isSel ? AppColors.evaGreenDeep : AppColors.ink2,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              _buildNoteInputSection(),
-              const SizedBox(height: 16),
-              Align(
-                alignment: Alignment.centerRight,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.evaGreenDeep,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  ),
-                  onPressed: _savingNote ? null : _submitNote,
-                  icon: _savingNote
-                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                      : const Icon(Icons.add_rounded, size: 18),
-                  label: Text(
-                    _savingNote ? 'Adding Note...' : 'Add Note',
-                    style: AppText.poppins(size: 13, weight: FontWeight.w800, color: Colors.white),
-                  ),
-                ),
-              ),
-            ],
-          ),
+        _PCard(
+          children: [
+            _h('Appointment Notes'),
+            _b('Add New Note'),
+            _t3('Select Note Type'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _noteTypes.map((t) {
+                return ProtoChip(
+                  label: t.$1[0].toUpperCase() + t.$1.substring(1),
+                  selected: _selectedNoteType == t.$1,
+                  onTap: () => _changeType(t.$1),
+                );
+              }).toList(),
+            ),
+            _buildNoteInputSection(),
+            ProtoButton(
+              _savingNote ? 'Adding Note...' : 'Add Note',
+              block: true,
+              busy: _savingNote,
+              onTap: _savingNote ? null : _submitNote,
+            ),
+          ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
 
         // 2. Notes History Card
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.menu_rounded, size: 18, color: AppColors.evaGreenDeep),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Notes History',
-                    style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                ],
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 10),
-                child: Divider(height: 1, color: AppColors.line),
-              ),
-              if (_notes.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Center(
+        _PCard(
+          children: [
+            _b('Notes History'),
+            if (_notes.isEmpty)
+              _t3('No notes added yet')
+            else
+              for (var i = 0; i < _notes.length; i++)
+                Builder(builder: (_) {
+                  final n = _notes[i];
+                  final type = (n['type'] ?? 'text').toString();
+                  final typeColor = _getTypeColor(type);
+                  final dateTimeStr = _fmtLogDate(n['createdAt'] ?? n['timestamp']?.toString());
+                  final createdBy = noteAuthor(n);
+
+                  return Container(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    decoration: BoxDecoration(
+                      border: i == _notes.length - 1 ? null : const Border(bottom: BorderSide(color: AppColors.line2)),
+                    ),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 4,
                       children: [
-                        const Icon(Icons.description_outlined, size: 36, color: AppColors.ink4),
-                        const SizedBox(height: 8),
-                        Text(
-                          'No notes added yet',
-                          style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink4),
+                        Row(
+                          children: [
+                            ProtoPill(type.toUpperCase(), pal: (typeColor.withValues(alpha: 0.12), typeColor)),
+                            const SizedBox(width: 6),
+                            Expanded(child: _t3('by $createdBy · $dateTimeStr')),
+                          ],
                         ),
+                        _buildNoteContentWidget(n),
                       ],
                     ),
-                  ),
-                )
-              else
-                ListView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: _notes.length,
-                  itemBuilder: (context, i) {
-                    final n = _notes[i];
-                    final type = (n['type'] ?? 'text').toString();
-                    final typeColor = _getTypeColor(type);
-                    final dateTimeStr = _fmtLogDate(n['createdAt'] ?? n['timestamp']?.toString());
-                    final createdBy = n['createdBy']?.toString() ?? 'System';
-
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            width: 32,
-                            height: 32,
-                            alignment: Alignment.center,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFFEAF8F1),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.chat_bubble_outline_rounded, color: AppColors.evaGreenDeep, size: 16),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: typeColor.withValues(alpha: 0.12),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        type.toUpperCase(),
-                                        style: AppText.poppins(size: 9.5, weight: FontWeight.w800, color: typeColor),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      'by $createdBy',
-                                      style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                _buildNoteContentWidget(n),
-                                const SizedBox(height: 6),
-                                Text(
-                                  dateTimeStr,
-                                  style: AppText.poppins(size: 10.5, weight: FontWeight.w600, color: AppColors.ink4),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-            ],
-          ),
+                  );
+                }),
+          ],
         ),
       ],
     );
@@ -3002,147 +2655,88 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
   Widget _buildNoteInputSection() {
     if (_selectedNoteType == 'text') {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: AppColors.surface2,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.line),
-        ),
-        child: Column(
-          children: [
-            TextField(
-              controller: _noteInputController,
-              maxLines: 4,
-              maxLength: 200,
-              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-              decoration: const InputDecoration(
-                hintText: 'Add a note about this appointment',
-                hintStyle: TextStyle(color: AppColors.ink4),
-                border: InputBorder.none,
-                counterText: '',
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-            const Divider(color: AppColors.line),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                Text(
-                  '${_noteInputController.text.length}/200',
-                  style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink4),
-                ),
-              ],
-            ),
-          ],
-        ),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _noteInputController,
+            minLines: 3,
+            maxLines: 4,
+            maxLength: 200,
+            style: _inputText,
+            decoration: _inputDeco('Add a note about this appointment'),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 4),
+          Align(alignment: Alignment.centerRight, child: _t3('${_noteInputController.text.length}/200')),
+        ],
       );
     }
 
     if (_selectedNoteType == 'audio') {
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 10,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              Radio<String>(
-                value: 'record',
-                groupValue: _audioOption,
-                activeColor: AppColors.evaGreenDeep,
-                onChanged: (val) => setState(() => _audioOption = val!),
-              ),
-              Text('Record Audio', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink)),
-              const SizedBox(width: 14),
-              Radio<String>(
-                value: 'upload',
-                groupValue: _audioOption,
-                activeColor: AppColors.evaGreenDeep,
-                onChanged: (val) => setState(() => _audioOption = val!),
-              ),
-              Text('Upload Audio', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink)),
+              ProtoChip(label: 'Record Audio', icon: Icons.mic_none_rounded, selected: _audioOption == 'record', onTap: () => setState(() => _audioOption = 'record')),
+              ProtoChip(label: 'Upload Audio', icon: Icons.upload_rounded, selected: _audioOption == 'upload', onTap: () => setState(() => _audioOption = 'upload')),
             ],
           ),
-          const SizedBox(height: 10),
           if (_audioOption == 'record') ...[
             if (_recording) ...[
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
                 decoration: BoxDecoration(
-                  color: AppColors.surface2,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.line),
+                  color: AppColors.dangerBg,
+                  borderRadius: BorderRadius.circular(14),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.fiber_manual_record, color: AppColors.danger, size: 16),
+                    const Icon(Icons.fiber_manual_record, color: AppColors.danger, size: 14),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         'Recording... ${_formatDuration(_recordingDuration)}',
-                        style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.danger),
+                        style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.danger),
                       ),
                     ),
-                    TextButton(
-                      onPressed: _cancelRecording,
-                      child: Text('Cancel', style: AppText.poppins(size: 12, color: AppColors.ink3)),
-                    ),
+                    ProtoButton.soft('Cancel', small: true, onTap: _cancelRecording),
                     const SizedBox(width: 6),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.danger,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      ),
-                      onPressed: _stopRecording,
-                      icon: const Icon(Icons.stop, size: 14),
-                      label: Text('Stop', style: AppText.poppins(size: 12, weight: FontWeight.bold)),
-                    ),
+                    ProtoButton.danger('Stop', icon: Icons.stop_rounded, small: true, onTap: _stopRecording),
                   ],
                 ),
               ),
             ] else if (_recordedPath != null) ...[
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEAF8F1),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFBFEAD1)),
+                  color: const Color(0xFFF5FBEE),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AppColors.evaGreen, width: 1.5),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.play_circle_fill_rounded, color: AppColors.evaGreenDeep, size: 24),
+                    const Icon(Icons.play_circle_fill_rounded, color: AppColors.evaGreen, size: 24),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Audio recorded successfully', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                          Text('Format: M4A', style: AppText.poppins(size: 11, color: AppColors.ink3)),
+                          Text('Audio recorded successfully', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.ink)),
+                          _t3('Format: M4A'),
                         ],
                       ),
                     ),
-                    IconButton(
-                      onPressed: () => setState(() => _recordedPath = null),
-                      icon: const Icon(Icons.close_rounded, color: AppColors.ink3),
-                    ),
+                    _IBtn(Icons.close_rounded, tooltip: 'Remove', onTap: () => setState(() => _recordedPath = null)),
                   ],
                 ),
               ),
             ] else ...[
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.evaGreenDeep,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  onPressed: _startRecording,
-                  icon: const Icon(Icons.mic, size: 18),
-                  label: Text('Start Recording', style: AppText.poppins(size: 13.5, weight: FontWeight.bold)),
-                ),
-              ),
+              ProtoButton.outline('Start Recording', icon: Icons.mic_none_rounded, block: true, onTap: _startRecording),
             ],
           ] else ...[
             _buildFileSelectorZone('audio'),
@@ -3161,72 +2755,67 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
     if (type == 'image') {
       label = 'Choose image file';
-      acceptedText = 'Accepted: JPG, PNG, GIF, WebP, SVG';
+      acceptedText = kNoteUploadRules['image']!.hint;
       icon = Icons.image_outlined;
     } else if (type == 'video') {
       label = 'Choose video file';
-      acceptedText = 'Accepted: MP4';
+      acceptedText = kNoteUploadRules['video']!.hint;
       icon = Icons.videocam_outlined;
     } else if (type == 'document') {
       label = 'Choose document file';
-      acceptedText = 'Accepted: CSV, PDF, Word, Excel, TXT';
+      acceptedText = kNoteUploadRules['document']!.hint;
       icon = Icons.description_outlined;
     } else if (type == 'audio') {
       label = 'Choose audio file';
-      acceptedText = 'Accepted: MP3, WAV, M4A, AAC, OGG';
+      acceptedText = kNoteUploadRules['audio']!.hint;
       icon = Icons.mic_none_rounded;
     }
 
     if (_uploadingFile) {
-      return Container(
-        height: 100,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: AppColors.surface2,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.line),
-        ),
+      return _DropZone(
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(color: AppColors.evaGreen, strokeWidth: 2)),
-            const SizedBox(height: 8),
-            Text('Uploading ${_fileName ?? 'file'}...', style: AppText.poppins(size: 12.5, color: AppColors.ink3)),
+            const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(color: AppColors.evaGreen, strokeWidth: 2)),
+            const SizedBox(height: 6),
+            Text('Uploading ${_fileName ?? 'file'}...', style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
           ],
         ),
       );
     }
 
     if (_uploadedFileUrl != null) {
+      // `.dropzone.has`: solid green border on the tint.
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
         decoration: BoxDecoration(
-          color: const Color(0xFFEAF8F1),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0xFFBFEAD1)),
+          color: const Color(0xFFF5FBEE),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.evaGreen, width: 1.5),
         ),
         child: Row(
           children: [
-            Icon(icon, color: AppColors.evaGreenDeep, size: 24),
+            Icon(icon, color: AppColors.ink, size: 22),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(_fileName ?? 'Uploaded file', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                  if (_fileSize != null) Text('${(_fileSize! / 1024).toStringAsFixed(1)} KB', style: AppText.poppins(size: 11, color: AppColors.ink3)),
+                  Text(_fileName ?? 'Uploaded file', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.ink)),
+                  if (_fileSize != null) _t3('${(_fileSize! / 1024).toStringAsFixed(1)} KB'),
                 ],
               ),
             ),
-            IconButton(
-              onPressed: () {
+            _IBtn(
+              Icons.close_rounded,
+              tooltip: 'Remove',
+              onTap: () {
                 setState(() {
                   _uploadedFileUrl = null;
                   _fileName = null;
                   _fileSize = null;
                 });
               },
-              icon: const Icon(Icons.close_rounded, color: AppColors.ink3),
             ),
           ],
         ),
@@ -3236,30 +2825,19 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
+        _DropZone(
           onTap: () => _pickFile(type),
-          child: Container(
-            height: 100,
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.line),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.cloud_upload_outlined, color: AppColors.evaGreenDeep, size: 28),
-                const SizedBox(width: 10),
-                Text(
-                  label,
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                ),
-              ],
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_upload_outlined, color: AppColors.ink3, size: 22),
+              const SizedBox(height: 6),
+              Text(label, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
+            ],
           ),
         ),
         const SizedBox(height: 6),
-        Text(acceptedText, style: AppText.poppins(size: 11, color: AppColors.ink4)),
+        _t3(acceptedText),
       ],
     );
   }
@@ -3269,51 +2847,19 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     if (type == 'text') {
       return Text(
         n['content']?.toString() ?? n['text']?.toString() ?? '',
-        style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
+        style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink),
       );
     } else if (type == 'audio') {
-      final audioUrl = n['audioData']?.toString() ?? '';
-      return Row(
-        children: [
-          const Icon(Icons.play_circle_outline, color: AppColors.evaGreenDeep, size: 18),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              audioUrl.isNotEmpty ? 'Audio Note ($audioUrl)' : 'Audio note',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppText.poppins(size: 12.5, color: AppColors.evaGreenDeep, weight: FontWeight.w700),
-            ),
-          ),
-        ],
-      );
-    } else {
-      final List<dynamic> mediaList = n['mediaData'] ?? [];
-      final firstMediaUrl = mediaList.isNotEmpty ? (mediaList[0]['url'] ?? '') : '';
-      final docName = mediaList.isNotEmpty ? (mediaList[0]['name'] ?? 'Attachment') : 'Attachment';
-      return Row(
-        children: [
-          Icon(
-            type == 'image'
-                ? Icons.image_outlined
-                : type == 'video'
-                    ? Icons.videocam_outlined
-                    : Icons.description_outlined,
-            color: AppColors.evaGreenDeep,
-            size: 18,
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              firstMediaUrl.isNotEmpty ? '$docName ($firstMediaUrl)' : 'Attachment',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppText.poppins(size: 12.5, color: AppColors.evaGreenDeep, weight: FontWeight.w700),
-            ),
-          ),
-        ],
+      // Plays right here, like the Lead notes — no browser.
+      final raw = n['audioData'];
+      final audioUrl = (raw is Map ? (raw['fileUrl'] ?? raw['url'] ?? '') : (raw ?? '')).toString();
+      return LayoutBuilder(
+        builder: (context, c) => VoiceMessagePlayer(key: ValueKey(audioUrl), url: audioUrl, width: c.maxWidth.clamp(0.0, 280.0)),
       );
     }
+    // Image, video or document: previewed inside the app, not in a browser.
+    // Every file of the note; a video plays right here, as on the web.
+    return NoteMediaPreview.allFromNote(n, inline: true);
   }
 
   String _formatFeedbackKey(String key) {
@@ -3324,95 +2870,48 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
   Widget _buildFeedbackFields(Map<String, dynamic> response) {
     final fields = <Widget>[];
-    
+
     // Sort keys so Rating & Experience come first, and userNumber is ignored
     final keys = response.keys.where((k) => k != 'userNumber').toList();
-    
+
     for (final k in keys) {
       final value = response[k]?.toString() ?? '';
       if (value.isEmpty) continue;
-      
+
       final label = _formatFeedbackKey(k);
-      
+
       if (k.toLowerCase().contains('rating') || k.toLowerCase().contains('star')) {
         final stars = int.tryParse(value) ?? 0;
-        fields.add(
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Row(
-              children: [
-                Text('$label: ', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                Row(
-                  children: List.generate(5, (idx) {
-                    return Icon(
-                      idx < stars ? Icons.star_rounded : Icons.star_outline_rounded,
-                      color: Colors.amber,
-                      size: 18,
-                    );
-                  }),
-                ),
-                const SizedBox(width: 4),
-                Text('($value)', style: AppText.poppins(size: 11.5, color: AppColors.ink4)),
-              ],
-            ),
+        fields.add(ProtoKV(
+          label,
+          valueWidget: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _stars(stars, size: 15),
+              const SizedBox(width: 4),
+              Text('($value)', style: AppText.sans(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
+            ],
           ),
-        );
+        ));
       } else if (k.toLowerCase().contains('experience')) {
         final lowerVal = value.toLowerCase();
-        final Color chipBg = (lowerVal == 'good' || lowerVal == 'excellent' || lowerVal == 'yes')
-            ? const Color(0xFFEAF8F1)
+        final pal = (lowerVal == 'good' || lowerVal == 'excellent' || lowerVal == 'yes')
+            ? ProtoPal.green
             : (lowerVal == 'bad' || lowerVal == 'no')
-                ? const Color(0xFFFDE8E8)
-                : const Color(0xFFEBF2FE);
-        final Color chipText = (lowerVal == 'good' || lowerVal == 'excellent' || lowerVal == 'yes')
-            ? AppColors.evaGreenDeep
-            : (lowerVal == 'bad' || lowerVal == 'no')
-                ? AppColors.danger
-                : AppColors.info;
-        
-        fields.add(
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Row(
-              children: [
-                Text('$label: ', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: chipBg,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    value.toUpperCase(),
-                    style: AppText.poppins(size: 10.5, weight: FontWeight.w800, color: chipText),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
+                ? ProtoPal.red
+                : ProtoPal.blue;
+        fields.add(ProtoKV(label, valueWidget: ProtoPill(value.toUpperCase(), pal: pal)));
       } else {
-        fields.add(
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-                const SizedBox(height: 3),
-                Text(
-                  value,
-                  style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                ),
-              ],
-            ),
-          ),
-        );
+        fields.add(ProtoKV(label, value: value));
       }
     }
-    
+    if (fields.isNotEmpty && fields.last is ProtoKV) {
+      final lastKv = fields.removeLast() as ProtoKV;
+      fields.add(ProtoKV(lastKv.label, value: lastKv.value, valueWidget: lastKv.valueWidget, last: true));
+    }
+
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: fields,
     );
   }
@@ -3425,151 +2924,52 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
     final feedbacks = _filteredFeedbacks;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
       children: [
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        if (!_loadingFeedback && feedbacks.isEmpty)
+          // `.autherr` in blue: nothing matched this appointment's number.
+          _noticeBox(
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.forum_outlined, size: 18, color: AppColors.evaGreenDeep),
-                  const SizedBox(width: 8),
-                  Text('Feedback', style: AppText.sectionTitle),
-                ],
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 10),
-                child: Divider(height: 1, color: AppColors.line),
-              ),
-              Text(
-                'Feedback for $patientName',
-                style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Appointment: $appointmentNo · Mobile: $mobile',
-                style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink4),
-              ),
-              const SizedBox(height: 16),
+              Text('No Feedback Found', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: const Color(0xFF1D4FB8))),
+              const Text('No feedback responses found for:'),
+              Text('• Appointment: $appointmentNo  • Patient: $patientName  • Mobile: $mobile'),
+              const Text('Note: Feedback is matched using the mobile number registered with this appointment.'),
+            ],
+          )
+        else
+          _PCard(
+            children: [
+              _h('Feedback for $patientName'),
+              _t3('Appointment: $appointmentNo · Mobile: $mobile'),
               if (_loadingFeedback)
                 const SkeletonCards(count: 2, header: false, lines: 3, chips: false, padding: EdgeInsets.zero)
-              else if (feedbacks.isEmpty)
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEAF2FE),
-                    borderRadius: BorderRadius.circular(13),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        width: 24,
-                        height: 24,
-                        alignment: Alignment.center,
-                        decoration: const BoxDecoration(
-                          color: AppColors.info,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.priority_high_rounded, size: 15, color: Colors.white),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'No Feedback Found',
-                              style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              'No feedback responses found for:',
-                              style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '• Appointment: $appointmentNo\n• Patient: $patientName\n• Mobile: $mobile',
-                              style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink, height: 1.4),
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              'Note: Feedback is matched using the mobile number registered with this appointment.',
-                              style: AppText.poppins(size: 11.5, color: AppColors.ink3, height: 1.4),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                )
               else
-                ListView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: feedbacks.length,
-                  itemBuilder: (context, idx) {
+                for (var idx = 0; idx < feedbacks.length; idx++)
+                  Builder(builder: (_) {
                     final item = feedbacks[idx];
                     final responseData = item['response'] as Map? ?? {};
                     final responsedTime = item['responsedTime']?.toString();
                     final formattedTime = _fmtLogDate(responsedTime);
 
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: AppColors.surface2,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  'S.No: ${idx + 1}',
-                                  style: AppText.poppins(size: 11, weight: FontWeight.w800, color: AppColors.ink3),
-                                ),
-                              ),
-                              Text(
-                                formattedTime,
-                                style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4),
-                              ),
-                            ],
-                          ),
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 8),
-                            child: Divider(height: 1, color: AppColors.line),
-                          ),
-                          _buildFeedbackFields(responseData.cast<String, dynamic>()),
-                        ],
-                      ),
+                    return _PCard(
+                      color: AppColors.surface2,
+                      padding: const EdgeInsets.all(12),
+                      gap: 0,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(child: _t3('S.No: ${idx + 1}')),
+                            _t3(formattedTime),
+                          ],
+                        ),
+                        _buildFeedbackFields(responseData.cast<String, dynamic>()),
+                      ],
                     );
-                  },
-                ),
+                  }),
             ],
           ),
-        ),
       ],
     );
-  }
-
-
-
-  String _ini(String name) {
-    final parts = name.trim().split(RegExp(r'\s+'));
-    if (parts.isEmpty || parts.first.isEmpty) return '?';
-    if (parts.length == 1) return parts.first.characters.first.toUpperCase();
-    return (parts.first.characters.first + parts.last.characters.first).toUpperCase();
   }
 }
 
@@ -3597,7 +2997,7 @@ class TicketDetailScreen extends StatefulWidget {
 }
 
 class _TicketDetailScreenState extends State<TicketDetailScreen> {
-  int _tab = 0; // 0: Ticket Details, 1: Send Template, 2: Activity Logs, 3: Ticket History, 4: Call Logs
+  int _tab = 0; // 0: Ticket Details, 1: Ticket Notes, 2: Send Template, 3: Activity Logs, 4: Ticket History, 5: Call Logs
   bool _loading = true;
   Map<String, dynamic>? _ticketData;
 
@@ -3612,10 +3012,13 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
   String _source = 'Manual';
   String _company = '';
   String _description = '';
-  DateTime? _createdAt;
 
   List<Map<String, dynamic>> _notes = [];
   List<Map<String, dynamic>> _availableAgents = [];
+  List<Map<String, dynamic>> _slaPolicies = [];
+  /// The video note picked from Video Notes, sent with the reply.
+  Map<String, dynamic>? _selectedVideoNote;
+  bool _sendingNote = false;
   List<TicketDto> _customerTicketHistory = [];
   List<Map<String, dynamic>> _quickRepliesList = [];
   List<Map<String, dynamic>> _videoNotesList = [];
@@ -3650,18 +3053,10 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
 
   void _snack(String m, {bool isError = false}) => appToast(context, m, isError: isError);
 
-  Color get _statusColor => switch (_status.toLowerCase()) {
-        'completed' || 'resolved' => AppColors.evaGreenDeep,
-        'assigned' || 'open' || 'in progress' => AppColors.info,
-        'pending' => const Color(0xFFB07908),
-        _ => AppColors.ink3,
-      };
+  // Status / priority colours of the new UI (TSTP / TPRI).
+  Color get _statusColor => _tStatusPal(_status).$2;
 
-  Color get _priorityColor => switch (_priority.toLowerCase()) {
-        'high' || 'critical' => AppColors.danger,
-        'medium' => const Color(0xFFD97706),
-        _ => AppColors.evaGreenDeep,
-      };
+  Color get _priorityColor => _tPriorityPal(_priority).$2;
 
   String _formatDate(DateTime? d) {
     if (d == null) return '—';
@@ -3682,6 +3077,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
       final sentTemplates = await scope.ticketing.fetchSentTemplatesHistory(widget.id, mongoId: mongoId).catchError((_) => <Map<String, dynamic>>[]);
       final fetchedNotes = await scope.ticketing.fetchTicketNotes(widget.id, mongoId: mongoId).catchError((_) => <Map<String, dynamic>>[]);
       final fetchedReplies = await scope.ticketing.fetchTicketReplies(widget.id, mongoId: mongoId).catchError((_) => <Map<String, dynamic>>[]);
+      final slaPolicies = await scope.ticketing.fetchSlaPolicies().catchError((_) => <Map<String, dynamic>>[]);
       // Load feedback and find the one matching this ticket
       final allFeedbacks = await scope.ticketing.fetchFeedback(limit: 200).catchError((_) => <Map<String, dynamic>>[]);
       final mobileClean = ((data['mobileNumber'] ?? data['mobile'] ?? data['customerMobile'] ?? '').toString()).replaceAll(RegExp(r'\D'), '');
@@ -3701,28 +3097,29 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
             _agent = (data['agent'] ?? data['assignedTo'] ?? data['agentName'] ?? widget.agent).toString();
             _subject = (data['subject'] ?? data['title'] ?? widget.subject).toString();
             _priority = (data['priority'] ?? widget.priority).toString();
-            _customer = (data['customer'] ?? data['customerName'] ?? data['name'] ?? '').toString();
-            _mobile = (data['mobile'] ?? data['customerMobile'] ?? data['number'] ?? '').toString();
+            _customer = (data['customerName'] ?? data['customer'] ?? data['name'] ?? '').toString();
+            _mobile = (data['mobileNumber'] ?? data['mobile'] ?? data['customerMobile'] ?? data['number'] ?? '').toString();
             _email = (data['email'] ?? data['customerEmail'] ?? '').toString();
-            _department = (data['department'] ?? '').toString();
+            // The web shows the ticket's department_field.
+            _department = (data['department_field'] ?? data['department'] ?? '').toString();
             _source = (data['source'] ?? 'Manual').toString();
-            _company = (data['company'] ?? '').toString();
+            _company = (data['companyName'] ?? data['company'] ?? '').toString();
             _description = (data['description'] ?? data['issue'] ?? '').toString();
-            _createdAt = DateTime.tryParse((data['createdAt'] ?? data['created'] ?? '').toString());
 
             // Use fetchedNotes as single source of truth (from /notes API).
             // Fall back to data['notes'] embedded in ticket only if API returns nothing.
             if (fetchedNotes.isNotEmpty) {
-              _notes = fetchedNotes;
+              _notes = notesNewestFirst(fetchedNotes);
             } else if (data['notes'] is List) {
-              _notes = (data['notes'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+              _notes = notesNewestFirst((data['notes'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()));
             } else {
               _notes = [];
             }
           }
           if (agentsList.isNotEmpty) _availableAgents = agentsList;
-          if (qReplies.isNotEmpty) _quickRepliesList = qReplies;
-          if (vNotes.isNotEmpty) _videoNotesList = vNotes;
+          _slaPolicies = slaPolicies;
+          _quickRepliesList = qReplies;
+          _videoNotesList = vNotes;
           _ticketFeedback = matchedFeedback;
           if (fetchedReplies.isNotEmpty) {
             _replies.clear();
@@ -3786,49 +3183,72 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     } catch (_) {}
   }
 
-  Future<void> _updateTicketStatusBackend(String newStatus) async {
-    setState(() => _status = newStatus);
+  /// PATCH /tickets/{_id}/status {status, reason}, as the web's Change Status.
+  Future<void> _updateTicketStatusBackend(String newStatus, String reason) async {
     final mongoId = _ticketData?['_id']?.toString();
     try {
-      final wStatus = newStatus.toLowerCase() == 'in progress' ? 'inprogress' : newStatus.toLowerCase();
-      await AppScope.of(context).ticketing.updateTicketStatus(widget.id, newStatus, mongoId: mongoId);
-      await AppScope.of(context).ticketing.updateTicket(widget.id, {'status': newStatus, 'wstatus': wStatus, 'ticketStatus': newStatus, 'workStatus': wStatus}, mongoId: mongoId);
-      _snack('Ticket status updated to $newStatus');
-    } catch (e) {
+      await AppScope.of(context).ticketing.updateTicketStatus(widget.id, newStatus, description: reason, reason: reason, mongoId: mongoId);
+      if (!mounted) return;
+      setState(() => _status = newStatus);
       _snack('Status updated to $newStatus');
-    }
-  }
-
-  Future<void> _switchAgentBackend(String newAgent) async {
-    setState(() => _agent = newAgent);
-    final mongoId = _ticketData?['_id']?.toString();
-    try {
-      await AppScope.of(context).ticketing.updateTicket(widget.id, {
-        'agent': newAgent,
-        'assignedTo': newAgent,
-      }, mongoId: mongoId);
-      _snack('Assigned to $newAgent');
+      _loadTicketDetails();
     } catch (e) {
-      _snack('Assigned to $newAgent');
+      if (mounted) _snack('Failed to update status', isError: true);
     }
   }
 
-  Future<void> _addPersonalNote(String noteText) async {
-    if (noteText.trim().isEmpty) return;
+  /// PATCH /tickets/{ticketId}/switch-agent {department, assignedTo, reason}.
+  Future<void> _switchAgentBackend(String department, String newAgent) async {
     final mongoId = _ticketData?['_id']?.toString();
-    final newNote = {
-      'text': noteText.trim(),
-      'content': noteText.trim(),
-      'createdAt': DateTime.now().toIso8601String(),
-    };
-    setState(() {
-      _notes.add(newNote);
-    });
     try {
-      await AppScope.of(context).ticketing.addTicketNote(widget.id, noteText.trim(), mongoId: mongoId);
-      _snack('Note added successfully');
+      await AppScope.of(context).ticketing.switchTicketAgent(
+        widget.id,
+        department: department,
+        assignedTo: newAgent,
+        reason: 'Agent switched via ticket detail page',
+        mongoId: mongoId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _agent = newAgent;
+        _department = department;
+        _status = 'Assigned';
+      });
+      _snack('Agent switched successfully! SLA has been reset and status set to Assigned.');
+      _loadTicketDetails();
+    } catch (e) {
+      if (mounted) _snack('Failed to switch agent', isError: true);
+    }
+  }
+
+  /// POST /tickets/{_id}/notes with the web's note body (text, audio, image,
+  /// video or document). Returns whether it was saved.
+  Future<bool> _addTicketNote(Map<String, dynamic> note) async {
+    final mongoId = (_ticketData?['_id'] ?? _ticketData?['id'] ?? '').toString();
+    if (mongoId.isEmpty) {
+      _snack('Ticket is still loading. Please try again.', isError: true);
+      return false;
+    }
+    setState(() => _sendingNote = true);
+    try {
+      await AppScope.of(context).ticketing.addTicketMediaNote(mongoId, note);
+      if (!mounted) return true;
+      final type = (note['type'] ?? 'text').toString();
+      // Shown at once with the signed-in user as the author, as the server
+      // saves it; without it the new note read "by System".
+      final session = AppScope.of(context).session;
+      setState(() => _notes.insert(0, {
+            ...note,
+            'createdBy': (session.email ?? '').isNotEmpty ? session.email : session.username,
+            'createdAt': DateTime.now().toIso8601String(),
+          }));
+      _snack('${type[0].toUpperCase()}${type.substring(1)} note added successfully!');
+      return true;
     } catch (_) {
-      _snack('Note added successfully');
+      if (mounted) _snack('Failed to add note', isError: true);
+      return false;
+    } finally {
+      if (mounted) setState(() => _sendingNote = false);
     }
   }
 
@@ -3860,7 +3280,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
   @override
   Widget build(BuildContext context) {
     return AnnotatedRegion(
-      value: AppTheme.statusDark,
+      value: AppTheme.statusLight,
       child: Scaffold(
         backgroundColor: AppColors.surface2,
         body: Column(
@@ -3868,23 +3288,18 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
             _backHeader(
               context,
               widget.id,
-              trailing: IconButton(
-                onPressed: _openAddNoteDialog,
-                icon: const Icon(Icons.edit_square, size: 20, color: AppColors.ink2),
-              ),
             ),
-            const Divider(height: 1, color: AppColors.line),
             _header(),
+            // The web's tabs, in its order.
             _tabRow(
-              const ['Ticket Details', 'Send Template', 'Activity Logs', 'Ticket History', 'Call Logs'],
+              const ['Ticket Details', 'Ticket Notes', 'Send Template', 'Activity Logs', 'Ticket History', 'Call Logs'],
               _tab,
               (i) => setState(() => _tab = i),
             ),
-            const Divider(height: 1, color: AppColors.line),
             Expanded(
               child: _loading
                   ? const SkeletonView(
-                      padding: EdgeInsets.fromLTRB(16, 10, 16, 24),
+                      padding: EdgeInsets.fromLTRB(16, 16, 16, 24),
                       children: [
                         SkeletonDetail(avatar: false, rows: 5, padding: EdgeInsets.zero),
                         SizedBox(height: 12),
@@ -3892,10 +3307,11 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
                       ],
                     )
                   : switch (_tab) {
-                      1 => _sendTemplate(),
-                      2 => _activity(),
-                      3 => _history(),
-                      4 => _callLogs(),
+                      1 => _notesTab(),
+                      2 => _sendTemplate(),
+                      3 => _activity(),
+                      4 => _history(),
+                      5 => _callLogs(),
                       _ => _details(),
                     },
             ),
@@ -3905,76 +3321,25 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     );
   }
 
+  /// The pinned summary card above the tabs (`kv` rows).
   Widget _header() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-      child: AppCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.confirmation_number_outlined, size: 18, color: AppColors.evaGreenDeep),
-                const SizedBox(width: 8),
-                Text('Ticket ID: ', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                Text(widget.id, style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-              ],
-            ),
-            if (_subject.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Subject: ', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
-                  Expanded(
-                    child: Text(_subject, style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.evaGreenDeep)),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 10),
-            const Divider(height: 1, color: AppColors.line),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                const Icon(Icons.person_outline_rounded, size: 15, color: AppColors.ink3),
-                const SizedBox(width: 5),
-                Text('Agent: ', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                Flexible(
-                  flex: 3,
-                  child: Text(
-                    _agent.isEmpty ? 'Unassigned' : _agent,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                const Icon(Icons.flag_outlined, size: 15, color: AppColors.ink3),
-                const SizedBox(width: 4),
-                Text('Status: ', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                Flexible(
-                  flex: 4,
-                  child: Text(
-                    _status,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: _statusColor),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const Icon(Icons.error_outline_rounded, size: 15, color: AppColors.ink3),
-                const SizedBox(width: 5),
-                Text('Priority: ', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                Text(_priority, style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: _priorityColor)),
-              ],
-            ),
-          ],
-        ),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+      child: _PCard(
+        children: [
+          ProtoKV('Ticket ID', value: widget.id),
+          if (_subject.isNotEmpty) ProtoKV('Subject', value: _subject),
+          ProtoKV('Agent', value: _agent.isEmpty ? 'Unassigned' : _agent),
+          ProtoKV(
+            'Status',
+            valueWidget: Text(_status, textAlign: TextAlign.right, style: AppText.sans(size: 13, weight: FontWeight.w800, color: _statusColor)),
+          ),
+          ProtoKV(
+            'Priority',
+            last: true,
+            valueWidget: Text(_priority, textAlign: TextAlign.right, style: AppText.sans(size: 13, weight: FontWeight.w800, color: _priorityColor)),
+          ),
+        ],
       ),
     );
   }
@@ -3995,220 +3360,119 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
   /// Build feedback response field widgets (local helper for this screen)
   Widget _ticketFeedbackFields(Map<String, dynamic> response) {
     final keys = response.keys.where((k) => k != 'userNumber').toList();
-    final widgets = <Widget>[];
+    final rows = <(String, String)>[];
     for (final k in keys) {
       final value = response[k]?.toString() ?? '';
       if (value.isEmpty) continue;
       final label = k.replaceAllMapped(RegExp(r'([A-Z])'), (m) => ' ${m[1]}');
       final labelFmt = label[0].toUpperCase() + label.substring(1).trim();
       if (k.toLowerCase().contains('rating') || k.toLowerCase().contains('star')) continue; // shown separately
-      widgets.add(Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('$labelFmt: ', style: AppText.poppins(size: 12, weight: FontWeight.w700, color: AppColors.ink3)),
-            Expanded(child: Text(value, style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink))),
-          ],
-        ),
-      ));
+      rows.add((labelFmt, value));
     }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: widgets);
-  }
-
-  Widget _greenActionButton(IconData icon, String label, VoidCallback onTap) {
-    return ElevatedButton.icon(
-      style: ElevatedButton.styleFrom(
-        backgroundColor: AppColors.evaGreen,
-        foregroundColor: Colors.white,
-        elevation: 1,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      ),
-      icon: Icon(icon, size: 16, color: Colors.white),
-      label: Text(label, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
-      onPressed: onTap,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < rows.length; i++) ProtoKV(rows[i].$1, value: rows[i].$2, last: i == rows.length - 1),
+      ],
     );
   }
 
-  Widget _greenReplyDropdown(String label, IconData icon, VoidCallback onTap) {
-    return ElevatedButton(
-      style: ElevatedButton.styleFrom(
-        backgroundColor: AppColors.evaGreen,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      ),
-      onPressed: onTap,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 15, color: Colors.white),
-          const SizedBox(width: 6),
-          Text(label, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white)),
-          const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: Colors.white),
-        ],
-      ),
-    );
-  }
-
-  Widget _detailPropRow(String title, String value, {bool isPill = false, Color? pillColor, bool isLink = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 120,
-            child: Text(title, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink3)),
-          ),
-          const SizedBox(width: 12),
-          // The value takes the rest of the row, right-aligned, and wraps
-          // when long (e.g. a long ticket ID or agent name).
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: isPill
-                  ? Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: (pillColor ?? AppColors.evaGreenDeep).withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(value,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.poppins(size: 12, weight: FontWeight.w800, color: pillColor ?? AppColors.evaGreenDeep)),
-                    )
-                  : Text(
-                      value,
-                      textAlign: TextAlign.right,
-                      style: AppText.poppins(
-                        size: 13,
-                        weight: FontWeight.w800,
-                        color: isLink ? const Color(0xFF1D4ED8) : AppColors.ink,
-                      ),
-                    ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// Quick Replies, as on the web: each reply's title and message; a tap
+  /// puts its message in the reply box.
   void _showQuickRepliesMenu() {
-    final list = _quickRepliesList.isNotEmpty
-        ? _quickRepliesList
-        : [
-            {'title': 'rt yessss', 'content': 'rt yessss'},
-            {'title': 'rtrt trt', 'content': 'rtrt trt'},
-            {'title': 'yes yes..approved', 'content': 'yes yes..approved'},
-            {'title': 'test test', 'content': 'test test'},
-            {'title': 'hehe eheee', 'content': 'hehe eheee'},
-            {'title': 'okk aan hehe', 'content': 'okk aan hehe'},
-            {'title': 'hekky std', 'content': 'hekky std'},
-            {'title': 'checking check this', 'content': 'checking check this'},
-            {'title': 'Okk Okk aan', 'content': 'Okk Okk aan'},
-          ];
-
+    final list = _quickRepliesList;
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Quick Replies', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 10),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 300),
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: list.length,
-                separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.line),
-                itemBuilder: (_, index) {
-                  final m = list[index];
-                  final title = (m['title'] ?? m['name'] ?? m['reply'] ?? m['text'] ?? m['content'] ?? '').toString();
-                  final text = (m['content'] ?? m['text'] ?? m['reply'] ?? title).toString();
-                  return ListTile(
-                    dense: true,
-                    title: Text(title, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
-                    subtitle: title != text ? Text(text, style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink4)) : null,
-                    onTap: () {
-                      setState(() {
-                        _reply.text = text;
-                      });
-                      Navigator.of(context).pop();
-                    },
-                  );
+      builder: (sheetCtx) => _ProtoSheet(
+        title: 'Quick Replies',
+        children: [
+          if (list.isEmpty) _t3('No quick replies found'),
+          for (final m in list)
+            Builder(builder: (_) {
+              final text = quickReplyText(m);
+              final title = (m['title'] ?? m['name'] ?? '').toString().trim();
+              return _ChooseRow(
+                icon: Icons.bolt_rounded,
+                label: title.isNotEmpty ? title : text,
+                sub: title.isNotEmpty && title != text ? text : null,
+                onTap: () {
+                  setState(() => _reply.text = text);
+                  Navigator.of(sheetCtx).pop();
                 },
-              ),
-            ),
-          ],
-        ),
+              );
+            }),
+        ],
       ),
     );
   }
 
+  /// Video Notes, as on the web: each note's title and description; a tap
+  /// puts its description (never the video's link) in the reply box and
+  /// keeps the note to send with the reply. It can be removed again.
   void _showVideoNotesMenu() {
-    final list = _videoNotesList.isNotEmpty
-        ? _videoNotesList
-        : [
-            {
-              'title': 'test',
-              'description': 'test',
-              'videoUrl': 'https://askeva.blr1.cdn.digitaloceanspaces.com/askevaio/chat/66d2cf50e8402b17f737d011-2026-03-04T07:46:31.404Z-file_example_MP4_480_1_5MG.mp4'
-            },
-            {
-              'title': 'Demo Walkthrough Note',
-              'description': 'Walkthrough video setup',
-              'videoUrl': 'https://askeva.blr1.cdn.digitaloceanspaces.com/askevaio/chat/demo.mp4'
-            },
-          ];
-
+    final list = _videoNotesList;
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Video Notes', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 10),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 300),
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: list.length,
-                separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.line),
-                itemBuilder: (_, index) {
-                  final m = list[index];
-                  final title = (m['title'] ?? m['name'] ?? 'Video Note').toString();
-                  final videoUrl = (m['videoUrl'] ?? m['url'] ?? '').toString();
-                  return ListTile(
-                    dense: true,
-                    leading: const Icon(Icons.video_library_rounded, color: AppColors.evaGreen),
-                    title: Text(title, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
-                    subtitle: videoUrl.isNotEmpty ? Text(videoUrl, style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.evaGreenDeep), maxLines: 1, overflow: TextOverflow.ellipsis) : null,
-                    onTap: () {
-                      setState(() {
-                        _reply.text = videoUrl.isNotEmpty ? '$title: $videoUrl' : title;
-                      });
-                      Navigator.of(context).pop();
-                    },
-                  );
+      builder: (sheetCtx) => _ProtoSheet(
+        title: 'Video Notes',
+        children: [
+          if (list.isEmpty) _t3('No video notes found'),
+          for (final m in list)
+            Builder(builder: (_) {
+              final title = (m['title'] ?? m['name'] ?? 'Video Note').toString();
+              final description = (m['description'] ?? '').toString().trim();
+              return _ChooseRow(
+                icon: Icons.videocam_outlined,
+                label: title,
+                sub: description.isNotEmpty ? description : null,
+                selected: identical(_selectedVideoNote, m),
+                onTap: () {
+                  setState(() {
+                    _reply.text = videoNoteReplyText(m);
+                    _selectedVideoNote = m;
+                  });
+                  Navigator.of(sheetCtx).pop();
                 },
-              ),
-            ),
-          ],
-        ),
+              );
+            }),
+        ],
       ),
+    );
+  }
+
+  /// "Selected Video Note: {title}" with Remove, under the reply box.
+  Widget _selectedVideoNoteCard() {
+    final note = _selectedVideoNote!;
+    final title = (note['title'] ?? note['name'] ?? 'Video Note').toString();
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF5FBEE),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.evaGreen200),
+      ),
+      child: Row(children: [
+        const Icon(Icons.videocam_outlined, size: 18, color: AppColors.evaGreenDark),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text.rich(
+            TextSpan(children: [
+              TextSpan(text: 'Selected Video Note: ', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.ink)),
+              TextSpan(text: title, style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: AppColors.ink2)),
+            ]),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        TextButton(
+          onPressed: () => setState(() => _selectedVideoNote = null),
+          child: Text('Remove', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.danger)),
+        ),
+      ]),
     );
   }
 
@@ -4279,252 +3543,208 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
   }
 
   Widget _details() {
+    final canSend = _reply.text.trim().isNotEmpty;
+    final name = _customer.trim().isEmpty ? 'Unknown' : _customer.trim();
     return RefreshIndicator(
       color: AppColors.evaGreen,
       onRefresh: _loadTicketDetails,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+        padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
         children: [
-          // 1. Ticket Properties Card
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.description_outlined, size: 17, color: AppColors.evaGreenDeep),
-                    const SizedBox(width: 8),
-                    Text('Ticket Properties', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-                  ],
+          // 1. Contact Information (the web's left-hand card)
+          _PCard(
+            children: [
+              _h('Contact Information', size: 15),
+              Row(children: [
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: AppColors.evaGreen50,
+                  child: Text(name[0].toUpperCase(), style: AppText.sans(size: 16, weight: FontWeight.w800, color: AppColors.evaGreenDark)),
                 ),
-                const SizedBox(height: 10),
-                const Divider(height: 1, color: AppColors.line),
-                const SizedBox(height: 8),
-                _detailPropRow('Ticket ID', widget.id),
-                const Divider(height: 1, color: AppColors.line),
-                _detailPropRow('Priority', _priority, isPill: true, pillColor: _priorityColor),
-                const Divider(height: 1, color: AppColors.line),
-                _detailPropRow('Department', _department.isEmpty ? 'Accounts' : _department, isLink: true),
-                const Divider(height: 1, color: AppColors.line),
-                _detailPropRow('Agent', _agent.isEmpty ? 'Kavya S' : _agent),
-                const Divider(height: 1, color: AppColors.line),
-                _detailPropRow('Source', _source.isEmpty ? 'email' : _source),
-                const Divider(height: 1, color: AppColors.line),
-              ],
-            ),
+                const SizedBox(width: 12),
+                Expanded(child: Text(name, style: AppText.sans(size: 15, weight: FontWeight.w800, color: AppColors.ink))),
+              ]),
+              ProtoKV('Phone', value: _mobile.isEmpty ? 'N/A' : _mobile, last: true),
+            ],
           ),
           const SizedBox(height: 12),
 
-          // 2. SLA Information Card
+          // 2. Ticket Properties
+          _PCard(
+            children: [
+              _h('Ticket Properties', size: 15),
+              ProtoKV('Ticket ID', value: widget.id),
+              ProtoKV('Priority', valueWidget: ProtoPill(_priority, pal: _tPriorityPal(_priority))),
+              ProtoKV('Department', value: _department.isEmpty ? 'N/A' : _department),
+              ProtoKV('Agent', value: _agent.isEmpty ? 'N/A' : _agent),
+              ProtoKV('Source', value: _source.isEmpty ? 'N/A' : _source),
+              ProtoKV('Company', value: _company.isEmpty ? 'N/A' : _company, last: true),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // 3. SLA Information
           _slaInformationCard(),
           const SizedBox(height: 12),
 
-          // 3. Main Description, Update Status & Green Action Buttons Card
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.info_outline_rounded, size: 17, color: AppColors.evaGreenDeep),
-                    const SizedBox(width: 8),
-                    Text('Description:', style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink3)),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  _description.isEmpty ? 'How do I invite a teammate to our AskEva workspace?' : _description,
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep, height: 1.4),
-                ),
-                const SizedBox(height: 16),
+          // 4. Description
+          _PCard(
+            children: [
+              _b('Description:'),
+              Text(
+                _description.isEmpty ? 'N/A' : _description,
+                style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.4),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
 
-                // Update Status Row
-                Row(
-                  children: [
-                    Text('Update Status', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink)),
-                    const Spacer(),
-                    Container(
-                      height: 38,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: ['Completed', 'Pending', 'In Progress', 'Assigned', 'Resolved'].contains(_status) ? _status : 'Completed',
-                          items: (['Completed', 'Pending', 'In Progress', 'Assigned', 'Resolved']
-                              .where((s) => _status.toLowerCase() != 'in progress' || s != 'Assigned'))
-                              .map((s) => DropdownMenuItem(value: s, child: Text(s, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink))))
-                              .toList(),
-                          onChanged: (val) {
-                            if (val != null) _updateTicketStatusBackend(val);
-                          },
-                        ),
-                      ),
-                    ),
-                  ],
+          // Update Status: the web's choices for the current status; picking
+          // one asks for the reason first.
+          _field(
+            'Update Status',
+            Container(
+              height: 48,
+              padding: const EdgeInsets.only(left: 14, right: 10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.line, width: 1.5),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                  borderRadius: BorderRadius.circular(16),
+                  value: null,
+                  hint: Text(_status, style: _inputText),
+                  items: ticketStatusChoices(_status)
+                      .map((s) => DropdownMenuItem(value: s, child: Text(s, style: _inputText)))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) _openChangeStatusDialog(val);
+                  },
                 ),
-                const SizedBox(height: 14),
-
-                // Green Action Buttons Grid (Add Note, Switch Agent, Access Chat, Call)
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    _greenActionButton(Icons.format_list_bulleted_rounded, 'Add Note', _openAddNoteDialog),
-                    _greenActionButton(Icons.swap_horiz_rounded, 'Switch Agent', _openSwitchAgentSheet),
-                    _greenActionButton(Icons.chat_bubble_outline_rounded, 'Access Chat', _openAccessChat),
-                    _greenActionButton(Icons.phone_outlined, 'Call', _makeCall),
-                  ],
-                ),
-                const SizedBox(height: 14),
-
-                // Personal Notes Banner Box
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE8F5E9),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFC8E6C9)),
-                  ),
-                  child: Text(
-                    _notes.isEmpty
-                        ? 'No personal notes found. Add a note to track important information.'
-                        : _notes.map((n) => (n['text'] ?? n['content'] ?? '').toString()).join('\n'),
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.evaGreenDeep, height: 1.4),
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                // Conversation Stream List
-                if (_replies.isNotEmpty) ...[
-                  for (final r in _replies)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      child: Align(
-                        alignment: r.agent ? Alignment.centerRight : Alignment.centerLeft,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          constraints: const BoxConstraints(maxWidth: 290),
-                          decoration: BoxDecoration(
-                            color: r.agent ? const Color(0xFFFFFBEB) : const Color(0xFFF3F4F6),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: r.agent ? const Color(0xFFFDE68A) : const Color(0xFFE5E7EB)),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    r.agent ? 'eshan@tunepath.com' : (_customer.isEmpty ? 'Customer' : _customer),
-                                    style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'Jul 21, 2026 18:52',
-                                    style: AppText.poppins(size: 10, weight: FontWeight.w500, color: AppColors.ink4),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(r.text, style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  const SizedBox(height: 12),
-                ],
-
-                // View Conversation in Chats Pill
-                InkWell(
-                  onTap: _openAccessChat,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFE8F5E9),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.chat_bubble_outline_rounded, size: 18, color: AppColors.evaGreenDeep),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text('View conversation in Chats', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                        ),
-                        const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.evaGreenDeep),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Divider(height: 1, color: AppColors.line),
-                const SizedBox(height: 16),
-
-                // Add Reply Section
-                Text('Add Reply', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    _greenReplyDropdown('Quick Replies', Icons.chat_bubble_outline_rounded, _showQuickRepliesMenu),
-                    const SizedBox(width: 8),
-                    _greenReplyDropdown('Video Notes', Icons.video_camera_front_outlined, _showVideoNotesMenu),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _reply,
-                  maxLines: 4,
-                  decoration: InputDecoration(
-                    hintText: 'Type your reply here...',
-                    hintStyle: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4),
-                    contentPadding: const EdgeInsets.all(12),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _reply.text.trim().isNotEmpty ? AppColors.evaGreen : AppColors.surface2,
-                      foregroundColor: _reply.text.trim().isNotEmpty ? Colors.white : AppColors.ink4,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                    ),
-                    icon: Icon(Icons.send_outlined, size: 16, color: _reply.text.trim().isNotEmpty ? Colors.white : AppColors.ink4),
-                    label: Text('Send Reply', style: AppText.poppins(size: 13, weight: FontWeight.w700)),
-                    onPressed: () async {
-                      final text = _reply.text.trim();
-                      if (text.isNotEmpty) {
-                        setState(() {
-                          _replies.add((agent: true, text: text));
-                          _reply.clear();
-                        });
-                        _snack('Reply sent successfully!');
-                        final mongoId = _ticketData?['_id']?.toString();
-                        try {
-                          await AppScope.of(context).ticketing.sendTicketReply(widget.id, text, mongoId: mongoId);
-                        } catch (_) {}
-                      }
-                    },
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
 
-          // 3. Customer Feedback Card — only shown if feedback data exists
+          // Action buttons (`.grid2` of small primary buttons)
+          Row(
+            children: [
+              Expanded(child: ProtoButton('Add Note', icon: Icons.sticky_note_2_outlined, small: true, onTap: _openAddNoteDialog)),
+              const SizedBox(width: 12),
+              Expanded(child: ProtoButton('Switch Agent', icon: Icons.group_outlined, small: true, onTap: _openSwitchAgentSheet)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // Access Chat is the one way into the chat, as on the web.
+          Row(
+            children: [
+              Expanded(child: ProtoButton('Access Chat', icon: Icons.chat_bubble_outline_rounded, small: true, onTap: _openAccessChat)),
+              const SizedBox(width: 12),
+              Expanded(child: ProtoButton('Call', icon: Icons.call_outlined, small: true, onTap: _makeCall)),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Conversation thread (`.tbub`)
+          if (_replies.isNotEmpty) ...[
+            for (final r in _replies)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Align(
+                  alignment: r.agent ? Alignment.centerRight : Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: 0.86,
+                    alignment: r.agent ? Alignment.centerRight : Alignment.centerLeft,
+                    child: Align(
+                      alignment: r.agent ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: r.agent ? AppColors.evaGreen50 : Colors.white,
+                          border: r.agent ? null : Border.all(color: AppColors.line2),
+                          borderRadius: BorderRadius.only(
+                            topLeft: const Radius.circular(16),
+                            topRight: const Radius.circular(16),
+                            bottomLeft: Radius.circular(r.agent ? 16 : 4),
+                            bottomRight: Radius.circular(r.agent ? 4 : 16),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 4,
+                          children: [
+                            Text(
+                              r.agent ? 'Agent' : name,
+                              style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3),
+                            ),
+                            Text(r.text, style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink, height: 1.45)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 4),
+          ],
+
+          // Add Reply
+          _PCard(
+            children: [
+              _b('Add Reply'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ProtoButton.outline('Quick Replies', icon: Icons.bolt_rounded, small: true, onTap: _showQuickRepliesMenu),
+                  ProtoButton.outline('Video Notes', icon: Icons.videocam_outlined, small: true, onTap: _showVideoNotesMenu),
+                ],
+              ),
+              TextField(
+                controller: _reply,
+                minLines: 3,
+                maxLines: 4,
+                style: _inputText,
+                onChanged: (_) => setState(() {}),
+                decoration: _inputDeco('Type your reply here...'),
+              ),
+              if (_selectedVideoNote != null) _selectedVideoNoteCard(),
+              Opacity(
+                opacity: canSend ? 1 : 0.6,
+                child: ProtoButton(
+                  'Send Reply',
+                  icon: Icons.send_outlined,
+                  block: true,
+                  onTap: () async {
+                    final text = _reply.text.trim();
+                    if (text.isEmpty) return;
+                    final videoNote = _selectedVideoNote;
+                    final mongoId = _ticketData?['_id']?.toString();
+                    final repo = AppScope.of(context).ticketing;
+                    setState(() {
+                      _replies.add((agent: true, text: text));
+                      _reply.clear();
+                      _selectedVideoNote = null;
+                    });
+                    try {
+                      await repo.sendTicketReply(widget.id, text, videoNote: videoNote, mongoId: mongoId);
+                      if (mounted) _snack('Reply sent successfully!');
+                    } catch (_) {
+                      if (mounted) _snack('Failed to send reply', isError: true);
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+
+          // Customer Feedback Card — only shown if feedback data exists
           if (_ticketFeedback != null) ...[
             const SizedBox(height: 12),
             Builder(builder: (_) {
@@ -4538,45 +3758,20 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
               final ratingVal = int.tryParse(ratingEntry?.value?.toString() ?? '') ?? 0;
               final respondedAt = _ticketFmtDate((fb['responsedTime'] ?? fb['createdAt'] ?? '').toString());
 
-              return AppCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.star_rounded, size: 17, color: Color(0xFFF5A623)),
-                            const SizedBox(width: 8),
-                            Text('Customer Feedback', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-                          ],
-                        ),
-                        if (respondedAt.isNotEmpty)
-                          Text(respondedAt, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4)),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    if (ratingVal > 0) ...[
-                      Row(
-                        children: [
-                          ...List.generate(5, (i) => Padding(
-                            padding: const EdgeInsets.only(right: 4),
-                            child: Icon(
-                              i < ratingVal ? Icons.star_rounded : Icons.star_outline_rounded,
-                              size: 24,
-                              color: i < ratingVal ? const Color(0xFFF5A623) : AppColors.ink4,
-                            ),
-                          )),
-                          const SizedBox(width: 6),
-                          Text('$ratingVal / 5', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
+              return _PCard(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: _b('Customer Feedback')),
+                      if (respondedAt.isNotEmpty) _t3(respondedAt),
                     ],
-                    _ticketFeedbackFields(responseData),
+                  ),
+                  if (ratingVal > 0) ...[
+                    _stars(ratingVal, size: 18),
+                    Text('$ratingVal / 5', style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
                   ],
-                ),
+                  _ticketFeedbackFields(responseData),
+                ],
               );
             }),
           ],
@@ -4585,345 +3780,404 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     );
   }
 
+  /// SLA Information, as on the web: the policy of the ticket's department,
+  /// a live countdown to the due date (Days, Hours, Mins, Secs, ticking each
+  /// second) with a progress bar, and the first-response state.
   Widget _slaInformationCard() {
-    final policyName = (_ticketData?['slaPolicyName'] ?? _ticketData?['slaPolicy'] ?? _ticketData?['policy'] ?? _ticketData?['sla']?['name'] ?? 'Default SLA Policy').toString();
-
-    // SLA Creation / Due Dates
+    final ticket = {...?_ticketData, 'status': _status, 'department_field': _department};
+    final policy = slaPolicyForDepartment(_slaPolicies, _department);
+    final tr = ticket['slaTracking'] is Map ? (ticket['slaTracking'] as Map).cast<String, dynamic>() : const <String, dynamic>{};
     final now = DateTime.now();
-    DateTime? dueAt;
-    final rawDue = _ticketData?['dueDate'] ?? _ticketData?['dueAt'] ?? _ticketData?['slaDue'] ?? _ticketData?['sla']?['dueDate'] ?? _ticketData?['sla']?['dueAt'];
-    if (rawDue != null) {
-      dueAt = DateTime.tryParse(rawDue.toString());
-    }
-    dueAt ??= (_createdAt ?? now).add(const Duration(minutes: 10));
+    final done = isTicketComplete(_status) || _status.toLowerCase() == 'closed';
+    final paused = tr['isTimerPaused'] == true && tr['remainingBalanceTime'] != null;
+    final remaining = slaRemaining(ticket, policy, now);
+    final resolution = slaResolutionDuration(ticket, policy);
+    final dueAt = DateTime.tryParse('${ticket['dueDate'] ?? ''}')?.toLocal();
+    final fr = firstResponseState(ticket, policy, _activityLogs, now);
 
-    // First Response Due Date
-    DateTime? firstResponseDueAt;
-    final rawFRDue = _ticketData?['firstResponseDueDate'] ?? _ticketData?['firstResponseDueAt'] ?? _ticketData?['sla']?['firstResponseDueDate'];
-    if (rawFRDue != null) {
-      firstResponseDueAt = DateTime.tryParse(rawFRDue.toString());
-    }
-    firstResponseDueAt ??= (_createdAt ?? now).add(const Duration(minutes: 10));
-
-    final isCompleted = _status.toLowerCase() == 'completed' || _status.toLowerCase() == 'complete' || _status.toLowerCase() == 'resolved';
-    final isBreached = now.isAfter(dueAt);
-
-    final resTarget = (_ticketData?['resolutionTarget'] ?? _ticketData?['sla']?['resolutionTarget'] ?? '10 minutes').toString();
-    final firstRespTarget = (_ticketData?['firstResponseTarget'] ?? _ticketData?['sla']?['firstResponseTarget'] ?? '10 minutes').toString();
-
-    // Check if First Response has actually been sent/achieved
-    final hasFirstResponse = (_ticketData?['firstResponseAt'] != null ||
-        _ticketData?['firstResponseSent'] == true ||
-        _ticketData?['firstResponseAchieved'] == true ||
-        _replies.any((r) => r.agent) ||
-        _sentTemplatesHistory.isNotEmpty);
-
-    final bool firstRespAchieved = hasFirstResponse && (_ticketData?['firstResponseAchieved'] != false);
-    final bool firstRespBreached = !hasFirstResponse && now.isAfter(firstResponseDueAt);
-
-    // Format remaining/countdown time
-    String formatCountdown(Duration d) {
-      if (d.isNegative) return '00m 00s';
-      final hours = d.inHours;
-      final minutes = d.inMinutes.remainder(60);
-      final seconds = d.inSeconds.remainder(60);
-      if (hours > 0) {
-        return '${hours}h ${minutes.toString().padLeft(2, '0')}m ${seconds.toString().padLeft(2, '0')}s';
-      }
-      return '${minutes.toString().padLeft(2, '0')}m ${seconds.toString().padLeft(2, '0')}s';
-    }
-
-    String formatDt(DateTime dt) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    String enIn(DateTime d) {
       const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      final m = months[(dt.month - 1).clamp(0, 11)];
-      final hh = dt.hour.toString().padLeft(2, '0');
-      final mm = dt.minute.toString().padLeft(2, '0');
-      return '${dt.day} $m ${dt.year} $hh:$mm';
+      final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
+      return '${two(d.day)} ${months[d.month - 1]} ${d.year}, ${two(h)}:${two(d.minute)} ${d.hour < 12 ? 'am' : 'pm'}';
     }
 
-    final remainingDuration = dueAt.difference(now);
-    final frRemainingDuration = firstResponseDueAt.difference(now);
+    const red = (Color(0xFFFDECEC), Color(0xFFC62828));
+    const amber = (Color(0xFFFBF1D8), Color(0xFF8A5A00));
+    const green = (Color(0xFFF1FBE7), Color(0xFF2E7D16));
+    const blue = (Color(0xFFE5EEFD), Color(0xFF1D4FB8));
 
-    return AppCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.timer_outlined, size: 18, color: AppColors.evaGreenDeep),
-              const SizedBox(width: 8),
-              Text('SLA Information', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
-            ],
-          ),
-          const SizedBox(height: 10),
-          const Divider(height: 1, color: AppColors.line),
-          const SizedBox(height: 12),
+    Widget clock(Duration left, (Color, Color) pal, {bool secs = true}) {
+      final c = slaClock(left);
+      Widget box(String v, String l) => Expanded(
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: pal.$2.withValues(alpha: 0.25))),
+              child: Column(children: [
+                Text(v, style: AppText.sans(size: 18, weight: FontWeight.w800, color: pal.$2)),
+                Text(l, style: AppText.sans(size: 10.5, weight: FontWeight.w600, color: AppColors.ink3)),
+              ]),
+            ),
+          );
+      return Row(spacing: 6, children: [
+        box(c.days, 'Days'),
+        box(c.hours, 'Hours'),
+        box(c.mins, 'Mins'),
+        if (secs) box(c.secs, 'Secs'),
+      ]);
+    }
 
-          Row(
-            children: [
-              Text('Policy: ', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-              Text(policyName, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Theme.of(context).primaryColor)),
-            ],
-          ),
-          const SizedBox(height: 12),
+    Widget banner((Color, Color) pal, List<Widget> children) => Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: pal.$1, borderRadius: BorderRadius.circular(14)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 6, children: children),
+        );
+    Text line(String s, (Color, Color) pal, {bool bold = false}) =>
+        Text(s, style: AppText.sans(size: bold ? 13 : 12, weight: bold ? FontWeight.w800 : FontWeight.w500, color: pal.$2, letterSpacing: bold ? 0.3 : 0));
 
-          // SLA Status Banner (Pink/Red box if breached, Green box if active/completed)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
+    final Widget timer;
+    if (done) {
+      final breached = tr['slaBreached'] == true;
+      final over = Duration(milliseconds: (num.tryParse('${tr['breachAmount'] ?? 0}') ?? 0).toInt());
+      final completed = DateTime.tryParse('${ticket['completedDate'] ?? ''}')?.toLocal();
+      timer = banner(breached ? red : green, [
+        line(breached ? 'SLA BREACHED !' : 'Ticket Resolved - SLA Met !', breached ? red : green, bold: true),
+        line(breached ? 'Ticket completed after SLA deadline' : 'Status: $_status', breached ? red : green),
+        if (breached) line('Overdue by: ${over.inHours}h ${over.inMinutes % 60}m', red),
+        if (completed != null) line('Completed: ${enIn(completed)}', breached ? red : green),
+      ]);
+    } else if (paused) {
+      timer = banner(amber, [
+        line('⏸️ Timer Paused', amber, bold: true),
+        line('Awaiting Customer Response', amber),
+        clock(remaining ?? Duration.zero, amber, secs: false),
+        line('⏳ Time will resume when work continues', amber),
+      ]);
+    } else if (remaining == null) {
+      timer = banner(blue, [line('SLA timer not available for this ticket', blue)]);
+    } else if (remaining <= Duration.zero) {
+      timer = banner(red, [
+        line('SLA BREACHED !', red, bold: true),
+        line('Immediate escalation required', red),
+        line('Due date exceeded - Please complete urgently', red),
+      ]);
+    } else if (_status == 'Reopened') {
+      timer = banner(blue, [
+        clock(remaining, blue),
+        line('🔄 TICKET REOPENED - FRESH SLA TIMER STARTED', blue, bold: true),
+        if (dueAt != null) line('Due: ${enIn(dueAt)}', blue),
+      ]);
+    } else {
+      final share = resolution == null || resolution.inMilliseconds <= 0
+          ? 1.0
+          : (remaining.inMilliseconds / resolution.inMilliseconds).clamp(0.0, 1.0);
+      final pal = share <= 0.10 ? red : (share <= 0.30 ? amber : green);
+      final caption = share <= 0.10
+          ? '🚨 URGENT - Immediate Action Required'
+          : (share <= 0.30 ? '⚡ Action Required Soon' : '✓ Within SLA Target');
+      timer = banner(pal, [
+        clock(remaining, pal),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(value: share, minHeight: 6, color: pal.$2, backgroundColor: Colors.white),
+        ),
+        line(caption, pal, bold: true),
+        if (dueAt != null) line('Due: ${enIn(dueAt)}', pal),
+      ]);
+    }
+
+    // The web's first-response box: a blue countdown (Hours only when an
+    // hour or more is left), "Great Job !" once answered in time, or
+    // "You Missed It!" when the time ran out.
+    const frBlue = Color(0xFF1890FF);
+    const frBorder = Color(0xFF91D5FF);
+    Widget frCentered(Color bg, Color border, List<Widget> children) => Container(
+          key: const ValueKey('first-response-box'),
+          width: double.infinity,
+          margin: const EdgeInsets.only(top: 6),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12), border: Border.all(color: border, width: 2)),
+          child: Column(mainAxisSize: MainAxisSize.min, children: children),
+        );
+    Widget frUnit(String value, String label) => Expanded(
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(4, 10, 4, 8),
             decoration: BoxDecoration(
-              color: isBreached && !isCompleted ? const Color(0xFFFFF0F2) : const Color(0xFFF0FDF4),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: isBreached && !isCompleted ? const Color(0xFFFFCDD2) : const Color(0xFFBBF7D0),
-              ),
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: frBorder),
+              boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 8, offset: Offset(0, 2))],
             ),
-            child: Column(
-              children: [
-                Icon(
-                  Icons.alarm_on_rounded,
-                  size: 32,
-                  color: isBreached && !isCompleted ? const Color(0xFFE53935) : AppColors.evaGreenDeep,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  isBreached && !isCompleted ? 'SLA BREACHED !' : (isCompleted ? 'SLA COMPLETED' : 'SLA ACTIVE'),
-                  style: AppText.poppins(
-                    size: 14,
-                    weight: FontWeight.w900,
-                    color: isBreached && !isCompleted ? const Color(0xFFD32F2F) : AppColors.evaGreenDeep,
-                  ),
-                ),
+            child: Column(children: [
+              Text(value, style: const TextStyle(fontFamily: 'monospace', fontSize: 22, fontWeight: FontWeight.bold, color: frBlue, height: 1)),
+              const SizedBox(height: 4),
+              Text(label.toUpperCase(), style: AppText.sans(size: 9, weight: FontWeight.w600, color: const Color(0xFF8C8C8C), letterSpacing: 0.5)),
+            ]),
+          ),
+        );
+    final Widget? frBox = fr == null
+        ? null
+        : switch (fr.status) {
+            'achieved' => frCentered(const Color(0xFFF6FFED), const Color(0xFFF6FFED), [
+                const Icon(Icons.star_rounded, size: 40, color: Color(0xFFFFC107)),
                 const SizedBox(height: 4),
-                Text(
-                  isBreached && !isCompleted
-                      ? 'Immediate escalation required'
-                      : (isCompleted ? 'All SLA targets completed' : 'Remaining: ${formatCountdown(remainingDuration)}'),
-                  style: AppText.poppins(
-                    size: 12,
-                    weight: FontWeight.w700,
-                    color: isBreached && !isCompleted ? const Color(0xFFE53935) : (isCompleted ? AppColors.ink3 : AppColors.evaGreenDeep),
-                  ),
-                ),
+                Text('Great Job !', style: AppText.sans(size: 13, weight: FontWeight.w700, color: AppColors.evaGreen)),
                 const SizedBox(height: 2),
-                Text(
-                  isBreached && !isCompleted
-                      ? 'Due date exceeded - Please complete urgently'
-                      : 'Due: ${formatDt(dueAt)}',
-                  textAlign: TextAlign.center,
-                  style: AppText.poppins(
-                    size: 11,
-                    weight: FontWeight.w500,
-                    color: isBreached && !isCompleted ? const Color(0xFFEF5350) : AppColors.ink3,
+                Text('First response within SLA target', textAlign: TextAlign.center, style: AppText.sans(size: 12, weight: FontWeight.w600, color: AppColors.evaGreen)),
+              ]),
+            'missed' => frCentered(const Color(0xFFFFF2F0), const Color(0xFFFFCCC7), [
+                const Icon(Icons.error_outline_rounded, size: 40, color: Color(0xFFFF4D4F)),
+                const SizedBox(height: 4),
+                Text('You Missed It!', style: AppText.sans(size: 16, weight: FontWeight.w700, color: const Color(0xFFFF4D4F))),
+                const SizedBox(height: 2),
+                Text('First response time exceeded!', textAlign: TextAlign.center, style: AppText.sans(size: 12, weight: FontWeight.w600, color: const Color(0xFFFF4D4F))),
+              ]),
+            _ => Builder(builder: (_) {
+                final left = fr.remaining ?? Duration.zero;
+                return frCentered(const Color(0xFFE6F7FF), frBorder, [
+                  Text(
+                    _status == 'Reopened' ? '⏱️ First Response Timer (Reopened)' : '⏱️ First Response timer',
+                    textAlign: TextAlign.center,
+                    style: AppText.sans(size: 14, weight: FontWeight.w600, color: frBlue),
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
+                  const SizedBox(height: 8),
+                  Row(spacing: 8, children: [
+                    if (left.inSeconds >= 3600) frUnit(two(left.inHours), 'Hours'),
+                    frUnit(two(left.inMinutes % 60), 'Mins'),
+                    frUnit(two(left.inSeconds % 60), 'Secs'),
+                  ]),
+                ]);
+              }),
+          };
 
-          // Targets Summary
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('Resolution Target', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-              Text(resTarget, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('First Response', style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3)),
-              Text(
-                hasFirstResponse
-                    ? '$firstRespTarget (Responded)'
-                    : '$firstRespTarget (${formatCountdown(frRemainingDuration)})',
-                style: AppText.poppins(
-                  size: 12.5,
-                  weight: FontWeight.w700,
-                  color: hasFirstResponse ? AppColors.evaGreenDeep : (firstRespBreached ? AppColors.danger : AppColors.ink),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-
-          // First Response Status Banner Box
-          if (hasFirstResponse && firstRespAchieved)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF9FBE7),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFE6EE9C)),
-              ),
-              child: Column(
-                children: [
-                  const Icon(Icons.star_rounded, size: 28, color: Color(0xFFFBC02D)),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Great Job !',
-                    style: AppText.poppins(size: 13, weight: FontWeight.w800, color: const Color(0xFF33691E)),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'First response within SLA target',
-                    style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: const Color(0xFF558B2F)),
-                  ),
-                ],
-              ),
-            )
-          else if (!hasFirstResponse)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
-              decoration: BoxDecoration(
-                color: firstRespBreached ? const Color(0xFFFFF0F2) : const Color(0xFFEFF6FF),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: firstRespBreached ? const Color(0xFFFFCDD2) : const Color(0xFFBFDBFE),
-                ),
-              ),
-              child: Column(
-                children: [
-                  Icon(
-                    firstRespBreached ? Icons.warning_amber_rounded : Icons.timer_outlined,
-                    size: 26,
-                    color: firstRespBreached ? const Color(0xFFE53935) : const Color(0xFF2563EB),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    firstRespBreached ? 'First Response Breached' : 'First Response Pending',
-                    style: AppText.poppins(
-                      size: 13,
-                      weight: FontWeight.w800,
-                      color: firstRespBreached ? const Color(0xFFD32F2F) : const Color(0xFF1D4ED8),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    firstRespBreached
-                        ? 'Target time exceeded before response'
-                        : 'Timer: ${formatCountdown(frRemainingDuration)} remaining',
-                    style: AppText.poppins(
-                      size: 11.5,
-                      weight: FontWeight.w600,
-                      color: firstRespBreached ? const Color(0xFFEF5350) : const Color(0xFF3B82F6),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
+    return _PCard(
+      children: [
+        _h('SLA Information', size: 15),
+        if (policy == null)
+          _t3('No SLA policy found for department: ${_department.isEmpty ? 'N/A' : _department}')
+        else
+          _t3('Policy: ${(policy['name'] ?? policy['policyName'] ?? '').toString()}'),
+        timer,
+        ProtoKV('Resolution Target', value: slaTargetText(ticket, policy, firstResponse: false) ?? 'Not Set'),
+        ProtoKV('First Response', value: fr?.target ?? slaTargetText(ticket, policy, firstResponse: true) ?? 'Not Set', last: frBox == null),
+        ?frBox,
+      ],
     );
   }
 
-  void _openAddNoteDialog() {
-    final noteController = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: Text('Add Personal Note', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-        content: TextField(
-          controller: noteController,
-          maxLines: 4,
-          decoration: InputDecoration(
-            hintText: 'Enter personal note…',
-            filled: true,
-            fillColor: AppColors.surface2,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink3)),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.evaGreen, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
-            onPressed: () {
-              final text = noteController.text.trim();
-              Navigator.of(ctx).pop();
-              if (text.isNotEmpty) {
-                _addPersonalNote(text);
-              }
-            },
-            child: Text('Save Note', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
-          ),
-        ],
-      ),
-    );
+  /// Notes live in the Ticket Notes tab, as on the web.
+  void _openAddNoteDialog() => setState(() => _tab = 1);
+
+  /// Download Logs, as on the web: the ticket's activity logs as a .txt file
+  /// in Downloads.
+  Future<void> _downloadLogs() async {
+    try {
+      final ticket = {
+        ...?_ticketData,
+        'ticketId': _ticketData?['ticketId'] ?? widget.id,
+        'subject': _subject,
+        'customerName': _customer,
+        'status': _status,
+      };
+      final text = ticketActivityLogText(ticket, _activityLogs);
+      final saved = await saveBytesToDownloads(utf8.encode(text), ticketActivityLogFileName('${ticket['ticketId']}', DateTime.now()));
+      _snack('Activity logs downloaded successfully! Saved to ${saved.place}');
+    } catch (_) {
+      _snack('Failed to download activity logs', isError: true);
+    }
   }
 
-  void _openUpdateStatusSheet() {
-    final statuses = const ['Pending', 'Open', 'In Progress', 'Resolved', 'Closed'];
+  /// "Change Status": the new status (the web's choices) and a required
+  /// reason, then PATCH /tickets/{_id}/status.
+  void _openChangeStatusDialog(String picked) {
+    final choices = isTicketComplete(_status) ? const ['Reopened'] : const ['In Progress', 'Awaiting Customer Response', 'Complete'];
+    var status = choices.contains(picked) ? picked : choices.first;
+    final reasonCtrl = TextEditingController();
+    String? error;
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => _ProtoSheet(
+          title: 'Change Status',
           children: [
-            Text('Update Status', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 12),
-            for (final s in statuses)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(s, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
-                trailing: _status.toLowerCase() == s.toLowerCase() ? const Icon(Icons.check_rounded, color: AppColors.evaGreen) : null,
-                onTap: () {
-                  Navigator.of(context).pop();
-                  _updateTicketStatusBackend(s);
-                },
+            _field(
+              'New Status:',
+              Container(
+                height: 48,
+                padding: const EdgeInsets.only(left: 14, right: 10),
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.line, width: 1.5)),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    value: status,
+                    borderRadius: BorderRadius.circular(16),
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                    items: [for (final s in choices) DropdownMenuItem(value: s, child: Text(s, style: _inputText))],
+                    onChanged: (v) => setD(() => status = v ?? status),
+                  ),
+                ),
               ),
+            ),
+            _field(
+              'Reason for Change:',
+              TextField(
+                controller: reasonCtrl,
+                minLines: 3,
+                maxLines: 4,
+                style: _inputText,
+                onChanged: (_) => setD(() => error = null),
+                decoration: _inputDeco('Enter the reason for this change'),
+              ),
+              required: true,
+              starAfter: true,
+            ),
+            if (error != null) Text(error!, style: AppText.sans(size: 12, weight: FontWeight.w600, color: AppColors.danger)),
+            ProtoButton(
+              'Update Status',
+              block: true,
+              onTap: () {
+                final reason = reasonCtrl.text.trim();
+                if (reason.isEmpty) {
+                  setD(() => error = 'Please provide a reason for status change');
+                  return;
+                }
+                Navigator.of(ctx).pop();
+                _updateTicketStatusBackend(status, reason);
+              },
+            ),
+            ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(ctx).pop()),
           ],
         ),
       ),
     );
   }
 
+  /// "Switch Agent for Ticket": a department first (those with an active SLA
+  /// policy), then an agent of that department, as on the web.
   void _openSwitchAgentSheet() {
-    final agents = _availableAgents.isNotEmpty
-        ? _availableAgents.map((m) => (m['name'] ?? m['username'] ?? m['email'] ?? '').toString()).where((n) => n.isNotEmpty).toList()
-        : const ['Madhan', 'Eshan Rao', 'Kavya S', 'Dev Patel', 'Priya M'];
-
+    if (isTicketComplete(_status) || _status.toLowerCase() == 'closed') {
+      _snack('Completed tickets cannot be reassigned', isError: true);
+      return;
+    }
+    final departments = activeSlaDepartments(_slaPolicies);
+    String? dept;
+    String? agent;
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Switch Agent for Ticket', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 12),
-            for (final a in agents)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(a, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
-                trailing: _agent == a ? const Icon(Icons.check_rounded, color: AppColors.evaGreen) : null,
-                onTap: () {
-                  Navigator.of(context).pop();
-                  _switchAgentBackend(a);
-                },
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setD) {
+        final agents = dept == null ? const <Map<String, dynamic>>[] : ticketAgentsForDepartment(_availableAgents, dept!);
+        Widget select(String hint, List<String> items, String? value, ValueChanged<String?>? onChanged) => Container(
+              height: 48,
+              padding: const EdgeInsets.only(left: 14, right: 10),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.line, width: 1.5)),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  value: value,
+                  hint: Text(hint, style: _inputText.copyWith(color: AppColors.ink3)),
+                  borderRadius: BorderRadius.circular(16),
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+                  items: [for (final s in items) DropdownMenuItem(value: s, child: Text(s, style: _inputText))],
+                  onChanged: onChanged,
+                ),
               ),
+            );
+        return _ProtoSheet(
+          title: 'Switch Agent for Ticket ${widget.id}',
+          children: [
+            _field(
+              'Select Department:',
+              select(departments.isEmpty ? 'No departments with active SLA found' : 'Select department', departments, dept,
+                  departments.isEmpty ? null : (v) => setD(() { dept = v; agent = null; })),
+              required: true,
+              starAfter: true,
+            ),
+            _field(
+              'Select Agent:',
+              select(dept == null ? 'Select department first' : 'Select agent', agents.map(agentUsername).toList(), agent,
+                  dept == null || agents.isEmpty ? null : (v) => setD(() => agent = v)),
+              required: true,
+              starAfter: true,
+            ),
+            if (dept != null && agents.isEmpty)
+              _t3('⚠️ No agents available for "$dept" department. Make sure agents are assigned to this department in their configuration.'),
+            Opacity(
+              opacity: dept != null && agent != null ? 1 : 0.5,
+              child: ProtoButton(
+                'Switch Agent',
+                block: true,
+                onTap: dept == null || agent == null
+                    ? null
+                    : () {
+                        Navigator.of(ctx).pop();
+                        _switchAgentBackend(dept!, agent!);
+                      },
+              ),
+            ),
+            ProtoButton.soft('Cancel', block: true, onTap: () => Navigator.of(ctx).pop()),
           ],
-        ),
-      ),
+        );
+      }),
     );
   }
 
   // ---------------------------------------------------------------------------
-  // Tab 1: Send Template
+  // Tab 1: Ticket Notes
+  // ---------------------------------------------------------------------------
+  Widget _notesTab() {
+    String two(int n) => n.toString().padLeft(2, '0');
+    String when(Map<String, dynamic> n) {
+      final raw = n['createdAt'] ?? n['timestamp'];
+      final d = raw is num ? DateTime.fromMillisecondsSinceEpoch(raw.toInt()) : DateTime.tryParse('${raw ?? ''}');
+      if (d == null) return '';
+      final l = d.toLocal();
+      return '${two(l.day)}/${two(l.month)}/${l.year} ${two(l.hour)}:${two(l.minute)}';
+    }
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
+      children: [
+        _PCard(
+          children: [
+            _h('Ticket Notes', size: 15),
+            _TicketNoteComposer(busy: _sendingNote, onSubmit: _addTicketNote),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _PCard(
+          children: [
+            _b('Notes History'),
+            if (_notes.isEmpty)
+              _t3('No notes added yet')
+            else
+              for (var i = 0; i < _notes.length; i++)
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    border: i == _notes.length - 1 ? null : const Border(bottom: BorderSide(color: AppColors.line2)),
+                  ),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 6, children: [
+                    Row(children: [
+                      ProtoPill((_notes[i]['type'] ?? 'text').toString().toUpperCase(), pal: ProtoPal.grey),
+                      const Spacer(),
+                      _t3('${when(_notes[i])}  by ${noteAuthor(_notes[i])}'),
+                    ]),
+                    _TicketNoteContent(note: _notes[i]),
+                  ]),
+                ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tab 2: Send Template
   // ---------------------------------------------------------------------------
   Widget _sendTemplate() {
     final customerMobileDisplay = _mobile.isNotEmpty
@@ -4948,748 +4202,1007 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     return ListView(
       padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
       children: [
-        Text('Mobile Number', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-        const SizedBox(height: 6),
-        Row(
+        _PCard(
           children: [
-            Expanded(
-              child: Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: AppColors.surface2,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: Text(
-                  customerMobileDisplay.isEmpty ? '919944446953' : customerMobileDisplay,
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-                ),
+            _field(
+              'Mobile Number',
+              _staticInput(customerMobileDisplay.isEmpty ? '919944446953' : customerMobileDisplay),
+            ),
+            ProtoButton.outline(
+              _selectedTemplateName ?? 'Select Template',
+              icon: Icons.description_outlined,
+              block: true,
+              onTap: _showSelectTemplateSheet,
+            ),
+            _field(
+              'Description:',
+              TextField(
+                controller: _templateDescController,
+                minLines: 3,
+                maxLines: 5,
+                style: _inputText,
+                decoration: _inputDeco('Enter description for this template'),
               ),
             ),
-            const SizedBox(width: 10),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              ),
-              icon: const Icon(Icons.send_rounded, size: 16),
-              label: Text('Select Template', style: AppText.poppins(size: 12.5, weight: FontWeight.w700)),
-              onPressed: _showSelectTemplateSheet,
+            Row(
+              children: [
+                Expanded(
+                  child: ProtoButton.soft(
+                    'Reset',
+                    onTap: () {
+                      setState(() {
+                        _selectedTemplateName = null;
+                        _selectedTemplateId = null;
+                        _templateDescController.clear();
+                      });
+                      _snack('Form reset');
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ProtoButton(
+                    'Send Template',
+                    onTap: () async {
+                      final targetMobile = customerMobileDisplay.isEmpty ? '919944446953' : formatCleanMobileNumber(customerMobileDisplay);
+                      final desc = _templateDescController.text.trim();
+                      final template = _selectedTemplateName ?? 'test_with_three_actions';
+                      final templateId = _selectedTemplateId ?? template;
+
+                      final payload = {
+                        'templateId': templateId,
+                        'templateName': template,
+                        'mobileNumber': targetMobile,
+                        'ticketStatus': _status,
+                        'description': desc.isEmpty ? 'DDD' : desc,
+                        'recipientData': {
+                          'name': _customer.isEmpty ? 'Customer' : _customer,
+                          'countryCode': '91',
+                          'mobile': targetMobile,
+                          'ticketId': widget.id,
+                        },
+                      };
+
+                      try {
+                        await AppScope.of(context).ticketing.sendTicketTemplate(widget.id, payload);
+                      } catch (_) {
+                        try {
+                          await AppScope.of(context).leads.sendTemplateMessage(payload);
+                        } catch (_) {}
+                      }
+
+                      setState(() {
+                        _sentTemplatesHistory.insert(0, {
+                          'id': 'st_${DateTime.now().millisecondsSinceEpoch}',
+                          'mobileNumber': targetMobile,
+                          'ticketStatus': _status,
+                          'description': desc.isEmpty ? 'DDD' : desc,
+                          'templateName': template,
+                          'date': '${DateTime.now().day}/${DateTime.now().month}/${DateTime.now().year} ${DateTime.now().hour}:${DateTime.now().minute.toString().padLeft(2, '0')}:${DateTime.now().second.toString().padLeft(2, '0')}',
+                        });
+                      });
+
+                      _snack('Template "$template" sent to $targetMobile');
+                    },
+                  ),
+                ),
+              ],
             ),
           ],
         ),
-        const SizedBox(height: 16),
-        Text('Description:', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
-        const SizedBox(height: 6),
-        TextField(
-          controller: _templateDescController,
-          maxLines: 5,
-          decoration: InputDecoration(
-            hintText: 'Enter description for this template',
-            filled: true,
-            fillColor: AppColors.surface,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              ),
-              onPressed: () {
-                setState(() {
-                  _selectedTemplateName = null;
-                  _selectedTemplateId = null;
-                  _templateDescController.clear();
-                });
-                _snack('Form reset');
-              },
-              child: Text('Reset', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
-            ),
-            const Spacer(),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              ),
-              onPressed: () async {
-                final targetMobile = customerMobileDisplay.isEmpty ? '919944446953' : formatCleanMobileNumber(customerMobileDisplay);
-                final desc = _templateDescController.text.trim();
-                final template = _selectedTemplateName ?? 'test_with_three_actions';
-                final templateId = _selectedTemplateId ?? template;
-
-                final payload = {
-                  'templateId': templateId,
-                  'templateName': template,
-                  'mobileNumber': targetMobile,
-                  'ticketStatus': _status,
-                  'description': desc.isEmpty ? 'DDD' : desc,
-                  'recipientData': {
-                    'name': _customer.isEmpty ? 'Customer' : _customer,
-                    'countryCode': '91',
-                    'mobile': targetMobile,
-                    'ticketId': widget.id,
-                  },
-                };
-
-                try {
-                  await AppScope.of(context).ticketing.sendTicketTemplate(widget.id, payload);
-                } catch (_) {
-                  try {
-                    await AppScope.of(context).leads.sendTemplateMessage(payload);
-                  } catch (_) {}
-                }
-
-                setState(() {
-                  _sentTemplatesHistory.insert(0, {
-                    'id': 'st_${DateTime.now().millisecondsSinceEpoch}',
-                    'mobileNumber': targetMobile,
-                    'ticketStatus': _status,
-                    'description': desc.isEmpty ? 'DDD' : desc,
-                    'templateName': template,
-                    'date': '${DateTime.now().day}/${DateTime.now().month}/${DateTime.now().year} ${DateTime.now().hour}:${DateTime.now().minute.toString().padLeft(2, '0')}:${DateTime.now().second.toString().padLeft(2, '0')}',
-                  });
-                });
-
-                _snack('Template "$template" sent to $targetMobile');
-              },
-              child: Text('Send Template', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: Colors.white)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 12),
 
         // Sent Templates History Section
-        Text('Sent Templates History', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
+        _b('Sent Templates History'),
         const SizedBox(height: 12),
         if (sentList.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text('No templates sent yet', style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink4)),
-          )
+          _t3('No templates sent yet')
         else
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              headingRowColor: WidgetStateProperty.all(AppColors.surface2),
-              columnSpacing: 16,
-              columns: [
-                DataColumn(label: Text('S.No.', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-                DataColumn(label: Text('Mobile Number', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-                DataColumn(label: Text('Ticket Status', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-                DataColumn(label: Text('Description', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-                DataColumn(label: Text('Template Name', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-                DataColumn(label: Text('Date', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-                DataColumn(label: Text('Action', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-              ],
-              rows: sentList.asMap().entries.map((entry) {
-                final idx = entry.key;
-                final item = entry.value;
-                return DataRow(cells: [
-                  DataCell(Text('${idx + 1}', style: AppText.poppins(size: 12, weight: FontWeight.w600))),
-                  DataCell(Text((item['mobileNumber'] ?? customerMobileDisplay).toString(), style: AppText.poppins(size: 12, weight: FontWeight.w700))),
-                  DataCell(
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(color: const Color(0xFFFFFBEB), borderRadius: BorderRadius.circular(12)),
-                      child: Text((item['ticketStatus'] ?? _status).toString(), style: AppText.poppins(size: 11, weight: FontWeight.w700, color: const Color(0xFFD97706))),
-                    ),
+          _PCard(
+            padding: EdgeInsets.zero,
+            children: [
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  width: 640,
+                  child: _tbl(
+                    const ['S.No.', 'Mobile Number', 'Ticket Status', 'Description', 'Template Name', 'Date', 'Action'],
+                    [
+                      for (final entry in sentList.asMap().entries)
+                        [
+                          _td('${entry.key + 1}'),
+                          _td((entry.value['mobileNumber'] ?? customerMobileDisplay).toString()),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: ProtoPill((entry.value['ticketStatus'] ?? _status).toString(), pal: _tStatusPal((entry.value['ticketStatus'] ?? _status).toString())),
+                          ),
+                          _td((entry.value['description'] ?? '').toString()),
+                          Text((entry.value['templateName'] ?? 'template').toString(), style: _mono(11)),
+                          _td((entry.value['date'] ?? '21/07/2026 17:30:35').toString()),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: _IBtn(
+                              Icons.delete_outline_rounded,
+                              color: AppColors.danger,
+                              tooltip: 'Delete',
+                              onTap: () async {
+                                final idx = entry.key;
+                                final item = entry.value;
+                                try {
+                                  await AppScope.of(context).ticketing.deleteSentTemplate(widget.id, (item['id'] ?? '').toString());
+                                } catch (_) {}
+                                setState(() {
+                                  _sentTemplatesHistory.removeAt(idx);
+                                });
+                                _snack('Template record deleted');
+                              },
+                            ),
+                          ),
+                        ],
+                    ],
+                    widths: const {
+                      0: FixedColumnWidth(44),
+                      1: FixedColumnWidth(104),
+                      2: FixedColumnWidth(110),
+                      3: FlexColumnWidth(),
+                      4: FixedColumnWidth(120),
+                      5: FixedColumnWidth(90),
+                      6: FixedColumnWidth(56),
+                    },
                   ),
-                  DataCell(Text((item['description'] ?? '').toString(), style: AppText.poppins(size: 12, weight: FontWeight.w500))),
-                  DataCell(Text((item['templateName'] ?? 'template').toString(), style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDeep))),
-                  DataCell(Text((item['date'] ?? '21/07/2026 17:30:35').toString(), style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink3))),
-                  DataCell(
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
-                      onPressed: () async {
-                        try {
-                          await AppScope.of(context).ticketing.deleteSentTemplate(widget.id, (item['id'] ?? '').toString());
-                        } catch (_) {}
-                        setState(() {
-                          _sentTemplatesHistory.removeAt(idx);
-                        });
-                        _snack('Template record deleted');
-                      },
-                    ),
-                  ),
-                ]);
-              }).toList(),
-            ),
+                ),
+              ),
+            ],
           ),
       ],
     );
   }
 
+  /// The web's template picker: Marketing / Utility / Authentication tabs,
+  /// All / Text / Image / File / Video filters and a name search.
   void _showSelectTemplateSheet() async {
-    List<({String id, String name})> templates = [
-      (id: 'tmpl_1', name: 'test_with_three_actions'),
-      (id: 'tmpl_2', name: 'ticket_acknowledgement'),
-      (id: 'tmpl_3', name: 'resolution_update'),
-      (id: 'tmpl_4', name: 'closure_confirmation'),
-      (id: 'tmpl_5', name: 'followup_reminder'),
-      (id: 'tmpl_6', name: 'appointment_confirmed'),
-    ];
-
+    List<TemplateDto> templates = [];
     try {
-      final fetched = await AppScope.of(context).compose.fetchApprovedTemplates();
-      if (fetched.isNotEmpty) {
-        templates = fetched.map((t) => (id: t.id, name: t.name)).toList();
-      }
+      templates = await AppScope.of(context).compose.fetchApprovedTemplates();
     } catch (_) {}
-
     if (!mounted) return;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Select WhatsApp Template', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 12),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 320),
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final t in templates)
-                    ListTile(
-                      dense: true,
-                      leading: const Icon(Icons.chat_bubble_outline_rounded, color: AppColors.evaGreen),
-                      title: Text(t.name, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
-                      onTap: () {
-                        setState(() {
-                          _selectedTemplateName = t.name;
-                          _selectedTemplateId = t.id;
-                          _templateDescController.text = 'Template: ${t.name} sent to customer for ticket ${widget.id}';
-                        });
-                        Navigator.of(context).pop();
-                      },
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // Tab 2: Activity Logs
-  // ---------------------------------------------------------------------------
-
-  /// Shows a bottom sheet with the full details of an activity log entry.
-  void _showActivityLogDetails(String action, String actor, String time, String type, Map<String, dynamic>? rawMap) {
-    final color = switch (type) {
-      'danger' => Colors.red,
-      'success' => AppColors.evaGreenDeep,
-      'note' => const Color(0xFF0EA5E9),
-      'template' => AppColors.info,
-      _ => AppColors.ink,
-    };
-    final iconData = switch (type) {
-      'danger' => Icons.access_time_rounded,
-      'success' => Icons.chat_bubble_outline_rounded,
-      'note' => Icons.note_add_outlined,
-      'template' => Icons.send_rounded,
-      _ => Icons.visibility_outlined,
-    };
-
-    // Build a flat list of key-value pairs from the raw map (excluding nested objects/arrays for top level).
-    final List<({String label, String value})> fields = [];
-    if (rawMap != null) {
-      void addField(String key, dynamic value) {
-        final label = key
-            .replaceAllMapped(RegExp(r'([A-Z])'), (m) => ' ${m.group(0)}')
-            .replaceAll('_', ' ')
-            .trim()
-            .split(' ')
-            .map((w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '')
-            .join(' ');
-        if (value is Map) {
-          value.forEach((k, v) => addField('$key.$k', v));
-        } else if (value is List) {
-          if (value.isNotEmpty) fields.add((label: label, value: value.join(', ')));
-        } else if (value != null && value.toString().isNotEmpty) {
-          fields.add((label: label, value: value.toString()));
-        }
-      }
-
-      rawMap.forEach(addField);
-    } else {
-      // Fallback when using placeholder/static data.
-      fields.addAll([
-        (label: 'Action', value: action),
-        (label: 'Performed By', value: actor),
-        (label: 'Time', value: time),
-      ]);
+    // The Free plan hides carousel templates, as on the web.
+    if (AppScope.sessionOf(context).planName == 'free') {
+      templates = templates.where((t) => !t.isCarousel).toList();
     }
+
+    var tab = kTemplateCategoryTabs.first;
+    var media = kTemplateMediaFilters.first;
+    final search = TextEditingController();
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) {
-        return DraggableScrollableSheet(
-          initialChildSize: 0.55,
-          minChildSize: 0.35,
-          maxChildSize: 0.92,
-          expand: false,
-          builder: (_, scrollCtrl) {
-            return Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).scaffoldBackgroundColor,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-              ),
-              child: Column(
+      builder: (sheetCtx) => StatefulBuilder(builder: (sheetCtx, setS) {
+        final list = ticketTemplatePickerList(templates, tab: tab, media: media, query: search.text);
+        IconData iconOf(TemplateDto t) => switch (t.headerType.trim().toLowerCase()) {
+              'image' => Icons.image_outlined,
+              'video' => Icons.play_arrow_outlined,
+              'file' || 'document' => Icons.insert_drive_file_outlined,
+              _ => Icons.description_outlined,
+            };
+        return _ProtoSheet(
+          title: 'Select Template',
+          children: [
+            // Category tabs
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: [
+                for (final c in kTemplateCategoryTabs) ...[
+                  ProtoChip(label: c, selected: tab == c, onTap: () => setS(() => tab = c)),
+                  const SizedBox(width: 8),
+                ],
+              ]),
+            ),
+            // Search Template
+            TextField(
+              controller: search,
+              style: _inputText,
+              onChanged: (_) => setS(() {}),
+              decoration: _inputDeco('Search Template').copyWith(prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3)),
+            ),
+            // Media type
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: [
+                for (final m in kTemplateMediaFilters) ...[
+                  ProtoChip(label: m, selected: media == m, onTap: () => setS(() => media = m)),
+                  const SizedBox(width: 8),
+                ],
+              ]),
+            ),
+            if (list.isEmpty)
+              Padding(padding: const EdgeInsets.symmetric(vertical: 16), child: Center(child: _t3('No Template Available!')))
+            else
+              for (final t in list)
+                _ChooseRow(
+                  icon: iconOf(t),
+                  label: t.name,
+                  sub: t.message.isEmpty ? null : t.message,
+                  selected: _selectedTemplateId == t.id,
+                  onTap: () {
+                    if (!templateSendableFromTicket(t)) {
+                      _snack("Carousel/catalog templates can't be sent from this tab yet. Please pick a text, image, video or file template.", isError: true);
+                      return;
+                    }
+                    setState(() {
+                      _selectedTemplateName = t.name;
+                      _selectedTemplateId = t.id;
+                      _templateDescController.text = 'Template: ${t.name} sent to customer for ticket ${widget.id}';
+                    });
+                    Navigator.of(sheetCtx).pop();
+                  },
+                ),
+          ],
+        );
+      }),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tab 3: Activity Logs
+  // ---------------------------------------------------------------------------
+
+  Widget _activity() {
+    // As on the web: each log's title, user and time, a dot coloured by its
+    // action, and its "View … Details" sections, which open in place.
+    const palette = {
+      'green': Color(0xFF52C41A),
+      'blue': Color(0xFF1677FF),
+      'geekblue': Color(0xFF2F54EB),
+      'orange': Color(0xFFFA8C16),
+      'purple': Color(0xFF722ED1),
+      'cyan': Color(0xFF13C2C2),
+      'lime': Color(0xFFA0D911),
+      'volcano': Color(0xFFFA541C),
+      'red': Color(0xFFFF4D4F),
+    };
+    IconData iconOf(String a) => switch (a) {
+          'TICKET_CREATED' => Icons.add_rounded,
+          'TICKET_UPDATED' => Icons.edit_outlined,
+          'TICKET_VIEWED' => Icons.visibility_outlined,
+          'STATUS_CHANGED' => Icons.sync_rounded,
+          'PROPERTIES_UPDATED' => Icons.tune_rounded,
+          'NOTE_ADDED' => Icons.sticky_note_2_outlined,
+          'REPLY_ADDED' || 'EMAIL_REPLY_SENT' => Icons.chat_bubble_outline_rounded,
+          'TEMPLATE_SENT' || 'TEMPLATE_DELETED' => Icons.send_outlined,
+          _ => Icons.schedule_rounded,
+        };
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
+      children: [
+        Row(
+          children: [
+            Expanded(child: _h('Activity Logs')),
+            const SizedBox(width: 8),
+            ProtoButton.outline('Download Logs', icon: Icons.download_rounded, small: true, onTap: _downloadLogs),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (_activityLogs.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 30),
+            child: Center(child: _t3('No activity logs found for this ticket.')),
+          ),
+        for (var i = 0; i < _activityLogs.length; i++)
+          Builder(builder: (_) {
+            final m = _activityLogs[i];
+            final action = '${m['action'] ?? ''}';
+            final color = palette[activityLogColor(action)] ?? AppColors.ink3;
+            final when = DateTime.tryParse('${m['timestamp'] ?? m['createdAt'] ?? ''}');
+            final isLast = i == _activityLogs.length - 1;
+            return IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Handle bar
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      margin: const EdgeInsets.symmetric(vertical: 10),
-                      decoration: BoxDecoration(
-                        color: AppColors.line,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+                  Column(children: [
+                    Container(
+                      width: 22,
+                      height: 22,
+                      margin: const EdgeInsets.only(top: 2),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(color: Colors.white, shape: BoxShape.circle, border: Border.all(color: color, width: 1.5)),
+                      child: Icon(iconOf(action), size: 13, color: color),
                     ),
-                  ),
-                  // Header
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 36,
-                          height: 36,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: color.withValues(alpha: 0.12),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(iconData, size: 18, color: color),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                action,
-                                style: AppText.poppins(size: 14, weight: FontWeight.w800, color: AppColors.ink),
-                              ),
-                              Text(
-                                time,
-                                style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink4),
-                              ),
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.close_rounded),
-                          color: AppColors.ink3,
-                          iconSize: 20,
-                        ),
-                      ],
-                    ),
-                  ),
-                  Divider(height: 1, color: AppColors.line),
-                  // Fields
+                    if (!isLast) Expanded(child: Container(width: 2, margin: const EdgeInsets.symmetric(vertical: 4), color: AppColors.line)),
+                  ]),
+                  const SizedBox(width: 12),
                   Expanded(
-                    child: ListView(
-                      controller: scrollCtrl,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      children: [
-                        if (fields.isEmpty)
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Text(
-                                'No additional details available.',
-                                style: AppText.poppins(size: 13, color: AppColors.ink3),
-                              ),
-                            ),
-                          )
-                        else
-                          ...fields.map((f) => Padding(
-                                padding: const EdgeInsets.only(bottom: 14),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      f.label,
-                                      style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Container(
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.surface,
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: AppColors.line),
-                                      ),
-                                      child: Text(
-                                        f.value,
-                                        style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              )),
-                      ],
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(activityLogTitle(action), style: AppText.sans(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
+                          const SizedBox(height: 3),
+                          Row(children: [
+                            Expanded(child: Text('${m['user'] ?? ''}', style: ProtoText.t3())),
+                            const SizedBox(width: 8),
+                            Text(when == null ? 'Invalid Date' : webDateTimeText(when), style: ProtoText.t3()),
+                          ]),
+                          for (final s in activityLogSections(m)) _ActivityLogSectionTile(section: s),
+                        ],
+                      ),
                     ),
                   ),
                 ],
               ),
             );
-          },
-        );
-      },
+          }),
+      ],
     );
   }
 
-  Widget _activity() {
-    // Each record now also carries the original raw map for the detail sheet.
-    final List<({String action, String actor, String time, String type, List<String> details, Map<String, dynamic>? raw})> logs =
-        _activityLogs.isNotEmpty
-            ? _activityLogs.map((m) {
-                final rawAction = (m['action'] ?? m['event'] ?? m['type'] ?? 'Activity Log').toString();
-                final actor = (m['user'] ?? m['actor'] ?? m['email'] ?? 'system').toString();
-                final timeStr = _formatDate(DateTime.tryParse((m['createdAt'] ?? m['time'] ?? m['timestamp'] ?? '').toString()));
-                final rawDesc = (m['description'] ?? '').toString();
+  // ---------------------------------------------------------------------------
+  // Tab 4: Ticket History
+  // ---------------------------------------------------------------------------
+  /// Ticket History's eye: that ticket's own details, on its Ticket Details
+  /// tab, as the web's "View Ticket Details" does.
+  void _openHistoryTicket(TicketDto t) {
+    if (t.id == widget.id) {
+      setState(() => _tab = 0);
+      return;
+    }
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => TicketDetailScreen(id: t.id, subject: t.subject, agent: t.agent, status: t.status, priority: t.priority),
+    ));
+  }
 
-                final actFormatted = switch (rawAction.toUpperCase()) {
-                  'TEMPLATE_SENT' => 'Template Sent',
-                  'NOTE_ADDED' => 'Note Added',
-                  'REPLY_ADDED' => 'Reply Added',
-                  'TICKET_VIEWED' => 'Ticket Viewed',
-                  'SLA_BREACHED' => 'SLA Breached',
-                  'FIRST_RESPONSE_BREACHED' => 'FIRST_RESPONSE_BREACHED',
-                  'TICKET_CREATED' => 'Ticket Created',
-                  _ => rawDesc.isNotEmpty ? rawDesc : rawAction,
-                };
-
-                final actLower = rawAction.toLowerCase();
-                final typeStr = actLower.contains('breach') || actLower.contains('error')
-                    ? 'danger'
-                    : (actLower.contains('reply') || actLower.contains('created')
-                        ? 'success'
-                        : (actLower.contains('template') ? 'template' : (actLower.contains('note') ? 'note' : 'info')));
-
-                final detailsList = actLower.contains('template')
-                    ? ['View Template Details']
-                    : (actLower.contains('note')
-                        ? ['View Note Details']
-                        : (actLower.contains('reply')
-                            ? ['View Reply Details']
-                            : (actLower.contains('sla') || actLower.contains('breach') ? ['View SLA Breach Details', 'View Details'] : ['View Details'])));
-                return (action: actFormatted, actor: actor, time: timeStr, type: typeStr, details: detailsList, raw: m);
-              }).toList()
-            : [
-                (
-                  action: 'Template Sent',
-                  actor: 'eshan@tunepath.com',
-                  time: '7/21/2026, 5:30:35 PM',
-                  type: 'template',
-                  details: ['View Template Details'],
-                  raw: null as Map<String, dynamic>?,
-                ),
-                (
-                  action: 'Note Added',
-                  actor: 'eshan@tunepath.com',
-                  time: '7/21/2026, 5:24:40 PM',
-                  type: 'note',
-                  details: ['View Note Details'],
-                  raw: null as Map<String, dynamic>?,
-                ),
-                (
-                  action: 'Reply Added',
-                  actor: 'eshan@tunepath.com',
-                  time: '7/21/2026, 5:21:28 PM',
-                  type: 'success',
-                  details: ['View Reply Details'],
-                  raw: null as Map<String, dynamic>?,
-                ),
-                (
-                  action: 'Reply Added',
-                  actor: 'eshan@tunepath.com',
-                  time: '7/21/2026, 5:20:39 PM',
-                  type: 'success',
-                  details: ['View Reply Details'],
-                  raw: null as Map<String, dynamic>?,
-                ),
-                (
-                  action: 'Ticket Viewed',
-                  actor: 'eshan@tunepath.com',
-                  time: '7/21/2026, 5:20:34 PM',
-                  type: 'info',
-                  details: ['View Details'],
-                  raw: null as Map<String, dynamic>?,
-                ),
-                (
-                  action: 'SLA Breached',
-                  actor: 'system',
-                  time: '7/21/2026, 5:13:02 PM',
-                  type: 'danger',
-                  details: ['View SLA Breach Details', 'View Details'],
-                  raw: null as Map<String, dynamic>?,
-                ),
-                (
-                  action: 'FIRST_RESPONSE_BREACHED',
-                  actor: 'system',
-                  time: '7/21/2026, 5:08:00 PM',
-                  type: 'danger',
-                  details: ['View Details'],
-                  raw: null as Map<String, dynamic>?,
-                ),
-              ];
+  Widget _history() {
+    // Newest first, as on the web.
+    final list = [..._customerTicketHistory]
+      ..sort((a, b) => (b.createdAt ?? DateTime(0)).compareTo(a.createdAt ?? DateTime(0)));
 
     return ListView(
       padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
       children: [
         Row(
           children: [
-            Text('Activity Logs', style: AppText.poppins(size: 15, weight: FontWeight.w800, color: AppColors.ink)),
-            const Spacer(),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            Expanded(child: _h('Ticket History (${list.length} tickets)')),
+            const SizedBox(width: 8),
+            ProtoButton.outline('Refresh', icon: Icons.refresh_rounded, small: true, onTap: _loadTicketHistory),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (list.isEmpty)
+          _t3('No previous tickets found for this customer')
+        else
+        _PCard(
+          padding: EdgeInsets.zero,
+          children: [
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SizedBox(
+                width: 800,
+                child: _tbl(
+                  const ['S.No.', 'Ticket ID', 'Department', 'Status', 'Priority', 'Assigned To', 'Description', 'Actions'],
+                  [
+                    for (final entry in list.asMap().entries)
+                      [
+                        _td('${entry.key + 1}'),
+                        Text(entry.value.id, style: _mono(11)),
+                        _td(entry.value.department.isEmpty ? 'N/A' : entry.value.department),
+                        // A status longer than its cell shrinks to fit instead of
+                        // running into Priority.
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: ProtoPill(entry.value.status, pal: _tStatusPal(entry.value.status))),
+                        ),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: ProtoPill(entry.value.priority, pal: _tPriorityPal(entry.value.priority))),
+                        ),
+                        _td(entry.value.agent.isEmpty ? 'N/A' : entry.value.agent),
+                        _td(entry.value.description.isNotEmpty ? entry.value.description : entry.value.subject),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          // "View Ticket Details": opens that ticket.
+                          child: _IBtn(Icons.visibility_outlined, tooltip: 'View Ticket Details', onTap: () => _openHistoryTicket(entry.value)),
+                        ),
+                      ],
+                  ],
+                  widths: const {
+                    0: FixedColumnWidth(48),
+                    1: FixedColumnWidth(78),
+                    2: FixedColumnWidth(96),
+                    // Wide enough for "Awaiting Customer Response".
+                    3: FixedColumnWidth(190),
+                    4: FixedColumnWidth(84),
+                    5: FixedColumnWidth(96),
+                    6: FlexColumnWidth(),
+                    7: FixedColumnWidth(60),
+                  },
+                ),
               ),
-              icon: const Icon(Icons.download_rounded, size: 16),
-              label: Text('Download Logs', style: AppText.poppins(size: 12, weight: FontWeight.w700)),
-              onPressed: () => _snack('Downloading activity logs…'),
             ),
           ],
         ),
-        const SizedBox(height: 16),
-        ...logs.asMap().entries.map((entry) {
-          final i = entry.key;
-          final log = entry.value;
-          final color = switch (log.type) {
-            'danger' => Colors.red,
-            'success' => AppColors.evaGreenDeep,
-            'note' => const Color(0xFF0EA5E9),
-            'template' => AppColors.info,
-            _ => AppColors.ink,
-          };
-          final iconData = switch (log.type) {
-            'danger' => Icons.access_time_rounded,
-            'success' => Icons.chat_bubble_outline_rounded,
-            'note' => Icons.note_add_outlined,
-            'template' => Icons.send_rounded,
-            _ => Icons.visibility_outlined,
-          };
+        const SizedBox(height: 12),
+        _t3('1-${list.length} of ${list.length} tickets'),
+      ],
+    );
+  }
 
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Column(
-                children: [
-                  Container(
-                    width: 22,
-                    height: 22,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: color.withValues(alpha: 0.12), shape: BoxShape.circle),
-                    child: Icon(iconData, size: 13, color: color),
-                  ),
-                  if (i != logs.length - 1) Container(width: 2, height: 60, color: AppColors.line),
-                ],
+  // ---------------------------------------------------------------------------
+  // Tab 5: Call Logs
+  // ---------------------------------------------------------------------------
+  Widget _callLogs() {
+    return ListView(
+      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
+      children: [
+        ProtoEmptyState(
+          icon: Icons.call_outlined,
+          title: 'No call logs found for ticket: ${widget.id}',
+          subtitle: '(Only showing calls specifically for this ticket)',
+          action: ProtoButton('Call Customer', icon: Icons.call_outlined, small: true, onTap: _makeCall),
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Ticket Notes: the web's note types (Text, Audio, Image, Video, Document)
+// ---------------------------------------------------------------------------
+
+/// "Select Note Type:" and the input for it. Files upload straight away (to
+/// /filehandler/upload/chat) and can be removed again before the note is
+/// added; switching type with unsaved content asks first.
+class _TicketNoteComposer extends StatefulWidget {
+  final bool busy;
+  final Future<bool> Function(Map<String, dynamic> note) onSubmit;
+  const _TicketNoteComposer({required this.busy, required this.onSubmit});
+
+  @override
+  State<_TicketNoteComposer> createState() => _TicketNoteComposerState();
+}
+
+class _TicketNoteComposerState extends State<_TicketNoteComposer> {
+  String _type = 'text';
+  final _text = TextEditingController();
+  String _audioOption = 'record';
+  final AudioRecorder _recorder = AudioRecorder();
+  bool _recording = false;
+  int _seconds = 0;
+  Timer? _timer;
+  String? _recordedPath;
+  bool _uploading = false;
+  bool _saving = false;
+  String? _url;
+  String? _fileName;
+  int? _fileSize;
+
+  bool get _hasContent => _text.text.trim().isNotEmpty || _recordedPath != null || _url != null || _recording;
+  String get _typeLabel => '${_type[0].toUpperCase()}${_type.substring(1)}';
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _recorder.dispose();
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _clear() {
+    _text.clear();
+    _recordedPath = null;
+    _url = null;
+    _fileName = null;
+    _fileSize = null;
+    _seconds = 0;
+  }
+
+  Future<void> _switchType(String type) async {
+    if (type == _type) return;
+    if (_hasContent) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('Clear Current Data?', style: AppText.sans(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
+          content: Text('You have unsaved content. Switching the note type will clear it. Do you want to continue?',
+              style: AppText.sans(size: 13.5, weight: FontWeight.w500, color: AppColors.ink2)),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text('Yes, Clear Data', style: AppText.sans(size: 13.5, weight: FontWeight.w800, color: AppColors.danger)),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    if (_recording) await _stopRecording(keep: false);
+    if (!mounted) return;
+    setState(() {
+      _type = type;
+      _clear();
+    });
+  }
+
+  Future<void> _pickFile() async {
+    final rule = kTicketNoteFileRules[_type];
+    if (rule == null) return;
+    final repo = AppScope.of(context).ticketing;
+    try {
+      final res = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: rule.extensions);
+      final f = res?.files.firstOrNull;
+      if (f == null || !mounted) return;
+      final error = ticketNoteFileError(_type, f.name, f.size);
+      if (error != null) {
+        appToast(context, error, isError: true);
+        return;
+      }
+      setState(() {
+        _uploading = true;
+        _fileName = f.name;
+        _fileSize = f.size;
+        _url = null;
+      });
+      final bytes = f.bytes ?? await File(f.path!).readAsBytes();
+      final url = await repo.uploadNoteFile(bytes, f.name);
+      if (!mounted) return;
+      setState(() {
+        _url = url;
+        _uploading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _uploading = false;
+        _fileName = null;
+        _fileSize = null;
+      });
+      appToast(context, 'File upload failed. Please try again.', isError: true);
+    }
+  }
+
+  Future<void> _startRecording() async {
+    try {
+      if (!await ensureMicPermission(context, _recorder)) return;
+      final dir = await getTemporaryDirectory();
+      final path = '${dir.path}/audio-note-${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc), path: path);
+      if (!mounted) return;
+      setState(() {
+        _recording = true;
+        _seconds = 0;
+        _recordedPath = null;
+      });
+      _timer?.cancel();
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() => _seconds++);
+      });
+    } catch (_) {
+      if (mounted) appToast(context, 'Could not start recording', isError: true);
+    }
+  }
+
+  Future<void> _stopRecording({bool keep = true}) async {
+    _timer?.cancel();
+    try {
+      final path = await _recorder.stop();
+      if (!mounted) return;
+      setState(() {
+        _recording = false;
+        _recordedPath = keep ? path : null;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _recording = false);
+    }
+  }
+
+  String get _mime {
+    final ext = (_fileName ?? '').split('.').last.toLowerCase();
+    return '${_type == 'document' ? 'application' : _type}/$ext';
+  }
+
+  Future<void> _submit() async {
+    Map<String, dynamic> note;
+    if (_type == 'text') {
+      if (_text.text.trim().isEmpty) {
+        appToast(context, 'Please enter a note', isError: true);
+        return;
+      }
+      note = ticketNoteBody('text', text: _text.text);
+    } else if (_type == 'audio' && _audioOption == 'record') {
+      if (_recordedPath == null) {
+        appToast(context, 'Please record audio first', isError: true);
+        return;
+      }
+      final repo = AppScope.of(context).ticketing;
+      setState(() => _saving = true);
+      try {
+        final bytes = await File(_recordedPath!).readAsBytes();
+        final url = await repo.uploadNoteFile(bytes, 'audio-note-${DateTime.now().millisecondsSinceEpoch}.m4a');
+        note = ticketNoteBody('audio', url: url, recorded: true);
+      } catch (_) {
+        if (mounted) {
+          setState(() => _saving = false);
+          appToast(context, 'Audio upload failed. Please try again.', isError: true);
+        }
+        return;
+      }
+    } else {
+      if (_url == null) {
+        appToast(context, 'Please upload a file first', isError: true);
+        return;
+      }
+      note = ticketNoteBody(_type, url: _url, fileName: _fileName, size: _fileSize, mime: _mime);
+    }
+    setState(() => _saving = true);
+    final ok = await widget.onSubmit(note);
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (ok) _clear();
+    });
+  }
+
+  Widget _uploadZone() {
+    final rule = kTicketNoteFileRules[_type]!;
+    if (_uploading) {
+      return _DropZone(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(color: AppColors.evaGreen, strokeWidth: 2)),
+          const SizedBox(height: 6),
+          Text('Uploading ${_fileName ?? 'file'}...', style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
+        ]),
+      );
+    }
+    if (_url != null) {
+      return Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5FBEE),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.evaGreen, width: 1.5),
+        ),
+        child: Row(children: [
+          const Icon(Icons.insert_drive_file_outlined, color: AppColors.ink, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(_fileName ?? 'Uploaded file', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.ink)),
+              if (_fileSize != null) _t3('${(_fileSize! / (1024 * 1024)).toStringAsFixed(2)} MB'),
+            ]),
+          ),
+          // Remove the attachment before adding the note.
+          _IBtn(Icons.close_rounded, tooltip: 'Remove', onTap: () => setState(() {
+            _url = null;
+            _fileName = null;
+            _fileSize = null;
+          })),
+        ]),
+      );
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      _DropZone(
+        onTap: _pickFile,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.cloud_upload_outlined, color: AppColors.ink3, size: 22),
+          const SizedBox(height: 6),
+          Text('Upload $_typeLabel', style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
+        ]),
+      ),
+      const SizedBox(height: 6),
+      _t3('Accepted: ${rule.extensions.map((e) => e.toUpperCase()).join(', ')} (max ${rule.maxMb}MB)'),
+    ]);
+  }
+
+  Widget _input() {
+    if (_type == 'text') {
+      return TextField(
+        controller: _text,
+        minLines: 3,
+        maxLines: 4,
+        maxLength: kTicketTextNoteMax,
+        style: _inputText,
+        onChanged: (_) => setState(() {}),
+        decoration: _inputDeco('Add a note about this ticket'),
+      );
+    }
+    if (_type != 'audio') return _uploadZone();
+    String mmss(int s) => '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 10, children: [
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        ProtoChip(label: 'Record Audio', icon: Icons.mic_none_rounded, selected: _audioOption == 'record', onTap: _recording ? null : () => setState(() => _audioOption = 'record')),
+        ProtoChip(label: 'Upload Audio File', icon: Icons.upload_rounded, selected: _audioOption == 'upload', onTap: _recording ? null : () => setState(() => _audioOption = 'upload')),
+      ]),
+      if (_audioOption == 'upload')
+        _uploadZone()
+      else if (_recording)
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+          decoration: BoxDecoration(color: AppColors.dangerBg, borderRadius: BorderRadius.circular(14)),
+          child: Row(children: [
+            const Icon(Icons.fiber_manual_record, color: AppColors.danger, size: 14),
+            const SizedBox(width: 6),
+            Expanded(child: Text('Recording... ${mmss(_seconds)}', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.danger))),
+            ProtoButton.danger('Stop Recording', icon: Icons.stop_rounded, small: true, onTap: _stopRecording),
+          ]),
+        )
+      else if (_recordedPath != null)
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF5FBEE),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.evaGreen, width: 1.5),
+          ),
+          child: Row(children: [
+            const Icon(Icons.graphic_eq_rounded, color: AppColors.evaGreen, size: 22),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Audio recorded (${mmss(_seconds)})', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.ink))),
+            _IBtn(Icons.close_rounded, tooltip: 'Remove', onTap: () => setState(() {
+              _recordedPath = null;
+              _seconds = 0;
+            })),
+          ]),
+        )
+      else
+        ProtoButton.outline('Start Recording', icon: Icons.mic_none_rounded, block: true, onTap: _startRecording),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = widget.busy || _saving || _uploading;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 12, children: [
+      _t3('Select Note Type:'),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final t in kTicketNoteTypes)
+          ProtoChip(label: '${t[0].toUpperCase()}${t.substring(1)}', selected: _type == t, onTap: () => _switchType(t)),
+      ]),
+      _input(),
+      ProtoButton(
+        busy ? 'Adding Note...' : 'Add $_typeLabel Note',
+        block: true,
+        busy: busy,
+        onTap: busy || _recording ? null : _submit,
+      ),
+    ]);
+  }
+}
+
+/// A note in Notes History, drawn by type as on the web: text, an audio
+/// player, image thumbnails, videos and document cards.
+class _TicketNoteContent extends StatefulWidget {
+  final Map<String, dynamic> note;
+  const _TicketNoteContent({required this.note});
+
+  @override
+  State<_TicketNoteContent> createState() => _TicketNoteContentState();
+}
+
+class _TicketNoteContentState extends State<_TicketNoteContent> {
+  AudioPlayer? _player;
+  bool _playing = false;
+
+  @override
+  void dispose() {
+    _player?.dispose();
+    super.dispose();
+  }
+
+  List<Map<String, dynamic>> get _media => [
+        for (final m in (widget.note['mediaData'] is List ? widget.note['mediaData'] as List : const []))
+          if (m is Map) m.cast<String, dynamic>(),
+      ];
+
+  Future<void> _toggleAudio(String url) async {
+    try {
+      if (_playing) {
+        await _player?.pause();
+        if (mounted) setState(() => _playing = false);
+        return;
+      }
+      if (_player == null) {
+        _player = AudioPlayer();
+        _player!.onPlayerComplete.listen((_) {
+          if (mounted) setState(() => _playing = false);
+        });
+      }
+      await _player!.play(UrlSource(url));
+      if (mounted) setState(() => _playing = true);
+    } catch (_) {
+      if (mounted) appToast(context, 'Could not play this audio', isError: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final n = widget.note;
+    final type = (n['type'] ?? 'text').toString().toLowerCase();
+    final media = _media;
+    switch (type) {
+      case 'audio':
+        final url = (n['audioData'] ?? (media.isNotEmpty ? media.first['url'] : null) ?? '').toString();
+        return Row(children: [
+          ProtoButton.outline(
+            _playing ? 'Pause Audio' : 'Play Audio',
+            icon: _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            small: true,
+            onTap: url.isEmpty ? null : () => _toggleAudio(url),
+          ),
+          const SizedBox(width: 8),
+          ProtoPill(n['audioSource'] == 'record' ? 'Recorded' : 'Uploaded', pal: ProtoPal.grey),
+        ]);
+      case 'image':
+        return Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final m in media)
+            GestureDetector(
+              onTap: () => openMedia(context, '${m['url'] ?? ''}', kind: MediaKind.image, fileName: '${m['name'] ?? ''}'),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.network('${m['url'] ?? ''}', width: 100, height: 75, fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(width: 100, height: 75, color: AppColors.surface2, child: const Icon(Icons.broken_image_outlined, color: AppColors.ink3))),
               ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 20),
-                  child: Column(
+            ),
+        ]);
+      case 'video':
+        return Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final m in media)
+            GestureDetector(
+              onTap: () => openMedia(context, '${m['url'] ?? ''}', kind: MediaKind.video, fileName: '${m['name'] ?? ''}'),
+              child: Container(
+                width: 200,
+                height: 112,
+                decoration: BoxDecoration(color: AppColors.ink, borderRadius: BorderRadius.circular(10)),
+                child: Stack(alignment: Alignment.center, children: [
+                  const Icon(Icons.play_circle_fill_rounded, color: Colors.white, size: 38),
+                  Positioned(
+                    left: 8,
+                    right: 8,
+                    bottom: 6,
+                    child: Text('${m['name'] ?? 'Video'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 11, weight: FontWeight.w600, color: Colors.white)),
+                  ),
+                ]),
+              ),
+            ),
+        ]);
+      case 'document':
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 6, children: [
+          for (final m in media)
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+              decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(12)),
+              child: Row(children: [
+                const Icon(Icons.description_outlined, size: 20, color: AppColors.ink2),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${m['name'] ?? 'Document'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
+                    if (m['size'] is num) _t3('${((m['size'] as num) / (1024 * 1024)).toStringAsFixed(2)} MB'),
+                  ]),
+                ),
+                TextButton(
+                  onPressed: () => downloadMedia(context, '${m['url'] ?? ''}', fileName: '${m['name'] ?? ''}'),
+                  child: Text('Download', style: AppText.sans(size: 12.5, weight: FontWeight.w800, color: AppColors.evaGreenDark)),
+                ),
+              ]),
+            ),
+        ]);
+      default:
+        return Text(
+          (n['content'] ?? n['text'] ?? n['note'] ?? '').toString(),
+          style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink, height: 1.4),
+        );
+    }
+  }
+}
+
+/// One "View … Details" line of an activity log: tap to open or close its
+/// table or label/value lines, as the web's collapse does.
+class _ActivityLogSectionTile extends StatefulWidget {
+  final ActivityLogSection section;
+  const _ActivityLogSectionTile({required this.section});
+
+  @override
+  State<_ActivityLogSectionTile> createState() => _ActivityLogSectionTileState();
+}
+
+class _ActivityLogSectionTileState extends State<_ActivityLogSectionTile> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.section;
+    final cell = AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink2);
+    final head = AppText.sans(size: 12, weight: FontWeight.w800, color: AppColors.ink);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: () => setState(() => _open = !_open),
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            child: Row(children: [
+              AnimatedRotation(
+                turns: _open ? 0.25 : 0,
+                duration: const Duration(milliseconds: 180),
+                child: const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.ink2),
+              ),
+              const SizedBox(width: 6),
+              Flexible(child: Text(s.label, style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: AppColors.ink))),
+            ]),
+          ),
+        ),
+        if (_open)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(left: 6, bottom: 4),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.line2)),
+            child: s.tableHead != null
+                ? SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Table(
+                      defaultColumnWidth: const IntrinsicColumnWidth(),
+                      border: TableBorder(horizontalInside: BorderSide(color: AppColors.line2)),
+                      children: [
+                        TableRow(children: [for (final h in s.tableHead!) Padding(padding: const EdgeInsets.fromLTRB(0, 4, 16, 6), child: Text(h, style: head))]),
+                        for (final r in s.rows)
+                          TableRow(children: [for (final c in r) Padding(padding: const EdgeInsets.fromLTRB(0, 6, 16, 6), child: Text(c, style: cell))]),
+                      ],
+                    ),
+                  )
+                : Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(log.action, style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink)),
-                          ),
-                          Text(log.time, style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink4)),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(log.actor, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-                      const SizedBox(height: 6),
-                      for (final det in log.details)
+                      for (final r in s.rows)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 3),
-                          child: GestureDetector(
-                            onTap: () => _showActivityLogDetails(log.action, log.actor, log.time, log.type, log.raw),
-                            child: Text('> $det', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Text.rich(TextSpan(children: [
+                            TextSpan(text: r[0], style: head),
+                            if (r.length > 1 && r[1].isNotEmpty) TextSpan(text: ' ${r[1]}', style: cell),
+                          ])),
                         ),
                     ],
                   ),
-                ),
-              ),
-            ],
-          );
-        }),
-      ],
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // Tab 3: Ticket History
-  // ---------------------------------------------------------------------------
-  Widget _history() {
-    final list = _customerTicketHistory.isNotEmpty
-        ? _customerTicketHistory
-        : [
-            TicketDto(
-              dbId: widget.id,
-              id: widget.id.isEmpty ? 'TK004' : widget.id,
-              customer: _customer.isEmpty ? 'SANGEETHA' : _customer,
-              mobile: _mobile.isEmpty ? '919944446953' : _mobile,
-              agent: _agent.isEmpty ? 'Madhan' : _agent,
-              department: _department.isEmpty ? 'OH' : _department,
-              subject: _subject.isEmpty ? 'www' : _subject,
-              priority: _priority.isEmpty ? 'Low' : _priority,
-              status: _status.isEmpty ? 'Pending' : _status,
-              createdAt: _createdAt,
-            ),
-          ];
-
-    return ListView(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 24),
-      children: [
-        Row(
-          children: [
-            Text('Ticket History (${list.length} tickets)', style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink)),
-            const Spacer(),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              ),
-              icon: const Icon(Icons.refresh_rounded, size: 16, color: AppColors.ink),
-              label: Text('Refresh', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink)),
-              onPressed: _loadTicketHistory,
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: DataTable(
-            headingRowColor: WidgetStateProperty.all(AppColors.surface2),
-            columnSpacing: 14,
-            columns: [
-              DataColumn(label: Text('S.No.', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-              DataColumn(label: Text('Ticket ID', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-              DataColumn(label: Text('Department', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-              DataColumn(label: Text('Status', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-              DataColumn(label: Text('Priority', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-              DataColumn(label: Text('Assigned To', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-              DataColumn(label: Text('Description', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-              DataColumn(label: Text('Actions', style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink))),
-            ],
-            rows: list.asMap().entries.map((entry) {
-              final idx = entry.key;
-              final t = entry.value;
-              return DataRow(cells: [
-                DataCell(Text('${idx + 1}', style: AppText.poppins(size: 12, weight: FontWeight.w600))),
-                DataCell(
-                  Text(
-                    t.id,
-                    style: AppText.poppins(size: 12.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-                  ),
-                ),
-                DataCell(Text(t.department.isEmpty ? 'OH' : t.department, style: AppText.poppins(size: 12, weight: FontWeight.w600))),
-                DataCell(
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(color: const Color(0xFFFFFBEB), borderRadius: BorderRadius.circular(12)),
-                    child: Text(t.status, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: const Color(0xFFD97706))),
-                  ),
-                ),
-                DataCell(
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(12)),
-                    child: Text(t.priority, style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
-                  ),
-                ),
-                DataCell(Text(t.agent.isEmpty ? 'Madhan' : t.agent, style: AppText.poppins(size: 12, weight: FontWeight.w600))),
-                DataCell(Text(t.subject.isEmpty ? 'www' : t.subject, style: AppText.poppins(size: 12, weight: FontWeight.w500))),
-                DataCell(
-                  IconButton(
-                    icon: const Icon(Icons.visibility, size: 18, color: AppColors.info),
-                    onPressed: () => _loadTicketDetails(),
-                  ),
-                ),
-              ]);
-            }).toList(),
           ),
-        ),
-        const SizedBox(height: 12),
-        Align(
-          alignment: Alignment.centerRight,
-          child: Text('1-${list.length} of ${list.length} tickets', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink4)),
-        ),
       ],
     );
   }
+}
 
-  // ---------------------------------------------------------------------------
-  // Tab 4: Call Logs
-  // ---------------------------------------------------------------------------
-  Widget _callLogs() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.call_outlined, size: 48, color: AppColors.ink4),
-            const SizedBox(height: 14),
-            Text('No call logs found for ticket: ${widget.id}', textAlign: TextAlign.center, style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 6),
-            Text('(Only showing calls specifically for this ticket)', textAlign: TextAlign.center, style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
-            const SizedBox(height: 20),
-            DecoratedBox(
-              decoration: BoxDecoration(color: AppColors.evaGreen, borderRadius: BorderRadius.circular(12)),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: _makeCall,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.call_rounded, size: 18, color: Colors.white),
-                        const SizedBox(width: 8),
-                        Text('Call Customer', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+/// The web's Reschedule History rows from the appointment's
+/// `rescheduleHistory`: (description, DD/MM/YYYY, hh:mm am).
+List<(String, String, String)> rescheduleHistoryRows(Object? raw) {
+  if (raw is! List) return const [];
+  String two(int n) => n.toString().padLeft(2, '0');
+  final out = <(String, String, String)>[];
+  for (final e in raw) {
+    if (e is! Map) continue;
+    final desc = (e['description'] ?? e['reason'] ?? '').toString().trim();
+    final ts = (e['timestamp'] ?? e['updatedAt'] ?? e['createdAt'] ?? '').toString().trim();
+    final d = DateTime.tryParse(ts)?.toLocal();
+    var date = '-', time = '-';
+    if (d != null) {
+      date = '${two(d.day)}/${two(d.month)}/${d.year}';
+      final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
+      time = '${two(h)}:${two(d.minute)} ${d.hour < 12 ? 'am' : 'pm'}';
+    }
+    out.add((desc.isEmpty ? '-' : desc, date, time));
   }
+  return out;
+}
+
+/// `DD/MM/YYYY hh:mm AM`, as the web shows appointment times
+/// (for example 18/12/2026 01:20 PM).
+String appointmentDateTime12h(DateTime d) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
+  return '${two(d.day)}/${two(d.month)}/${d.year} ${two(h)}:${two(d.minute)} ${d.hour < 12 ? 'AM' : 'PM'}';
 }

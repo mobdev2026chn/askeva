@@ -20,7 +20,7 @@ class _FakeClient extends ApiClient {
   ];
 
   @override
-  Future<dynamic> get(String path, {Map<String, dynamic>? query, bool auth = true}) async {
+  Future<dynamic> get(String path, {Map<String, dynamic>? query, bool auth = true, bool webHeaders = false}) async {
     calls.add(path);
     if (path == '/commerce/catalogs') return {'data': catalogs};
     if (path.startsWith('/commerce/products/m')) {

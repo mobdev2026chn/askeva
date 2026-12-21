@@ -7,8 +7,8 @@ import '../api/app_scope.dart';
 import '../api/local_notification_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
-import '../widgets/common.dart';
 import '../widgets/dashboard_sheets.dart';
+import '../widgets/proto_ui.dart';
 import '../widgets/settings_extra.dart'; // For SettingsSubScaffold
 import '../widgets/skeleton.dart';
 
@@ -224,38 +224,32 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
 
   Widget _permissionWarningCard() {
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF3E0),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFFFB74D)),
+        color: const Color(0xFFFBF1D8),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFF3DFA8)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: const BoxDecoration(
-                  color: Color(0xFFFFE0B2),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.notifications_off_rounded, size: 18, color: Color(0xFFE65100)),
-              ),
-              const SizedBox(width: 10),
+              const ProtoTile(Icons.notifications_off_outlined, size: 40, pal: (Colors.white, Color(0xFF7A5304))),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       'Notification Permission Blocked',
-                      style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: const Color(0xFFE65100)),
+                      style: AppText.sans(size: 14, weight: FontWeight.w800, color: const Color(0xFF7A5304)),
                     ),
+                    const SizedBox(height: 2),
                     Text(
                       'Notifications are disabled in your phone settings.',
-                      style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: const Color(0xFFBF360C)),
+                      style: AppText.sans(size: 11.5, weight: FontWeight.w500, color: const Color(0xFF7A5304)),
                     ),
                   ],
                 ),
@@ -263,25 +257,15 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
             ],
           ),
           const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: () async {
-                await openAppSettings();
-                _checkPermissionStatus();
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFE65100),
-                elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(vertical: 10),
-              ),
-              icon: const Icon(Icons.settings_outlined, size: 16, color: Colors.white),
-              label: Text(
-                'Unblock in Phone Settings',
-                style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: Colors.white),
-              ),
-            ),
+          ProtoButton(
+            'Unblock in Phone Settings',
+            icon: Icons.settings_outlined,
+            small: true,
+            block: true,
+            onTap: () async {
+              await openAppSettings();
+              _checkPermissionStatus();
+            },
           ),
         ],
       ),
@@ -295,11 +279,12 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
       body: _loading
           ? const SkeletonList(itemCount: 6, avatarSize: 36, padding: EdgeInsets.only(top: 18))
           : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 18, 16, 30),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
               children: [
                 if (_permissionBlocked) _permissionWarningCard(),
-                AppCard(
-                  padding: EdgeInsets.zero,
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  decoration: _card,
                   child: Column(
                     children: [
                       _row(
@@ -327,35 +312,36 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                     ],
                   ),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 14),
                 Text(
                   'NOTIFICATION ALERT MODE',
-                  style: AppText.poppins(size: 11.5, weight: FontWeight.w800, color: AppColors.ink4),
+                  style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink3, letterSpacing: 0.5),
                 ),
-                const SizedBox(height: 10),
-                AppCard(
-                  padding: const EdgeInsets.all(12),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: _card,
                   child: Column(
                     children: [
                       _soundModeTile(
                         mode: 'sound',
                         title: 'Sound',
                         subtitle: 'Play alert sound and chime',
-                        icon: Icons.notifications_active_outlined,
+                        icon: Icons.volume_up_outlined,
                       ),
-                      const Divider(height: 1, color: AppColors.line),
+                      const SizedBox(height: 10),
                       _soundModeTile(
                         mode: 'vibrate',
                         title: 'Vibrate',
                         subtitle: 'Vibrate device without alert sound',
-                        icon: Icons.vibration_rounded,
+                        icon: Icons.smartphone_rounded,
                       ),
-                      const Divider(height: 1, color: AppColors.line),
+                      const SizedBox(height: 10),
                       _soundModeTile(
                         mode: 'silent',
                         title: 'Silent',
                         subtitle: 'Silent banner alert without sound or vibration',
-                        icon: Icons.notifications_off_outlined,
+                        icon: Icons.volume_off_outlined,
                       ),
                     ],
                   ),
@@ -365,6 +351,14 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
     );
   }
 
+  static const _card = BoxDecoration(
+    color: Colors.white,
+    borderRadius: BorderRadius.all(Radius.circular(20)),
+    border: Border.fromBorderSide(BorderSide(color: Color(0xFFE9EFE6))),
+    boxShadow: [BoxShadow(color: Color(0x0A15231A), blurRadius: 2, offset: Offset(0, 1))],
+  );
+
+  /// `.opt`: a bordered option with a radio, an icon, a title and a hint.
   Widget _soundModeTile({
     required String mode,
     required String title,
@@ -372,37 +366,47 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
     required IconData icon,
   }) {
     final isSelected = _soundMode == mode;
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    return GestureDetector(
       onTap: () => _saveSoundMode(mode),
-      leading: Container(
-        width: 36,
-        height: 36,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: isSelected ? AppColors.evaGreen50 : AppColors.surface2,
-          shape: BoxShape.circle,
+          color: isSelected ? const Color(0xFFF5FBEE) : Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: isSelected ? AppColors.evaGreen : AppColors.line, width: 1.5),
+          boxShadow: isSelected ? const [BoxShadow(color: Color(0x2456C221), spreadRadius: 3)] : null,
         ),
-        child: Icon(
-          icon,
-          size: 18,
-          color: isSelected ? AppColors.evaGreenDeep : AppColors.ink3,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 20,
+              height: 20,
+              margin: const EdgeInsets.only(top: 2),
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: isSelected ? AppColors.evaGreen : const Color(0xFFC9C4B5), width: 2),
+              ),
+              child: isSelected ? const DecoratedBox(decoration: BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle)) : null,
+            ),
+            const SizedBox(width: 12),
+            Padding(padding: const EdgeInsets.only(top: 1), child: Icon(icon, size: 18, color: AppColors.ink)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: ProtoText.t3()),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
-      title: Text(
-        title,
-        style: AppText.poppins(
-          size: 14,
-          weight: isSelected ? FontWeight.w800 : FontWeight.w600,
-          color: isSelected ? AppColors.ink : AppColors.ink2,
-        ),
-      ),
-      subtitle: Text(
-        subtitle,
-        style: AppText.poppins(size: 11.5, color: AppColors.ink4),
-      ),
-      trailing: isSelected
-          ? const Icon(Icons.check_circle_rounded, size: 20, color: AppColors.evaGreen)
-          : const Icon(Icons.radio_button_unchecked_rounded, size: 20, color: AppColors.ink4),
     );
   }
 
@@ -416,36 +420,25 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
   }) {
     return Container(
       decoration: BoxDecoration(
-        border: first ? null : const Border(top: BorderSide(color: AppColors.surface3)),
+        border: first ? null : const Border(top: BorderSide(color: AppColors.line2)),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
         children: [
-          TintIcon(icon: icon),
-          const SizedBox(width: 14),
+          ProtoTile(icon, size: 40),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  title,
-                  style: AppText.poppins(size: 14.5, weight: FontWeight.w800, color: AppColors.ink),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  subtitle,
-                  style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink4),
-                ),
+                Text(title, style: AppText.sans(size: 14, weight: FontWeight.w800, color: AppColors.ink)),
+                const SizedBox(height: 2),
+                Text(subtitle, style: ProtoText.t3()),
               ],
             ),
           ),
-          Switch.adaptive(
-            value: value,
-            onChanged: onChanged,
-            activeColor: Colors.white,
-            activeTrackColor: AppColors.evaGreen,
-            inactiveTrackColor: AppColors.surface3,
-          ),
+          const SizedBox(width: 12),
+          ProtoSwitch(value: value, onChanged: onChanged),
         ],
       ),
     );

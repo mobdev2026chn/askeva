@@ -4,6 +4,33 @@ import 'api_client.dart';
 import 'dto.dart';
 import 'session.dart';
 
+/// The web Notifications page's rules, so both show the same lists and counts.
+///
+/// Who sees what: the account owner ("client") and admins see every
+/// notification; anyone else only those addressed to them (`agentEmail`).
+List<NotificationDto> notificationsPageScope(List<NotificationDto> all, {String? role, String? email}) {
+  final r = (role ?? '').trim().toLowerCase();
+  final me = (email ?? '').trim().toLowerCase();
+  if (r.isEmpty || r == 'client' || r == 'admin' || me.isEmpty) return all;
+  return all.where((n) => (n.data['agentEmail'] ?? '').toString().trim().toLowerCase() == me).toList();
+}
+
+/// The web's tabs by `type`: 0 All Notifications, 1 Tickets, 2 Leads, 3 Appointments.
+bool notificationInTab(NotificationDto n, int tab) {
+  final t = n.type.toLowerCase();
+  return switch (tab) {
+    1 => t.contains('ticket'),
+    2 => t.contains('lead'),
+    3 => t.contains('appointment'),
+    _ => true,
+  };
+}
+
+/// A tab's badge, as on the web: how many of its notifications are unread.
+/// The status and date filters don't change it.
+int notificationTabBadge(List<NotificationDto> scoped, int tab) =>
+    scoped.where((n) => !n.isRead && notificationInTab(n, tab)).length;
+
 class NotificationsRepository {
   final ApiClient client;
   final Session session;

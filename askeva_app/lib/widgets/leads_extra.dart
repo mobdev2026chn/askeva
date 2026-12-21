@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'dart:async';
@@ -12,11 +13,21 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api/agents_repository.dart';
 import '../api/app_scope.dart';
 import '../api/dto.dart';
+import '../api/lead_activity.dart';
+import '../api/lead_custom_fields.dart';
+import '../api/lead_reminder_request.dart';
+import '../api/lead_reminder_status.dart';
+import '../api/note_upload_rules.dart';
+import '../api/notes_order.dart';
 import '../data/models.dart';
+import '../screens/conversation_screen.dart' show VoiceMessagePlayer;
 import '../shell/app_nav.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'common.dart';
+import 'note_media_preview.dart';
+import 'media_viewer.dart' show openMedia, MediaKind, downloadMedia, kSampleContactsCsvUrl;
+import 'proto_ui.dart';
 import 'dashboard_sheets.dart' show showAppSheet, appToast;
 import 'skeleton.dart';
 
@@ -130,8 +141,15 @@ const Object _u = Object();
 // Shared sheet primitives
 // ---------------------------------------------------------------------------
 
-Widget sheetScaffold(BuildContext context, {required String title, required IconData icon, required Widget body, Widget? footer}) {
-  return SafeArea(
+/// The new UI's bottom-sheet head (`.bs-head`): the title in the heading font
+/// and a square close button. [icon] is kept for callers; the new design
+/// shows no icon in sheet heads.
+///
+/// [fullBleed] lets the sheet use the full width of [showAppSheet] (whose
+/// own 20px side padding would otherwise add to the body's), so header and
+/// body sit 20px from the edges like the prototype.
+Widget sheetScaffold(BuildContext context, {required String title, required IconData icon, required Widget body, Widget? footer, bool fullBleed = false}) {
+  final content = SafeArea(
     top: false,
     bottom: true,
     child: Padding(
@@ -140,12 +158,16 @@ Widget sheetScaffold(BuildContext context, {required String title, required Icon
         mainAxisSize: MainAxisSize.min,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 16, 8),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
             child: Row(children: [
-              Container(width: 34, height: 34, alignment: Alignment.center, decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(10)), child: Icon(icon, size: 18, color: AppColors.evaGreenDeep)),
-              const SizedBox(width: 11),
-              Expanded(child: Text(title, style: AppText.poppins(size: 17, weight: FontWeight.w800, color: AppColors.ink))),
-              InkWell(onTap: () => Navigator.of(context).maybePop(), borderRadius: BorderRadius.circular(10), child: Container(width: 32, height: 32, alignment: Alignment.center, decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(10)), child: const Icon(Icons.close_rounded, size: 18, color: AppColors.ink2))),
+              Expanded(
+                child: Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.display(size: 20, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+              ),
+              const SizedBox(width: 10),
+              ProtoIconButton(Icons.close_rounded, tooltip: 'Close', onTap: () => Navigator.of(context).maybePop()),
             ]),
           ),
           Flexible(child: body),
@@ -157,9 +179,50 @@ Widget sheetScaffold(BuildContext context, {required String title, required Icon
       ),
     ),
   );
+  if (!fullBleed) return content;
+  return LayoutBuilder(
+    builder: (context, c) => OverflowBox(
+      fit: OverflowBoxFit.deferToChild,
+      minWidth: c.maxWidth + 40,
+      maxWidth: c.maxWidth + 40,
+      child: content,
+    ),
+  );
 }
 
-Widget formLabel(String t) => Padding(padding: const EdgeInsets.only(bottom: 7, top: 14), child: Text(t, style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)));
+/// `.field>span`: a small bold label above a form control.
+Widget formLabel(String t) {
+  final style = AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2);
+  final required = t.endsWith(' *');
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 6, top: 14),
+    child: required
+        ? Text.rich(TextSpan(children: [
+            TextSpan(text: t.substring(0, t.length - 2), style: style),
+            TextSpan(text: ' *', style: style.copyWith(color: AppColors.danger)),
+          ]))
+        : Text(t, style: style),
+  );
+}
+
+/// `.input`: 48px white field, 14px corners, 1.5px hairline (green when focused).
+InputDecoration protoInputDecoration({String? hint, Widget? prefixIcon, Widget? suffixIcon, bool filled = true, Color fill = Colors.white, EdgeInsetsGeometry? contentPadding}) => InputDecoration(
+      hintText: hint,
+      hintStyle: AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink3),
+      filled: filled,
+      fillColor: fill,
+      isDense: true,
+      prefixIcon: prefixIcon,
+      suffixIcon: suffixIcon,
+      contentPadding: contentPadding ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.line, width: 1.5)),
+      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.line, width: 1.5)),
+      disabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.line, width: 1.5)),
+      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
+    );
+
+/// Text style inside `.input`.
+TextStyle get protoInputText => AppText.sans(size: 14, weight: FontWeight.w500, color: AppColors.ink);
 
 Widget formInput(TextEditingController c, {String? hint, TextInputType? keyboard, int maxLines = 1, List<TextInputFormatter>? formatters, ValueChanged<String>? onChanged}) => TextField(
       controller: c,
@@ -167,16 +230,8 @@ Widget formInput(TextEditingController c, {String? hint, TextInputType? keyboard
       maxLines: maxLines,
       inputFormatters: formatters,
       onChanged: onChanged,
-      style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
-      decoration: InputDecoration(
-        hintText: hint,
-        hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-        filled: true,
-        fillColor: AppColors.surface2,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-      ),
+      style: protoInputText,
+      decoration: protoInputDecoration(hint: hint),
     );
 
 Widget formSelect<T>({required T? value, required String placeholder, required List<(T, String)> options, required ValueChanged<T> onChanged}) {
@@ -187,42 +242,139 @@ Widget formSelect<T>({required T? value, required String placeholder, required L
       position: PopupMenuPosition.under,
       constraints: const BoxConstraints(maxHeight: 360),
       color: AppColors.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      itemBuilder: (_) => [for (final o in options) PopupMenuItem(value: o.$1, child: Text(o.$2))],
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
-        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(13), border: Border.all(color: AppColors.line)),
-        child: Row(children: [
-          Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 14, weight: FontWeight.w600, color: value == null ? AppColors.ink4 : AppColors.ink))),
-          const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
-        ]),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      // With nothing to choose (e.g. no products set up) it still opens and
+      // says "No data", as the web's dropdowns do, instead of ignoring the tap.
+      itemBuilder: (_) => options.isEmpty
+          ? [
+              PopupMenuItem<T>(
+                enabled: false,
+                height: 84,
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.inbox_outlined, size: 28, color: AppColors.ink4),
+                      const SizedBox(height: 6),
+                      Text('No data', style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink3)),
+                    ],
+                  ),
+                ),
+              ),
+            ]
+          : [for (final o in options) PopupMenuItem(value: o.$1, child: Text(o.$2, style: protoInputText))],
+      child: _ProtoSelectBox(label: label, placeholder: value == null),
     );
   });
 }
 
-Widget primaryButton(BuildContext context, String label, VoidCallback onTap, {IconData? icon}) => Padding(
-      padding: EdgeInsets.fromLTRB(20, 14, 20, 14 + MediaQuery.of(context).padding.bottom),
-      child: SizedBox(
-        width: double.infinity,
-        height: 52,
-        child: DecoratedBox(
-          decoration: BoxDecoration(gradient: AppColors.evaGradient, borderRadius: BorderRadius.circular(15), boxShadow: const [BoxShadow(color: Color(0x4D3DC838), blurRadius: 16, offset: Offset(0, 7))]),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(15),
-              onTap: onTap,
-              child: Center(child: Row(mainAxisSize: MainAxisSize.min, children: [if (icon != null) ...[Icon(icon, size: 18, color: Colors.white), const SizedBox(width: 8)], Text(label, style: AppText.poppins(size: 15, weight: FontWeight.w800, color: Colors.white))])),
-            ),
+/// A phone country-code select (digits only, e.g. `91`) that opens the
+/// searchable list of every country, like the web's searchable dropdown.
+Widget formCountryCodeSelect({required String code, required ValueChanged<String> onChanged}) {
+  return Builder(builder: (context) {
+    final name = CountryCodesHelper.countryNames[int.tryParse(code)];
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => showSharedCountryCodePicker(context, code, onChanged),
+      child: _ProtoSelectBox(label: name == null ? '+$code' : '+$code $name'),
+    );
+  });
+}
+
+/// The closed look of a `select.input`: value (or muted placeholder) and a chevron.
+class _ProtoSelectBox extends StatelessWidget {
+  final String label;
+  final bool placeholder;
+  const _ProtoSelectBox({required this.label, this.placeholder = false});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 48,
+        padding: const EdgeInsets.only(left: 14, right: 12),
+        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.line, width: 1.5)),
+        child: Row(children: [
+          Expanded(
+            child: Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.sans(size: 14, weight: FontWeight.w500, color: placeholder ? AppColors.ink3 : AppColors.ink)),
+          ),
+          const SizedBox(width: 8),
+          const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.ink3),
+        ]),
+      );
+}
+
+/// `.bsheet`: white, 28px top corners, a soft upward shadow.
+const BoxDecoration protoSheetDecoration = BoxDecoration(
+  color: AppColors.surface,
+  borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+  boxShadow: [BoxShadow(color: Color(0x3309180E), blurRadius: 40, offset: Offset(0, -12))],
+);
+
+/// The new UI's confirm dialog (`confirmBox`): a heading-font title, the
+/// message, then a soft cancel and a primary (or danger) action on the right.
+Widget protoConfirmDialog({
+  required String title,
+  required String text,
+  required String cancelLabel,
+  required VoidCallback onCancel,
+  required String okLabel,
+  required VoidCallback onOk,
+  bool danger = false,
+}) =>
+    Dialog(
+      backgroundColor: AppColors.surface,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 25),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: AppText.display(size: 19, weight: FontWeight.w700, letterSpacing: -0.4, color: AppColors.ink)),
+              const SizedBox(height: 12),
+              Text(text, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink2, height: 1.5)),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  ProtoButton.soft(cancelLabel, small: true, onTap: onCancel),
+                  const SizedBox(width: 8),
+                  danger ? ProtoButton.danger(okLabel, small: true, onTap: onOk) : ProtoButton(okLabel, small: true, onTap: onOk),
+                ],
+              ),
+            ],
           ),
         ),
       ),
     );
 
+/// `.btn.primary.block` at the foot of a sheet.
+Widget primaryButton(BuildContext context, String label, VoidCallback onTap, {IconData? icon}) => Padding(
+      padding: EdgeInsets.fromLTRB(20, 14, 20, 14 + MediaQuery.of(context).padding.bottom),
+      child: ProtoButton(label, icon: icon, block: true, onTap: onTap),
+    );
+
 // ---------------------------------------------------------------------------
 // New / Edit Lead form
 // ---------------------------------------------------------------------------
+
+/// Lead Source when Lead Settings lists none — my.askeva.io's own fallback.
+const kWebDefaultLeadSources = ['Website', 'Referral', 'Social Media'];
+
+/// The Lead Source choices, as on my.askeva.io: the sources configured in
+/// Lead Settings (else the web's three), plus [current] — the lead's own
+/// source — when it isn't one of them, so editing keeps it.
+List<String> leadSourceOptions(List<String> configured, String? current) {
+  final list = [...(configured.isNotEmpty ? configured : kWebDefaultLeadSources)];
+  final c = current?.trim() ?? '';
+  if (c.isNotEmpty && !list.contains(c)) list.add(c);
+  return list;
+}
 
 Future<bool?> showLeadForm(
   BuildContext context, {
@@ -232,6 +384,50 @@ Future<bool?> showLeadForm(
   required List<String> agents,
 }) =>
     showAppSheet<bool>(context, _LeadForm(lead: lead, companies: companies, sources: sources, agents: agents));
+
+/// The Add / Edit Lead form's field order, as on the web's "Add New Lead":
+/// Source, Assigned, Status and Tags first, then Name, Company, Mobile (the
+/// country code sits with it), Email, and the rest. Fields the app doesn't
+/// know (custom fields) follow in their configured order.
+List<Map<String, dynamic>> orderLeadFormFields(List<Map<String, dynamic>> fields) {
+  int rank(Map<String, dynamic> f) {
+    final n = (f['fieldName'] ?? f['name'] ?? f['fieldKey'] ?? '').toString().toLowerCase().trim();
+    const order = [
+      ['source', 'lead source'],
+      ['assigned', 'assigned to', 'assignee', 'agent'],
+      ['status', 'lead status'],
+      ['tags', 'tag'],
+      ['name', 'full name', 'lead name'],
+      ['company', 'company name'],
+      ['country code', 'countrycode', 'country_code'],
+      ['mobile', 'mobile number', 'phone'],
+      ['email', 'email address', 'email id'],
+      ['position', 'designation', 'job title'],
+      ['product', 'products'],
+      ['address'],
+      ['website'],
+      ['city'],
+      ['lead value', 'leadvalue'],
+      ['country'],
+      ['description'],
+    ];
+    for (var i = 0; i < order.length; i++) {
+      if (order[i].contains(n)) return i;
+    }
+    return order.length;
+  }
+
+  int configured(Map<String, dynamic> f) => int.tryParse('${f['order'] ?? f['sortOrder'] ?? ''}') ?? 99;
+
+  final indexed = [for (var i = 0; i < fields.length; i++) (i, fields[i])];
+  indexed.sort((a, b) {
+    final r = rank(a.$2).compareTo(rank(b.$2));
+    if (r != 0) return r;
+    final o = configured(a.$2).compareTo(configured(b.$2));
+    return o != 0 ? o : a.$1.compareTo(b.$1);
+  });
+  return [for (final e in indexed) e.$2];
+}
 
 class _LeadForm extends StatefulWidget {
   final LeadDto? lead;
@@ -249,7 +445,8 @@ class _LeadFormState extends State<_LeadForm> {
   List<Map<String, dynamic>> _fields = [];
   bool _loadingFields = true;
   bool _saving = false;
-  bool _newLeadAlert = true;
+  /// The web's "Send new lead alert message to this lead" (off by default).
+  bool _newLeadAlert = false;
 
   List<String> _dynamicAgents = [];
   List<Map<String, dynamic>> _rawAgentsList = [];
@@ -286,8 +483,9 @@ class _LeadFormState extends State<_LeadForm> {
       }
     }
     _dropdownValues['countryCode'] = (widget.lead?.countryCode.isNotEmpty == true) ? widget.lead!.countryCode : '+91';
-    _dropdownValues['status'] = (widget.lead?.statusRaw.isNotEmpty == true) ? widget.lead!.statusRaw : 'New';
-    _dropdownValues['source'] = (widget.lead?.source.isNotEmpty == true) ? widget.lead!.source : 'Business Card';
+    // A new lead starts as "New Lead", as on the web.
+    _dropdownValues['status'] = (widget.lead?.statusRaw.isNotEmpty == true) ? widget.lead!.statusRaw : 'New Lead';
+    _dropdownValues['source'] = (widget.lead?.source.isNotEmpty == true) ? widget.lead!.source : null;
     _dropdownValues['assigned'] = widget.lead?.assignedTo;
     _dropdownValues['company'] = (widget.lead?.company.isNotEmpty == true) ? widget.lead!.company : null;
   }
@@ -314,9 +512,24 @@ class _LeadFormState extends State<_LeadForm> {
     return 'cf_${fn.replaceAll(RegExp(r'[^a-z0-9]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '')}';
   }
 
+  /// JSON key a configured field is stored under. Custom fields use their
+  /// `fieldKey` (`custom_...`), as the web does; built-ins map by name.
+  String _keyOf(Map<String, dynamic> f) {
+    final fieldKey = (f['fieldKey'] ?? '').toString();
+    if (isLeadCustomFieldKey(fieldKey)) return fieldKey;
+    return getFieldJsonKey((f['fieldName'] ?? f['name'] ?? '').toString());
+  }
+
   String getInitialValue(String fieldName, String key) {
     if (widget.lead == null) return '';
     final l = widget.lead!;
+    if (isLeadCustomFieldKey(key)) {
+      // Older app builds saved custom values under a name-derived `cf_` key.
+      final legacy = getFieldJsonKey(fieldName);
+      final raw = l.rawJson ?? const <String, dynamic>{};
+      final v = raw[key] ?? (legacy.startsWith('cf_') ? raw[legacy] : null);
+      return v?.toString() ?? '';
+    }
     final nameLower = fieldName.trim().toLowerCase();
     final keyLower = key.trim().toLowerCase();
 
@@ -324,7 +537,7 @@ class _LeadFormState extends State<_LeadForm> {
     if (keyLower == 'company' || nameLower == 'company' || nameLower == 'company name' || nameLower == 'organization') return l.company;
     if (keyLower == 'email' || nameLower == 'email' || nameLower == 'email address') return l.email;
     if (keyLower == 'status' || nameLower == 'status' || nameLower == 'lead status') return l.statusRaw.isNotEmpty ? l.statusRaw : 'New';
-    if (keyLower == 'source' || nameLower == 'source' || nameLower == 'lead source') return l.source.isNotEmpty ? l.source : 'Business Card';
+    if (keyLower == 'source' || nameLower == 'source' || nameLower == 'lead source') return l.source;
     if (keyLower.contains('assign') || nameLower.contains('assign')) return l.assignedTo ?? '';
     if (keyLower == 'position' || nameLower == 'position' || nameLower == 'role' || nameLower == 'designation' || nameLower == 'job title' || nameLower == 'title') return l.position;
     if (keyLower == 'countrycode' || keyLower == 'country_code' || nameLower.contains('country code')) {
@@ -354,42 +567,13 @@ class _LeadFormState extends State<_LeadForm> {
     {'fieldName': 'City', 'fieldKey': 'city', 'fieldType': 'input', 'displayInTable': true, 'mandatory': false},
     {'fieldName': 'Country', 'fieldKey': 'country', 'fieldType': 'input', 'displayInTable': true, 'mandatory': false},
     {'fieldName': 'Website', 'fieldKey': 'website', 'fieldType': 'input', 'displayInTable': true, 'mandatory': false},
-    {'fieldName': 'Source', 'fieldKey': 'source', 'fieldType': 'select', 'displayInTable': true, 'mandatory': true, 'options': ['Business Card', 'Manual', 'Website', 'Referral']},
+    {'fieldName': 'Source', 'fieldKey': 'source', 'fieldType': 'select', 'displayInTable': true, 'mandatory': true, 'options': kWebDefaultLeadSources},
     {'fieldName': 'Status', 'fieldKey': 'status', 'fieldType': 'select', 'displayInTable': true, 'mandatory': true, 'options': ['New', 'Contacted', 'Qualified', 'Lost']},
     {'fieldName': 'Assigned', 'fieldKey': 'assigned', 'fieldType': 'select', 'displayInTable': true, 'mandatory': false},
     {'fieldName': 'Description', 'fieldKey': 'description', 'fieldType': 'textarea', 'displayInTable': true, 'mandatory': false},
   ];
 
-  List<Map<String, dynamic>> _reorderFields(List<Map<String, dynamic>> fields) {
-    final list = List<Map<String, dynamic>>.from(fields);
-
-    int getOrder(String name) {
-      final n = name.toLowerCase().trim();
-      if (n == 'name' || n == 'full name' || n == 'lead name') return 0;
-      if (n == 'company' || n == 'company name') return 1;
-      if (n == 'email' || n == 'email address') return 2;
-      if (n == 'assigned' || n == 'assigned to' || n == 'assignee' || n == 'agent') return 3;
-      if (n == 'status' || n == 'lead status') return 4;
-      if (n == 'source' || n == 'lead source') return 5;
-      if (n == 'position' || n == 'designation' || n == 'job title') return 6;
-      if (n == 'country code' || n == 'countrycode' || n == 'country_code') return 7;
-      if (n == 'mobile' || n == 'mobile number' || n == 'phone') return 8;
-      return 100;
-    }
-
-    list.sort((a, b) {
-      final nameA = (a['fieldName'] ?? a['name'] ?? a['fieldKey'] ?? '').toString();
-      final nameB = (b['fieldName'] ?? b['name'] ?? b['fieldKey'] ?? '').toString();
-      final orderA = getOrder(nameA);
-      final orderB = getOrder(nameB);
-      if (orderA != orderB) return orderA.compareTo(orderB);
-      final idxA = (a['order'] ?? a['sortOrder'] ?? 99) as int;
-      final idxB = (b['order'] ?? b['sortOrder'] ?? 99) as int;
-      return idxA.compareTo(idxB);
-    });
-
-    return list;
-  }
+  List<Map<String, dynamic>> _reorderFields(List<Map<String, dynamic>> fields) => orderLeadFormFields(fields);
 
   Future<void> _loadFields() async {
     List<Map<String, dynamic>> res = [];
@@ -470,7 +654,7 @@ class _LeadFormState extends State<_LeadForm> {
         for (final f in _fields) {
           final name = (f['fieldName'] ?? f['name'] ?? '').toString();
           if (name.isEmpty) continue;
-          final key = getFieldJsonKey(name);
+          final key = _keyOf(f);
           final type = (f['fieldType'] ?? 'input').toString().toLowerCase();
 
           final initial = getInitialValue(name, key);
@@ -497,7 +681,7 @@ class _LeadFormState extends State<_LeadForm> {
           _dropdownValues['countryCode'] = clean.isNotEmpty ? '+$clean' : '+91';
         }
         if (_dropdownValues['status'] == null || _dropdownValues['status']!.isEmpty) {
-          _dropdownValues['status'] = 'New';
+          _dropdownValues['status'] = 'New Lead';
         }
 
         _loadingFields = false;
@@ -607,7 +791,7 @@ class _LeadFormState extends State<_LeadForm> {
       appToast(context, 'Select an assigned person');
       return;
     }
-    if (assignedVal.isEmpty && statusVal != 'New' && statusVal.isNotEmpty) {
+    if (assignedVal.isEmpty && statusVal != 'New' && statusVal != 'New Lead' && statusVal.isNotEmpty) {
       appToast(context, 'Assign an agent before setting a status');
       return;
     }
@@ -615,7 +799,7 @@ class _LeadFormState extends State<_LeadForm> {
       appToast(context, 'Select a status');
       return;
     }
-    if (_isFieldShown('Source') && _isFieldRequired('Source') && sourceVal.isEmpty) {
+    if (_isFieldShown('Source') && sourceVal.isEmpty) {
       appToast(context, 'Select a source');
       return;
     }
@@ -654,7 +838,7 @@ class _LeadFormState extends State<_LeadForm> {
       final isMandatory = f['mandatory'] == true || f['isMandatory'] == true || f['required'] == true;
       if (!isMandatory) continue;
       final name = (f['fieldName'] ?? f['name'] ?? '').toString();
-      final key = getFieldJsonKey(name);
+      final key = _keyOf(f);
       final isSelect = (f['fieldType'] ?? '') == 'select';
       final val = isSelect ? _dropdownValues[key] : _controllers[key]?.text.trim();
       if (val == null || val.isEmpty) {
@@ -676,20 +860,26 @@ class _LeadFormState extends State<_LeadForm> {
     var digitsOnly = mobileVal.replaceAll(RegExp(r'[^\d]'), '').trim();
 
     if (cleanCode == '91') {
-      if (digitsOnly.startsWith('9191') && digitsOnly.length >= 12) {
+      if (digitsOnly.startsWith('9191') && digitsOnly.length >= 14) {
         digitsOnly = digitsOnly.substring(4);
       } else if (digitsOnly.startsWith('91') && digitsOnly.length >= 11 && digitsOnly.length <= 13) {
         digitsOnly = digitsOnly.substring(2);
       }
     }
 
+    final assignedEmail = leadAgentEmail(assignedVal, _rawAgentsList, getAgentDisplayName);
     final body = <String, dynamic>{
       'name': nameVal,
       'mobile': digitsOnly,
-      'status': statusVal.isEmpty ? 'New' : statusVal,
+      'status': statusVal.isEmpty ? 'New Lead' : statusVal,
       'countryCode': cleanCode,
-      if (sourceVal.isNotEmpty) 'source': sourceVal,
-      if (assignedVal.isNotEmpty) 'assigned': assignedVal,
+      // The web's defaults for a new lead: source "Website".
+      if (sourceVal.isNotEmpty) 'source': sourceVal else if (!_isEdit) 'source': 'Website',
+      // As on the web: the agent's email, in both fields. The server sends
+      // the Business Alert to this agent; a display name matched no one.
+      if (assignedVal.isNotEmpty) 'assigned': assignedEmail,
+      if (assignedVal.isNotEmpty) 'assignedAgent': assignedEmail,
+      if (!_isEdit) 'isConverted': false,
     };
 
     void setVal(String fieldName, String key, dynamic value) {
@@ -728,8 +918,8 @@ class _LeadFormState extends State<_LeadForm> {
     const builtins = ["Name", "Full Name", "Company", "Company Name", "Email", "Status", "Source", "Assigned", "Position", "Designation", "Job Title", "Role", "Country Code", "Mobile", "Mobile Number", "Phone", "Product", "Address", "City", "Country", "Website", "Lead Value", "Tags", "Description"];
     for (final f in _fields) {
       final name = (f['fieldName'] ?? f['name'] ?? '').toString();
-      if (builtins.contains(name)) continue;
-      final key = getFieldJsonKey(name);
+      final key = _keyOf(f);
+      if (!isLeadCustomFieldKey(key) && builtins.contains(name)) continue;
       final isSelect = (f['fieldType'] ?? '') == 'select';
       final val = isSelect ? _dropdownValues[key] : _controllers[key]?.text.trim();
       
@@ -746,8 +936,20 @@ class _LeadFormState extends State<_LeadForm> {
         await repo.updateLead(widget.lead!.id, body);
         appToast(context, 'Lead updated successfully!', isSuccess: true);
       } else {
-        await repo.createLead(body);
+        await repo.createLead(body, sendAlert: _newLeadAlert);
+        if (!mounted) return;
+        // As the web does next: give the new lead's WhatsApp chat to its
+        // agent (agents with Leads access only, never a superadmin).
+        final chatAgentId = leadChatAgentId(assignedEmail, _rawAgentsList);
+        final fullMobile = '${body['countryCode'] ?? ''}${body['mobile'] ?? ''}'.replaceAll(RegExp(r'\D'), '');
+        if (chatAgentId != null && (body['mobile'] ?? '').toString().isNotEmpty) {
+          try {
+            await AppScope.of(context).chat.assignAgents(fullMobile, [chatAgentId]);
+          } catch (_) {}
+          if (!mounted) return;
+        }
         appToast(context, 'Lead created successfully!', isSuccess: true);
+        if (_newLeadAlert && (body['mobile'] ?? '').toString().isNotEmpty) appToast(context, 'New lead alert sent!', isSuccess: true);
       }
       if (!mounted) return;
       navigator.pop(true);
@@ -773,9 +975,21 @@ class _LeadFormState extends State<_LeadForm> {
   ];
 
   void _showCompanyPickerModal(BuildContext context, List<String> compOpts, TextEditingController companyCtrl) {
-    final newCompanyCtrl = TextEditingController();
     final searchCtrl = TextEditingController();
     List<String> filteredOpts = List.from(compOpts);
+
+    // Picks [val], adding it to the list first when it is new.
+    void choose(BuildContext ctx, String val, {bool isNew = false}) {
+      setState(() {
+        if (isNew && !_dynamicCompanies.contains(val) && !widget.companies.contains(val)) {
+          _dynamicCompanies.add(val);
+        }
+        companyCtrl.text = val;
+        _dropdownValues['company'] = val;
+      });
+      Navigator.of(ctx).pop();
+      if (isNew) appToast(context, 'Company "$val" added', isSuccess: true);
+    }
 
     showModalBottomSheet(
       context: context,
@@ -783,133 +997,105 @@ class _LeadFormState extends State<_LeadForm> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSt) {
+          final mq = MediaQuery.of(ctx);
+          final typed = searchCtrl.text.trim();
+          // Typing a name that isn't in the list offers to add it, so search
+          // and add share one box.
+          final canAdd = typed.isNotEmpty && !compOpts.any((c) => c.toLowerCase() == typed.toLowerCase());
           return Container(
-            padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
-            decoration: const BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-            ),
+            // Clear of the keyboard and of the phone's navigation bar.
+            padding: EdgeInsets.only(bottom: mq.viewInsets.bottom + mq.viewPadding.bottom + 16),
+            constraints: BoxConstraints(maxHeight: mq.size.height * 0.85),
+            decoration: protoSheetDecoration,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Text('Select or Search Company', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-                    const Spacer(),
-                    IconButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: const Icon(Icons.close_rounded, size: 22, color: AppColors.ink2),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                // Search input matching Web UI: "Select or search company"
-                TextField(
-                  controller: searchCtrl,
-                  style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                  onChanged: (q) {
-                    setSt(() {
-                      final query = q.trim().toLowerCase();
-                      filteredOpts = compOpts.where((c) => c.toLowerCase().contains(query)).toList();
-                    });
-                  },
-                  decoration: InputDecoration(
-                    hintText: 'Select or search company',
-                    hintStyle: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4),
-                    prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.ink3),
-                    isDense: true,
-                    contentPadding: const EdgeInsets.all(12),
-                    filled: true,
-                    fillColor: AppColors.surface2,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.line)),
+                const ProtoSheetHandle(),
+                ProtoSheetHeader('Select or Add Company', onClose: () => Navigator.of(ctx).pop()),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                  child: ProtoSearchBox(
+                    controller: searchCtrl,
+                    hint: 'Search or type a new company name',
+                    onChanged: (q) {
+                      setSt(() {
+                        final query = q.trim().toLowerCase();
+                        filteredOpts = compOpts.where((c) => c.toLowerCase().contains(query)).toList();
+                      });
+                    },
                   ),
                 ),
-                const SizedBox(height: 12),
-                // Options list
-                if (filteredOpts.isNotEmpty)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 180),
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: filteredOpts.length,
-                      separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.line),
-                      itemBuilder: (ctx, idx) {
-                        final c = filteredOpts[idx];
-                        return ListTile(
-                          dense: true,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
-                          title: Text(c, style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
-                          trailing: companyCtrl.text == c ? const Icon(Icons.check_circle_rounded, color: AppColors.evaGreen, size: 18) : null,
-                          onTap: () {
-                            setState(() {
-                              companyCtrl.text = c;
-                              _dropdownValues['company'] = c;
-                            });
-                            Navigator.of(ctx).pop();
-                          },
-                        );
-                      },
-                    ),
-                  )
-                else
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: Center(
-                      child: Text('No matching company found', style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
-                    ),
-                  ),
-                const SizedBox(height: 14),
-                const Divider(height: 1, color: AppColors.line),
-                const SizedBox(height: 14),
-                // Add New Company row matching Web UI: [ Enter Company Name ] [ + Add ]
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: newCompanyCtrl,
-                        style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink),
-                        decoration: InputDecoration(
-                          hintText: 'Enter Company Name',
-                          hintStyle: AppText.poppins(size: 13, weight: FontWeight.w500, color: AppColors.ink4),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                          filled: true,
-                          fillColor: AppColors.surface2,
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
-                          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.line)),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                    children: [
+                      if (canAdd)
+                        Material(
+                          key: const ValueKey('company-add-new'),
+                          color: AppColors.evaGreen.withValues(alpha: 0.08),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(color: AppColors.evaGreen.withValues(alpha: 0.35)),
+                          ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => choose(ctx, typed, isNew: true),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 30,
+                                    height: 30,
+                                    decoration: const BoxDecoration(color: AppColors.evaGreen, shape: BoxShape.circle),
+                                    child: const Icon(Icons.add_rounded, color: Colors.white, size: 18),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text('Add "$typed"', maxLines: 1, overflow: TextOverflow.ellipsis,
+                                            style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                                        Text('New company', style: ProtoText.t3()),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    ElevatedButton.icon(
-                      onPressed: () {
-                        final val = newCompanyCtrl.text.trim();
-                        if (val.isEmpty) {
-                          appToast(context, 'Enter a company name first');
-                          return;
-                        }
-                        setState(() {
-                          if (!_dynamicCompanies.contains(val) && !widget.companies.contains(val)) {
-                            _dynamicCompanies.add(val);
-                          }
-                          companyCtrl.text = val;
-                          _dropdownValues['company'] = val;
-                        });
-                        Navigator.of(ctx).pop();
-                        appToast(context, 'Company "$val" added', isSuccess: true);
-                      },
-                      icon: const Icon(Icons.add_rounded, size: 18, color: Colors.white),
-                      label: Text('Add', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: Colors.white)),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.evaGreen,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        elevation: 0,
-                      ),
-                    ),
-                  ],
+                      if (canAdd && filteredOpts.isNotEmpty) const SizedBox(height: 8),
+                      for (var i = 0; i < filteredOpts.length; i++) ...[
+                        if (i > 0) const Divider(height: 1, color: AppColors.line2),
+                        ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                          leading: const Icon(Icons.business_rounded, size: 18, color: AppColors.ink3),
+                          minLeadingWidth: 20,
+                          title: Text(filteredOpts[i], style: AppText.sans(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
+                          trailing: companyCtrl.text == filteredOpts[i]
+                              ? const Icon(Icons.check_circle_rounded, color: AppColors.evaGreen, size: 18)
+                              : null,
+                          onTap: () => choose(ctx, filteredOpts[i]),
+                        ),
+                      ],
+                      if (filteredOpts.isEmpty && !canAdd)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          child: Center(
+                            child: Text(
+                              compOpts.isEmpty ? 'No companies yet. Type a name above to add one.' : 'No matching company found',
+                              textAlign: TextAlign.center,
+                              style: ProtoText.t3(),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -957,7 +1143,7 @@ class _LeadFormState extends State<_LeadForm> {
   Widget _buildFieldWidget(Map<String, dynamic> f) {
     final name = (f['fieldName'] ?? f['name'] ?? '').toString();
     if (name.isEmpty) return const SizedBox.shrink();
-    final key = getFieldJsonKey(name);
+    final key = _keyOf(f);
     final type = (f['fieldType'] ?? 'input').toString().toLowerCase();
     final display = f['displayInTable'] == true;
     final mandatory = f['mandatory'] == true;
@@ -1032,6 +1218,10 @@ class _LeadFormState extends State<_LeadForm> {
       final currentStatus = widget.lead?.statusRaw ?? '';
       final isCurrentlyNew = currentStatus.isEmpty || currentStatus.toLowerCase() == 'new' || currentStatus.toLowerCase() == 'new lead';
       final hasAssignee = _dropdownValues['assigned'] != null && _dropdownValues['assigned']!.isNotEmpty;
+      // As on the web, status is chosen only once the lead is assigned:
+      // until then it stays hidden (and saves as New). A converted lead
+      // still shows its locked status.
+      if (!hasAssignee && !isConverted) return const SizedBox.shrink();
 
       final statusField = _fields.firstWhere((e) => (e['fieldName'] ?? e['name'] ?? '') == 'Status', orElse: () => const {});
       final List<String> rawOptions = (statusField['options'] as List?)?.map((e) => e.toString()).toList() ?? const ['New', 'Hot', 'Warm', 'Cold', 'Customer'];
@@ -1053,20 +1243,20 @@ class _LeadFormState extends State<_LeadForm> {
             Padding(
               padding: const EdgeInsets.only(top: 4, bottom: 4),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                height: 48,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
                 decoration: BoxDecoration(
                   color: AppColors.surface2,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.line),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.line, width: 1.5),
                 ),
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.lock_outline_rounded, size: 15, color: AppColors.ink4),
+                    const Icon(Icons.lock_outline_rounded, size: 15, color: AppColors.ink3),
                     const SizedBox(width: 6),
                     Text(
                       'Customer (Converted - Locked)',
-                      style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3),
+                      style: protoInputText,
                     ),
                   ],
                 ),
@@ -1078,37 +1268,12 @@ class _LeadFormState extends State<_LeadForm> {
               runSpacing: 8,
               children: [
                 for (final s in statusOptions)
-                  GestureDetector(
-                    onTap: hasAssignee ? () => setState(() => _dropdownValues['status'] = s) : null,
-                    child: Opacity(
-                      opacity: hasAssignee ? 1.0 : 0.5,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: _dropdownValues['status'] == s ? AppColors.evaGreen50 : AppColors.surface,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: _dropdownValues['status'] == s ? AppColors.evaGreen : AppColors.line),
-                        ),
-                        child: Text(
-                          s,
-                          style: AppText.poppins(
-                            size: 12.5,
-                            weight: FontWeight.w700,
-                            color: _dropdownValues['status'] == s ? AppColors.evaGreenDeep : AppColors.ink3,
-                          ),
-                        ),
-                      ),
-                    ),
+                  ProtoChip(
+                    label: s,
+                    selected: _dropdownValues['status'] == s,
+                    onTap: () => setState(() => _dropdownValues['status'] = s),
                   ),
               ],
-            ),
-          if (!hasAssignee && !isConverted)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                'Please assign a person before selecting status',
-                style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: Colors.red.shade700),
-              ),
             ),
         ],
       );
@@ -1128,7 +1293,7 @@ class _LeadFormState extends State<_LeadForm> {
               setState(() {
                 _dropdownValues['assigned'] = v;
                 if (v.isEmpty) {
-                  _dropdownValues['status'] = 'New';
+                  _dropdownValues['status'] = 'New Lead';
                 }
               });
             },
@@ -1138,19 +1303,13 @@ class _LeadFormState extends State<_LeadForm> {
     }
 
     if (name == 'Source') {
-      final baseList = _dynamicSources.isNotEmpty ? _dynamicSources : widget.sources;
-      final List<String> list = List<String>.from(baseList);
-      if (!list.any((s) => s.toLowerCase() == 'manual')) {
-        list.add('Manual');
-      }
-      final currentSource = _dropdownValues['source'] ?? (widget.lead?.source.isNotEmpty == true ? widget.lead!.source : 'Business Card');
-      if (currentSource.isNotEmpty && !list.contains(currentSource)) {
-        list.add(currentSource);
-      }
+      // The configured sources (or the web's three), nothing app-only.
+      final currentSource = _dropdownValues['source'] ?? widget.lead?.source ?? '';
+      final list = leadSourceOptions(_dynamicSources, currentSource);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          formLabel('Lead Source${mandatory ? " *" : ""}'),
+          formLabel('Lead Source *'),
           formSelect<String>(
             value: currentSource.isEmpty ? null : currentSource,
             placeholder: 'Select source',
@@ -1171,23 +1330,11 @@ class _LeadFormState extends State<_LeadForm> {
           formLabel('$name${mandatory ? " *" : ""}'),
           TextField(
             controller: companyCtrl,
-            style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
-            decoration: InputDecoration(
-              hintText: 'Select or search company',
-              hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-              filled: true,
-              fillColor: AppColors.surface2,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(13),
-                borderSide: const BorderSide(color: AppColors.line),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(13),
-                borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5),
-              ),
+            style: protoInputText,
+            decoration: protoInputDecoration(
+              hint: 'Select or search company',
               suffixIcon: IconButton(
-                icon: const Icon(Icons.arrow_drop_down_rounded, color: AppColors.ink3, size: 28),
+                icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.ink3, size: 20),
                 onPressed: () => _showCompanyPickerModal(context, compOpts, companyCtrl),
               ),
             ),
@@ -1207,16 +1354,8 @@ class _LeadFormState extends State<_LeadForm> {
               Expanded(
                 child: TextField(
                   controller: _tagInputCtrl,
-                  style: AppText.poppins(size: 14.5, weight: FontWeight.w600, color: AppColors.ink),
-                  decoration: InputDecoration(
-                    hintText: 'Add tag',
-                    hintStyle: AppText.poppins(size: 14, weight: FontWeight.w500, color: AppColors.ink4),
-                    filled: true,
-                    fillColor: AppColors.surface2,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
-                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.evaGreen, width: 1.5)),
-                  ),
+                  style: protoInputText,
+                  decoration: protoInputDecoration(hint: 'Add tag'),
                   onSubmitted: (val) {
                     final t = val.trim();
                     if (t.isNotEmpty && !_tags.contains(t)) {
@@ -1239,7 +1378,8 @@ class _LeadFormState extends State<_LeadForm> {
                     });
                   }
                 },
-                icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreenDeep),
+                tooltip: 'Add tag',
+                icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.evaGreen),
               ),
             ],
           ),
@@ -1248,12 +1388,19 @@ class _LeadFormState extends State<_LeadForm> {
             Wrap(
               spacing: 6,
               runSpacing: 6,
-              children: _tags.map((t) => Chip(
-                label: Text(t, style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.evaGreenDeep)),
-                backgroundColor: AppColors.evaGreen50,
-                side: const BorderSide(color: AppColors.evaGreen200),
-                onDeleted: () => setState(() => _tags.remove(t)),
-                deleteIconColor: AppColors.evaGreenDeep,
+              children: _tags.map((t) => Container(
+                height: 28,
+                padding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
+                decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(999), border: Border.all(color: AppColors.evaGreen200)),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text(t, style: AppText.sans(size: 11.5, weight: FontWeight.w600, color: AppColors.evaGreenDark)),
+                  const SizedBox(width: 3),
+                  InkWell(
+                    onTap: () => setState(() => _tags.remove(t)),
+                    customBorder: const CircleBorder(),
+                    child: const Padding(padding: EdgeInsets.all(2), child: Icon(Icons.close_rounded, size: 14, color: AppColors.evaGreenDark)),
+                  ),
+                ]),
               )).toList(),
             ),
           ],
@@ -1355,6 +1502,7 @@ class _LeadFormState extends State<_LeadForm> {
     if (_loadingFields) {
       return sheetScaffold(
         context,
+        fullBleed: true,
         title: _isEdit ? 'Edit Lead' : 'New Lead',
         icon: Icons.person_add_alt_1_rounded,
         body: const SizedBox(
@@ -1366,6 +1514,7 @@ class _LeadFormState extends State<_LeadForm> {
 
     return sheetScaffold(
       context,
+      fullBleed: true,
       title: _isEdit ? 'Edit Lead' : 'New Lead',
       icon: Icons.person_add_alt_1_rounded,
       body: SingleChildScrollView(
@@ -1375,19 +1524,29 @@ class _LeadFormState extends State<_LeadForm> {
           children: [
             for (final f in _fields)
               _buildFieldWidget(f),
-            const SizedBox(height: 14),
-            GestureDetector(
-              onTap: () => setState(() => _newLeadAlert = !_newLeadAlert),
-              child: Row(children: [
-                Icon(_newLeadAlert ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded, size: 20, color: _newLeadAlert ? AppColors.evaGreen : AppColors.ink4),
-                const SizedBox(width: 8),
-                Text('Send new-lead alert', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink2)),
-              ]),
-            ),
+            // New leads only, as on the web: the server sends the lead the
+            // New Lead Creation Alert template when this is on.
+            if (!_isEdit) ...[
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('Send new lead alert message to this lead', style: AppText.sans(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
+                      const SizedBox(height: 4),
+                      Text('This will send a welcome message to the new lead using your configured template', style: AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink3)),
+                    ]),
+                  ),
+                  const SizedBox(width: 10),
+                  ProtoSwitch(value: _newLeadAlert, onChanged: (_) => setState(() => _newLeadAlert = !_newLeadAlert)),
+                ]),
+              ),
+            ],
           ],
         ),
       ),
-      footer: primaryButton(context, _saving ? 'Saving…' : (_isEdit ? 'Save Changes' : 'Create Lead'), _saving ? () {} : _save, icon: Icons.check_rounded),
+      footer: primaryButton(context, _saving ? 'Saving…' : (_isEdit ? 'Save Changes' : 'Create Lead'), _saving ? () {} : _save),
     );
   }
 }
@@ -1413,6 +1572,11 @@ class _ReminderSheetState extends State<_ReminderSheet> {
   List<Map<String, dynamic>> _list = [];
   List<Map<String, dynamic>> _quickReplies = [];
   bool _loading = true;
+  // The agents list (for each agent's email and number) and whether the
+  // Business Alert is on: a reminder needs both, as on the web.
+  List<Map<String, dynamic>> _agentRecords = [];
+  bool? _businessAlertOn;
+  bool? _businessAlertHasTemplate;
 
   @override
   void initState() {
@@ -1438,7 +1602,11 @@ class _ReminderSheetState extends State<_ReminderSheet> {
         leadsRepo.fetchQuickReplies(),
         agentsRepo.fetchLeadAgents().catchError((_) => <Map<String, dynamic>>[]),
         agentsRepo.fetchRoles().catchError((_) => <Map<String, dynamic>>[]),
+        // The web's Status column; without it, status falls back to isNotified.
+        leadsRepo.fetchRemindersStatus().catchError((_) => null),
+        leadsRepo.fetchAlerts().then<Map<String, dynamic>?>((a) => a).catchError((_) => null),
       ]);
+      final alerts = results[5] as Map<String, dynamic>?;
 
       final List<Map<String, dynamic>> agentsData = (results[2] as List).cast<Map<String, dynamic>>();
 
@@ -1499,9 +1667,14 @@ class _ReminderSheetState extends State<_ReminderSheet> {
 
       if (mounted) {
         setState(() {
-          _list = results[0] as List<Map<String, dynamic>>;
+          _list = withLeadReminderStatus(results[0] as List<Map<String, dynamic>>, results[4] as Map<String, dynamic>?);
           _quickReplies = results[1] as List<Map<String, dynamic>>;
           _dynamicAgents = finalAgentList;
+          _agentRecords = agentsData;
+          if (alerts != null) {
+            _businessAlertOn = leadBusinessAlertOn(alerts);
+            _businessAlertHasTemplate = leadBusinessAlertHasTemplate(alerts);
+          }
           _agent ??= defaultAgent;
           _loading = false;
         });
@@ -1538,24 +1711,37 @@ class _ReminderSheetState extends State<_ReminderSheet> {
       appToast(context, 'Pick a date & time');
       return;
     }
-    final dateStr = '${_when!.year}-${_when!.month.toString().padLeft(2, '0')}-${_when!.day.toString().padLeft(2, '0')} ${_when!.hour.toString().padLeft(2, '0')}:${_when!.minute.toString().padLeft(2, '0')}:00';
+    // As on the web: no reminder until the Business Alert is on, because
+    // that is the message the reminder is sent with.
+    if (_businessAlertOn == false) {
+      appToast(context, kReminderNeedsBusinessAlert, isError: true);
+      return;
+    }
+    if (_businessAlertHasTemplate == false) {
+      appToast(context, kReminderNeedsBusinessTemplate, isError: true);
+      return;
+    }
     final chosenAgent = (_agent != null && _agent!.trim().isNotEmpty)
         ? _agent!.trim()
         : widget.lead.assignedTo!.trim();
+    // The web saves the agent's email and sends the reminder to that agent's
+    // WhatsApp number (`sendTo`); without the number it stays Pending.
+    final agent = findLeadAgent(chosenAgent, _agentRecords, getAgentDisplayName);
+    final email = leadAgentEmail(chosenAgent, _agentRecords, getAgentDisplayName);
+    final sendTo = agent == null ? '' : leadAgentMobile(agent);
+    if (sendTo.isEmpty) {
+      appToast(context, 'This agent has no mobile number, so the reminder cannot be sent. Add one in Agents first.', isError: true);
+      return;
+    }
 
     setState(() => _loading = true);
     try {
-      final body = {
-        'description': description,
-        'date': dateStr,
-        'assigned': chosenAgent,
-        'assignedTo': chosenAgent,
-        'agent': chosenAgent,
-        'agentName': chosenAgent,
-        'assigned_to': chosenAgent,
-        'type': 'general',
-        'isNotified': false,
-      };
+      final body = leadReminderBody(
+        description: description,
+        when: DateTime(_when!.year, _when!.month, _when!.day, _when!.hour, _when!.minute),
+        agentEmail: email,
+        sendTo: sendTo,
+      );
       await AppScope.of(context).leads.addLeadReminder(widget.lead.id, body);
       _desc.clear();
       _when = null;
@@ -1568,6 +1754,21 @@ class _ReminderSheetState extends State<_ReminderSheet> {
         appToast(context, 'Failed to set reminder: ${e.toString().replaceFirst('Exception: ', '')}');
       }
     }
+  }
+
+  /// The web's Status tag: Pending / Completed / Failed / Cancelled; tap it
+  /// to read a delivery error.
+  Widget _reminderStatusPill(Map<String, dynamic> r) {
+    final status = parseLeadReminderStatus(r['status']);
+    final pill = ProtoPill(status.label, pal: switch (status) {
+      LeadReminderStatus.pending => ProtoPal.orange,
+      LeadReminderStatus.completed => ProtoPal.green,
+      LeadReminderStatus.failed => ProtoPal.red,
+      LeadReminderStatus.cancelled => ProtoPal.grey,
+    });
+    final error = leadReminderErrorText(r['error']);
+    if (error == null) return pill;
+    return Tooltip(message: error, triggerMode: TooltipTriggerMode.tap, child: pill);
   }
 
   String _getReminderAgentStr(Map<String, dynamic> r) {
@@ -1592,6 +1793,7 @@ class _ReminderSheetState extends State<_ReminderSheet> {
     String fmt(DateTime d) => '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year} · ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
     return sheetScaffold(
       context,
+      fullBleed: true,
       title: 'Set New Reminder',
       icon: Icons.alarm_rounded,
       body: SingleChildScrollView(
@@ -1607,7 +1809,7 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Text(
                       'Please assign a person to this lead before setting a reminder',
-                      style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: Colors.red.shade700),
+                      style: AppText.sans(size: 11.5, weight: FontWeight.w600, color: AppColors.danger),
                     ),
                   ),
                 AnimatedOpacity(
@@ -1618,7 +1820,6 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 formLabel('Description *'),
                 formInput(_desc, hint: 'Follow up with ${widget.lead.name}…', maxLines: 4),
-                const SizedBox(height: 10),
                 formLabel('Quick Replies'),
                 formSelect<String>(
                   value: null,
@@ -1643,88 +1844,47 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                     }
                   },
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          formLabel('Date & Time *'),
-                          GestureDetector(
-                            onTap: _pick,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                              decoration: BoxDecoration(
-                                color: AppColors.surface,
-                                borderRadius: BorderRadius.circular(13),
-                                border: Border.all(color: AppColors.line),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      _when == null ? 'mm/dd/yyyy --:--' : fmt(_when!),
-                                      style: AppText.poppins(
-                                        size: 13,
-                                        weight: FontWeight.w600,
-                                        color: _when == null ? AppColors.ink4 : AppColors.ink,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  const Icon(Icons.calendar_today_rounded, size: 16, color: AppColors.ink4),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                formLabel('Date & Time *'),
+                GestureDetector(
+                  onTap: _pick,
+                  child: Container(
+                    height: 48,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppColors.line, width: 1.5),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          formLabel('Set reminder to *'),
-                          formSelect<String>(
-                            value: _agent,
-                            placeholder: 'Select an agent',
-                            options: [for (final a in (_dynamicAgents.isNotEmpty ? _dynamicAgents : widget.agents)) (a, a)],
-                            onChanged: (v) => setState(() => _agent = v),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _when == null ? 'mm/dd/yyyy --:-- --' : fmt(_when!),
+                            style: AppText.sans(size: 14, weight: FontWeight.w500, color: _when == null ? AppColors.ink2 : AppColors.ink),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                        ],
-                      ),
+                        ),
+                        const Icon(Icons.calendar_month_outlined, size: 18, color: AppColors.ink2),
+                      ],
                     ),
-                  ],
+                  ),
+                ),
+                formLabel('Set reminder to *'),
+                formSelect<String>(
+                  value: _agent,
+                  placeholder: 'Select an agent',
+                  options: [for (final a in (_dynamicAgents.isNotEmpty ? _dynamicAgents : widget.agents)) (a, a)],
+                  onChanged: (v) => setState(() => _agent = v),
                 ),
                     ]),
                   ),
                 ),
-                const SizedBox(height: 18),
-                Text('Reminders', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink2)),
-                const SizedBox(height: 10),
+                const SizedBox(height: 14),
+                Text('Reminders', style: AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
+                const SizedBox(height: 14),
                 if (_list.isEmpty)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Center(
-                      child: Text(
-                        'No reminders found',
-                        style: AppText.poppins(
-                          size: 13.5,
-                          weight: FontWeight.w600,
-                          color: AppColors.ink3,
-                        ),
-                      ),
-                    ),
-                  )
+                  Text('No reminders found', style: ProtoText.t3())
                 else
                   for (var i = 0; i < _list.length; i++)
                     Builder(
@@ -1734,45 +1894,40 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                         final dateStr = r['date']?.toString() ?? '';
                         final agentStr = _getReminderAgentStr(r);
                         String displayDate = dateStr;
-                        final dt = DateTime.tryParse(dateStr);
+                        final dt = DateTime.tryParse(dateStr)?.toLocal();
                         if (dt != null) {
                           displayDate = fmt(dt);
                         }
 
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Padding(
-                                padding: EdgeInsets.only(top: 2),
-                                child: Icon(Icons.alarm_rounded, size: 18, color: AppColors.evaGreenDeep),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(desc, style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
-                                    const SizedBox(height: 3),
-                                    Text('$displayDate · ${agentStr.isNotEmpty ? "Assigned to $agentStr" : "Unassigned"}', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink3)),
-                                  ],
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: AppCard(
+                            padding: const EdgeInsets.all(10),
+                            child: Row(
+                              children: [
+                                const ProtoTile(Icons.schedule_rounded, size: 34, pal: (Color(0xFFFDF3E0), Color(0xFFF5A623))),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(desc, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
+                                      const SizedBox(height: 2),
+                                      Text('$displayDate · ${agentStr.isNotEmpty ? "Assigned to $agentStr" : "Unassigned"}', style: ProtoText.t3()),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                _reminderStatusPill(r),
+                              ],
+                            ),
                           ),
                         );
                       },
                     ),
               ]),
       ),
-      footer: primaryButton(context, 'Add Reminder', _loading ? () {} : _add, icon: Icons.add_alarm_rounded),
+      footer: primaryButton(context, 'Add Reminder', _loading ? () {} : _add),
     );
   }
 }
@@ -1838,7 +1993,7 @@ class _NotesSheetState extends State<_NotesSheet> {
       final n = await AppScope.of(context).leads.fetchLeadNotes(widget.lead.id);
       if (mounted) {
         setState(() {
-          _notes = n;
+          _notes = notesNewestFirst(n); // newest first, like the web
           _loading = false;
         });
       }
@@ -1863,16 +2018,8 @@ class _NotesSheetState extends State<_NotesSheet> {
   }
 
   Future<void> _pickFile(String type) async {
-    List<String> allowedExtensions = [];
-    if (type == 'image') {
-      allowedExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'];
-    } else if (type == 'video') {
-      allowedExtensions = ['mp4'];
-    } else if (type == 'document') {
-      allowedExtensions = ['csv', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pdf', 'txt'];
-    } else if (type == 'audio') {
-      allowedExtensions = ['mp3', 'wav', 'm4a', 'aac', 'ogg'];
-    }
+    // The web's Add Note rules (formats and size limits), see note_upload_rules.dart.
+    final allowedExtensions = kNoteUploadRules[type]?.extensions ?? const <String>[];
 
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -1886,9 +2033,9 @@ class _NotesSheetState extends State<_NotesSheet> {
       final path = file.path;
       if (path == null) return;
 
-      final ext = file.extension?.toLowerCase();
-      if (ext == null || !allowedExtensions.contains(ext)) {
-        if (mounted) appToast(context, 'Invalid file type. Only ${allowedExtensions.join(', ').toUpperCase()} are allowed.', isError: true);
+      final error = noteUploadError(type, file.name, file.size);
+      if (error != null) {
+        if (mounted) appToast(context, error, isError: true);
         return;
       }
 
@@ -2068,6 +2215,20 @@ class _NotesSheetState extends State<_NotesSheet> {
 
   Future<void> _deleteNote(dynamic noteId) async {
     if (noteId == null) return;
+    // Ask first, as the web does; delete only on Yes.
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => protoConfirmDialog(
+        title: 'Delete Note',
+        text: 'Are you sure to delete this note?',
+        cancelLabel: 'No',
+        onCancel: () => Navigator.of(ctx).pop(false),
+        okLabel: 'Yes',
+        onOk: () => Navigator.of(ctx).pop(true),
+        danger: true,
+      ),
+    );
+    if (ok != true || !mounted) return;
     try {
       await AppScope.of(context).leads.deleteLeadNote(widget.lead.id, noteId.toString());
       appToast(context, 'Note deleted successfully!', isSuccess: true);
@@ -2081,19 +2242,14 @@ class _NotesSheetState extends State<_NotesSheet> {
     if (_notes.isEmpty) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Clear All Notes', style: AppText.poppins(size: 16, weight: FontWeight.bold, color: AppColors.ink)),
-        content: Text('Are you sure you want to clear all notes for this lead?', style: AppText.poppins(size: 14, color: AppColors.ink2)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('Cancel', style: AppText.poppins(size: 14, color: AppColors.ink3)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text('Clear All', style: AppText.poppins(size: 14, weight: FontWeight.bold, color: AppColors.danger)),
-          ),
-        ],
+      builder: (ctx) => protoConfirmDialog(
+        title: 'Clear All Notes',
+        text: 'Are you sure you want to clear all notes for this lead?',
+        cancelLabel: 'Cancel',
+        onCancel: () => Navigator.of(ctx).pop(false),
+        okLabel: 'Clear All',
+        onOk: () => Navigator.of(ctx).pop(true),
+        danger: true,
       ),
     );
 
@@ -2114,21 +2270,10 @@ class _NotesSheetState extends State<_NotesSheet> {
     }
   }
 
-  Color _getTypeColor(String type) {
-    switch (type.toLowerCase()) {
-      case 'text': return Colors.blue;
-      case 'audio': return Colors.green;
-      case 'image': return Colors.orange;
-      case 'video': return Colors.purple;
-      case 'document': return Colors.blueGrey;
-      default: return Colors.grey;
-    }
-  }
-
   String _formatDateTime(dynamic raw) {
     if (raw == null) return '';
     try {
-      final dt = DateTime.parse(raw.toString());
+      final dt = DateTime.parse(raw.toString()).toLocal(); // UTC from the server
       return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
     } catch (_) {
       return raw.toString();
@@ -2141,138 +2286,37 @@ class _NotesSheetState extends State<_NotesSheet> {
     return '$m:$s';
   }
 
-  Future<void> _viewFile(String? url) async {
-    if (url == null || url.isEmpty) return;
-    try {
-      final uri = Uri.parse(url);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } else {
-        if (mounted) appToast(context, 'Could not open URL: $url', isError: true);
-      }
-    } catch (e) {
-      if (mounted) appToast(context, 'Error opening URL: $e', isError: true);
-    }
-  }
 
   Widget _buildNoteContentWidget(Map<String, dynamic> n) {
     final type = (n['type'] ?? 'text').toString().toLowerCase();
     if (type == 'text') {
       return Text(
         (n['content'] ?? n['note'] ?? n['text'] ?? '').toString(),
-        style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink, height: 1.4),
+        style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink, height: 1.4),
       );
     } else if (type == 'audio') {
-      final audioUrl = (n['audioData'] ?? '').toString();
+      // A URL, an inline data URI, or {fileUrl}/{url} — as the web reads it.
+      final raw = n['audioData'];
+      final audioUrl = (raw is Map ? (raw['fileUrl'] ?? raw['url'] ?? '') : (raw ?? '')).toString();
       final audioSource = (n['audioSource'] ?? 'record').toString();
-      return GestureDetector(
-        onTap: () => _viewFile(audioUrl),
-        child: Row(
-          children: [
-            const Icon(Icons.play_circle_fill_rounded, color: AppColors.evaGreenDeep, size: 18),
-            const SizedBox(width: 6),
-            Text(
-              audioSource == 'record' ? 'Recorded Audio' : 'Uploaded Audio',
-              style: AppText.poppins(size: 12.5, weight: FontWeight.bold, color: AppColors.evaGreenDeep).copyWith(decoration: TextDecoration.underline),
+      // Plays right here, like the web's Play Audio — no browser, no download.
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(audioSource == 'record' ? 'Recorded Audio' : 'Uploaded Audio', style: ProtoText.t3()),
+          const SizedBox(height: 6),
+          LayoutBuilder(
+            builder: (context, c) => VoiceMessagePlayer(
+              key: ValueKey(audioUrl),
+              url: audioUrl,
+              width: c.maxWidth.clamp(0.0, 280.0),
             ),
-            if (audioUrl.isNotEmpty) ...[
-              const SizedBox(width: 6),
-              const Icon(Icons.open_in_new_rounded, color: AppColors.evaGreenDeep, size: 13),
-            ],
-          ],
-        ),
-      );
-    } else if (type == 'image') {
-      final List<dynamic> mediaList = n['mediaData'] ?? [];
-      final firstMediaUrl = mediaList.isNotEmpty ? (mediaList[0]['url'] ?? '') : '';
-      return GestureDetector(
-        onTap: () => _viewFile(firstMediaUrl),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (firstMediaUrl.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: Image.network(
-                    firstMediaUrl,
-                    width: 100,
-                    height: 60,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => const Icon(Icons.image_not_supported_outlined, size: 30, color: AppColors.ink4),
-                  ),
-                ),
-              ),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    firstMediaUrl.isNotEmpty ? firstMediaUrl : 'No image URL provided',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.poppins(size: 12, color: AppColors.ink3).copyWith(decoration: TextDecoration.underline),
-                  ),
-                ),
-                if (firstMediaUrl.isNotEmpty) ...[
-                  const SizedBox(width: 4),
-                  const Icon(Icons.open_in_new_rounded, color: AppColors.ink3, size: 12),
-                ],
-              ],
-            ),
-          ],
-        ),
-      );
-    } else if (type == 'video') {
-      final List<dynamic> mediaList = n['mediaData'] ?? [];
-      final firstMediaUrl = mediaList.isNotEmpty ? (mediaList[0]['url'] ?? '') : '';
-      return GestureDetector(
-        onTap: () => _viewFile(firstMediaUrl),
-        child: Row(
-          children: [
-            const Icon(Icons.video_library_rounded, color: AppColors.evaGreenDeep, size: 16),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                firstMediaUrl.isNotEmpty ? firstMediaUrl : 'No video URL provided',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppText.poppins(size: 12, color: AppColors.evaGreenDeep).copyWith(decoration: TextDecoration.underline),
-              ),
-            ),
-            if (firstMediaUrl.isNotEmpty) ...[
-              const SizedBox(width: 6),
-              const Icon(Icons.open_in_new_rounded, color: AppColors.evaGreenDeep, size: 13),
-            ],
-          ],
-        ),
-      );
-    } else {
-      final List<dynamic> mediaList = n['mediaData'] ?? [];
-      final firstMediaUrl = mediaList.isNotEmpty ? (mediaList[0]['url'] ?? '') : '';
-      final docName = mediaList.isNotEmpty ? (mediaList[0]['name'] ?? 'Document') : 'Document';
-      return GestureDetector(
-        onTap: () => _viewFile(firstMediaUrl),
-        child: Row(
-          children: [
-            const Icon(Icons.insert_drive_file_outlined, color: AppColors.evaGreenDeep, size: 16),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                firstMediaUrl.isNotEmpty ? '$docName ($firstMediaUrl)' : 'No document URL provided',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppText.poppins(size: 12, color: AppColors.evaGreenDeep).copyWith(decoration: TextDecoration.underline),
-              ),
-            ),
-            if (firstMediaUrl.isNotEmpty) ...[
-              const SizedBox(width: 6),
-              const Icon(Icons.open_in_new_rounded, color: AppColors.evaGreenDeep, size: 13),
-            ],
-          ],
-        ),
+          ),
+        ],
       );
     }
+    // Image, video or document: previewed inside the app, not in a browser.
+    return NoteMediaPreview.fromNote(n);
   }
 
   Widget _buildFileSelectorZone(String type) {
@@ -2282,30 +2326,30 @@ class _NotesSheetState extends State<_NotesSheet> {
 
     if (type == 'image') {
       fileLabel = 'Choose image file';
-      acceptedText = 'Accepted: JPG, PNG, GIF, WebP, SVG...';
+      acceptedText = kNoteUploadRules['image']!.hint;
       fileIcon = Icons.image_outlined;
     } else if (type == 'video') {
       fileLabel = 'Choose video file';
-      acceptedText = 'Accepted: MP4';
+      acceptedText = kNoteUploadRules['video']!.hint;
       fileIcon = Icons.videocam_outlined;
     } else if (type == 'document') {
       fileLabel = 'Choose document file';
-      acceptedText = 'Accepted: CSV, Word, Excel, PPT, PDF or TXT';
+      acceptedText = kNoteUploadRules['document']!.hint;
       fileIcon = Icons.description_outlined;
     } else if (type == 'audio') {
       fileLabel = 'Choose audio file';
-      acceptedText = 'Accepted: MP3, WAV, M4A, AAC, OGG';
+      acceptedText = kNoteUploadRules['audio']!.hint;
       fileIcon = Icons.mic_none_rounded;
     }
 
     if (_uploadingFile) {
       return Container(
-        height: 100,
+        height: 84,
         width: double.infinity,
         decoration: BoxDecoration(
           color: AppColors.surface2,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: AppColors.line),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: const Color(0xFFC9D2C6), width: 1.5),
         ),
         alignment: Alignment.center,
         child: Column(
@@ -2319,7 +2363,7 @@ class _NotesSheetState extends State<_NotesSheet> {
             const SizedBox(height: 8),
             Text(
               'Uploading ${_fileName ?? 'file'}...',
-              style: AppText.poppins(size: 12.5, color: AppColors.ink3),
+              style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3),
             ),
           ],
         ),
@@ -2328,23 +2372,23 @@ class _NotesSheetState extends State<_NotesSheet> {
 
     if (_uploadedFileUrl != null) {
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.fromLTRB(14, 10, 4, 10),
         decoration: BoxDecoration(
-          color: AppColors.evaGreen50,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: AppColors.evaGreen200),
+          color: const Color(0xFFF5FBEE),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.evaGreen, width: 1.5),
         ),
         child: Row(
           children: [
-            Icon(fileIcon, color: AppColors.evaGreenDeep, size: 24),
+            Icon(fileIcon, color: AppColors.ink, size: 24),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(_fileName ?? 'Uploaded file', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                  Text(_fileName ?? 'Uploaded file', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
                   if (_fileSize != null)
-                    Text('${(_fileSize! / 1024).toStringAsFixed(1)} KB', style: AppText.poppins(size: 11, color: AppColors.ink3)),
+                    Text('${(_fileSize! / 1024).toStringAsFixed(1)} KB', style: ProtoText.t3()),
                 ],
               ),
             ),
@@ -2363,30 +2407,11 @@ class _NotesSheetState extends State<_NotesSheet> {
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        DottedDropzone(
-          height: 100,
-          onTap: () => _pickFile(type),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.cloud_upload_outlined, color: AppColors.evaGreenDeep, size: 28),
-              const SizedBox(height: 6),
-              Text(
-                fileLabel,
-                style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.evaGreenDeep),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          acceptedText,
-          style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink4),
-        ),
-      ],
+    return _ProtoDropzone(
+      icon: Icons.cloud_upload_outlined,
+      label: fileLabel,
+      hint: acceptedText,
+      onTap: () => _pickFile(type),
     );
   }
 
@@ -2403,7 +2428,7 @@ class _NotesSheetState extends State<_NotesSheet> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Choose Audio Option:', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink2)),
+          Text('Choose Audio Option:', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
           const SizedBox(height: 6),
           Row(
             children: [
@@ -2419,7 +2444,7 @@ class _NotesSheetState extends State<_NotesSheet> {
                       activeColor: AppColors.evaGreen,
                       onChanged: _recording ? null : (val) => setState(() => _audioOption = val!),
                     ),
-                    Text('Record Audio', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
+                    Text('Record Audio', style: AppText.sans(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
                   ],
                 ),
               ),
@@ -2436,7 +2461,7 @@ class _NotesSheetState extends State<_NotesSheet> {
                       activeColor: AppColors.evaGreen,
                       onChanged: _recording ? null : (val) => setState(() => _audioOption = val!),
                     ),
-                    Text('Upload Audio File', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
+                    Text('Upload Audio File', style: AppText.sans(size: 13, weight: FontWeight.w600, color: AppColors.ink)),
                   ],
                 ),
               ),
@@ -2520,20 +2545,7 @@ class _NotesSheetState extends State<_NotesSheet> {
                 ),
               ),
             ] else ...[
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.evaGreen,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                  onPressed: _startRecording,
-                  icon: const Icon(Icons.mic, size: 18),
-                  label: Text('Start Recording', style: AppText.poppins(size: 13.5, weight: FontWeight.bold)),
-                ),
-              ),
+              ProtoButton.outline('Start Recording', icon: Icons.mic_none_rounded, block: true, onTap: _startRecording),
             ],
           ] else ...[
             _buildFileSelectorZone('audio'),
@@ -2547,200 +2559,201 @@ class _NotesSheetState extends State<_NotesSheet> {
 
   @override
   Widget build(BuildContext context) {
+    (Color, Color) pal(String type) => switch (type.toLowerCase()) {
+          'text' => ProtoPal.blue,
+          'audio' => ProtoPal.green,
+          'image' => ProtoPal.orange,
+          'video' => ProtoPal.purple,
+          'document' => ProtoPal.sky,
+          _ => ProtoPal.grey,
+        };
     return sheetScaffold(
       context,
+      fullBleed: true,
       title: 'Add New Note',
       icon: Icons.description_outlined,
       body: SizedBox(
         height: MediaQuery.of(context).size.height * 0.6,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Note Type Selector Header
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Select Note Type', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink3)),
-                  const SizedBox(height: 8),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
+        child: CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Note Type Selector
+                    Text('Select Note Type', style: AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink)),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        for (final t in _noteTypes) ...[
-                          GestureDetector(
+                        for (final t in _noteTypes)
+                          ProtoChip(
+                            label: t.$1[0].toUpperCase() + t.$1.substring(1),
+                            selected: _selectedType == t.$1,
                             onTap: () => _changeType(t.$1),
-                            child: Container(
-                              margin: const EdgeInsets.only(right: 8),
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                              decoration: BoxDecoration(
-                                color: _selectedType == t.$1 ? AppColors.evaGreen50 : AppColors.surface,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: _selectedType == t.$1 ? AppColors.evaGreen : AppColors.line,
-                                  width: 1.5,
-                                ),
-                              ),
-                              child: Row(
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    _buildInputSection(),
+                    const SizedBox(height: 14),
+                    ProtoButton(
+                      _saving ? 'Adding...' : 'Add Note',
+                      block: true,
+                      busy: _saving,
+                      onTap: _saving ? () {} : _add,
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'All Notes (${_notes.length})',
+                            style: AppText.sans(size: 16, weight: FontWeight.w700, color: AppColors.ink),
+                          ),
+                        ),
+                        if (_notes.isNotEmpty)
+                          GestureDetector(
+                            onTap: _clearAllNotes,
+                            child: Text(
+                              'Clear All Notes',
+                              style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.danger),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                ),
+              ),
+            ),
+            if (_loading)
+              const SliverToBoxAdapter(child: SkeletonCards(count: 4, lines: 1, chips: false, padding: EdgeInsets.symmetric(horizontal: 20)))
+            else if (_notes.isEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                sliver: SliverToBoxAdapter(child: Text('No notes found', style: ProtoText.t3())),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                sliver: SliverList.builder(
+                  itemCount: _notes.length,
+                  itemBuilder: (ctx, index) {
+                    final n = _notes[index];
+                    final type = (n['type'] ?? 'text').toString();
+                    final dateTimeStr = _formatDateTime(n['createdAt'] ?? n['date']);
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: AppCard(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // `.sno`
+                            Container(
+                              constraints: const BoxConstraints(minWidth: 26),
+                              height: 26,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(color: AppColors.surface3, borderRadius: BorderRadius.circular(999)),
+                              child: Text('${index + 1}', style: AppText.sans(size: 11, weight: FontWeight.w800, color: AppColors.ink)),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Icon(
-                                    t.$2,
-                                    size: 16,
-                                    color: _selectedType == t.$1 ? AppColors.evaGreenDeep : AppColors.ink3,
+                                  Row(
+                                    children: [
+                                      ProtoPill(type.toUpperCase(), pal: pal(type)),
+                                      const SizedBox(width: 6),
+                                      Flexible(child: Text(dateTimeStr, maxLines: 1, overflow: TextOverflow.ellipsis, style: ProtoText.t3())),
+                                    ],
                                   ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    t.$1[0].toUpperCase() + t.$1.substring(1),
-                                    style: AppText.poppins(
-                                      size: 13,
-                                      weight: FontWeight.w700,
-                                      color: _selectedType == t.$1 ? AppColors.evaGreenDeep : AppColors.ink2,
-                                    ),
-                                  ),
+                                  const SizedBox(height: 4),
+                                  _buildNoteContentWidget(n),
                                 ],
                               ),
                             ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 10),
-
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: _buildInputSection(),
-            ),
-
-            const SizedBox(height: 14),
-
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'All Notes (${_notes.length})',
-                      style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
-                    ),
-                  ),
-                  if (_notes.isNotEmpty)
-                    TextButton(
-                      onPressed: _clearAllNotes,
-                      child: Text(
-                        'Clear All Notes',
-                        style: AppText.poppins(size: 12.5, weight: FontWeight.bold, color: AppColors.danger),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 8),
-
-            Expanded(
-              child: _loading
-                  ? const SkeletonCards(count: 4, lines: 1, chips: false, padding: EdgeInsets.symmetric(horizontal: 20))
-                  : _notes.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(Icons.description_outlined, size: 40, color: AppColors.ink4),
-                              const SizedBox(height: 8),
-                              Text('No notes found', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4)),
-                            ],
-                          ),
-                        )
-                      : ListView.builder(
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
-                          itemCount: _notes.length,
-                          itemBuilder: (ctx, index) {
-                            final n = _notes[index];
-                            final type = (n['type'] ?? 'text').toString();
-                            final typeColor = _getTypeColor(type);
-                            final dateTimeStr = _formatDateTime(n['createdAt'] ?? n['date']);
-
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 12),
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: AppColors.surface,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: AppColors.line),
-                              ),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Container(
-                                    width: 24,
-                                    height: 24,
-                                    alignment: Alignment.center,
-                                    decoration: const BoxDecoration(
-                                      color: AppColors.surface2,
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: Text(
-                                      '${index + 1}',
-                                      style: AppText.poppins(size: 11, weight: FontWeight.bold, color: AppColors.ink3),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                              decoration: BoxDecoration(
-                                                color: typeColor.withOpacity(0.15),
-                                                borderRadius: BorderRadius.circular(4),
-                                              ),
-                                              child: Text(
-                                                type.toUpperCase(),
-                                                style: AppText.poppins(size: 10, weight: FontWeight.w800, color: typeColor),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Text(
-                                              dateTimeStr,
-                                              style: AppText.poppins(size: 11, color: AppColors.ink4),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 6),
-                                        _buildNoteContentWidget(n),
-                                      ],
-                                    ),
-                                  ),
-                                  IconButton(
-                                    onPressed: () => _deleteNote(n['id'] ?? n['_id']),
-                                    icon: const Icon(Icons.delete_outline_rounded, color: AppColors.danger, size: 20),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
+                            IconButton(
+                              onPressed: () => _deleteNote(n['id'] ?? n['_id']),
+                              tooltip: 'Delete note',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.delete_outline_rounded, color: AppColors.ink3, size: 18),
+                            ),
+                          ],
                         ),
-            ),
+                      ),
+                    );
+                  },
+                ),
+              ),
           ],
         ),
       ),
-      footer: primaryButton(
-        context,
-        _saving ? 'Adding...' : 'Add Note',
-        _saving ? () {} : _add,
-        icon: Icons.check_rounded,
-      ),
     );
   }
+}
+
+/// `.dropzone`: a dashed, page-coloured tap area for picking a file.
+class _ProtoDropzone extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String? hint;
+  final VoidCallback? onTap;
+  const _ProtoDropzone({required this.icon, required this.label, this.hint, this.onTap});
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: CustomPaint(
+          painter: _DashPainter(),
+          child: Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(minHeight: 84),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(16)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 24, color: AppColors.ink3),
+                const SizedBox(height: 6),
+                Text(label, textAlign: TextAlign.center, style: AppText.sans(size: 12.5, weight: FontWeight.w500, color: AppColors.ink3)),
+                if (hint != null) ...[
+                  const SizedBox(height: 6),
+                  Text(hint!, textAlign: TextAlign.center, style: ProtoText.t3()),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
+class _DashPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFC9D2C6)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    final path = Path()..addRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(16)));
+    for (final metric in path.computeMetrics()) {
+      var dist = 0.0;
+      while (dist < metric.length) {
+        canvas.drawPath(metric.extractPath(dist, dist + 6), paint);
+        dist += 10;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 // ---------------------------------------------------------------------------
@@ -2772,7 +2785,8 @@ class _ActivityLogsState extends State<_ActivityLogs> {
       final l = await AppScope.of(context).leads.fetchAuditLogs(widget.lead.id);
       if (mounted) {
         setState(() {
-          _logs = l;
+          // The web lists the audit log reversed: the latest activity first.
+          _logs = l.reversed.toList();
           _loading = false;
         });
       }
@@ -2781,151 +2795,184 @@ class _ActivityLogsState extends State<_ActivityLogs> {
     }
   }
 
-  Future<void> _viewFile(String? url) async {
-    if (url == null || url.isEmpty) return;
-    try {
-      final uri = Uri.parse(url);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } else {
-        if (mounted) appToast(context, 'Could not open URL: $url', isError: true);
-      }
-    } catch (e) {
-      if (mounted) appToast(context, 'Error opening URL: $e', isError: true);
-    }
-  }
-
-  String _formatDateOnly(dynamic raw) {
+  /// When the activity happened, in local time with the time of day, as the
+  /// web shows it (e.g. 09-12-2026 16:20:31).
+  String _formatLogTime(dynamic raw) {
     if (raw == null) return '';
     try {
-      final dt = DateTime.parse(raw.toString());
-      return '${dt.day.toString().padLeft(2, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.year}';
+      final dt = DateTime.parse(raw.toString()).toLocal(); // UTC from the server
+      String two(int n) => n.toString().padLeft(2, '0');
+      return '${two(dt.day)}-${two(dt.month)}-${dt.year} ${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
     } catch (_) {
-      return raw.toString().split('T').first;
+      return raw.toString();
     }
   }
 
-  Widget _buildDetailRow(String label, String value, {bool isHeader = false}) {
-    return Row(
-      children: [
-        Expanded(
-          flex: 3,
-          child: Text(
-            label,
-            style: AppText.poppins(size: 11.5, weight: isHeader ? FontWeight.w800 : FontWeight.w600, color: AppColors.ink2),
-          ),
-        ),
-        Expanded(
-          flex: 4,
-          child: Text(
-            value,
-            style: AppText.poppins(
-              size: 11.5,
-              weight: isHeader ? FontWeight.w800 : FontWeight.w700,
-              color: isHeader ? AppColors.ink : AppColors.evaGreenDeep,
+  /// The web's colour per action, with an icon to match.
+  static (IconData, (Color, Color)) _kindLook(LeadActivityKind kind) => switch (kind) {
+        LeadActivityKind.created => (Icons.person_add_alt_1_outlined, ProtoPal.green),
+        LeadActivityKind.added => (Icons.add_rounded, ProtoPal.blue),
+        LeadActivityKind.deleted => (Icons.delete_outline_rounded, ProtoPal.red),
+        LeadActivityKind.other => (Icons.edit_outlined, ProtoPal.grey),
+      };
+
+  Widget _buildDetailRow(String label, String value) {
+    // `kv()`: muted label left, bold value right
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink3)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: AppText.sans(size: 13, weight: FontWeight.w700, color: AppColors.ink),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
-  Widget _buildMediaItemRow(String type, dynamic media) {
+  /// A note's file, opened inside the app like the web shows it in the page:
+  /// photos as thumbnails, audio playable here, video and documents in the
+  /// in-app viewer.
+  Widget _buildMediaItem(String type, dynamic media) {
     if (media is! Map) return const SizedBox.shrink();
     final name = (media['name'] ?? 'File').toString();
-    final url = (media['url'] ?? '').toString();
+    final url = (media['url'] ?? media['fileUrl'] ?? '').toString();
 
-    IconData icon = Icons.insert_drive_file_outlined;
-    if (type == 'image') icon = Icons.image_outlined;
-    if (type == 'video') icon = Icons.videocam_outlined;
-    if (type == 'audio') icon = Icons.play_circle_fill_rounded;
+    if (type == 'audio' && url.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LayoutBuilder(
+            builder: (context, c) => VoiceMessagePlayer(key: ValueKey(url), url: url, width: c.maxWidth.clamp(0.0, 280.0)),
+          ),
+          const SizedBox(height: 2),
+          Text(name, style: ProtoText.t3()),
+        ],
+      );
+    }
 
+    if (type == 'image' && url.isNotEmpty) {
+      return GestureDetector(
+        onTap: () => openMedia(context, url, kind: MediaKind.image, fileName: name),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.network(
+            url,
+            width: 96,
+            height: 72,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => Container(
+              width: 96,
+              height: 72,
+              color: AppColors.surface3,
+              child: const Icon(Icons.image_not_supported_outlined, color: AppColors.ink4),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final isVideo = type == 'video';
     return Container(
-      padding: const EdgeInsets.all(8),
+      padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
       decoration: BoxDecoration(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: AppColors.line),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.line2),
       ),
       child: Row(
         children: [
-          Icon(icon, color: AppColors.evaGreenDeep, size: 20),
+          Icon(isVideo ? Icons.videocam_outlined : Icons.insert_drive_file_outlined, color: AppColors.ink2, size: 20),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink),
+              style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink),
             ),
           ),
           const SizedBox(width: 8),
           if (url.isNotEmpty)
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.evaGreen,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => _viewFile(url),
-              icon: const Icon(Icons.download_rounded, size: 12),
-              label: Text(type == 'image' ? 'View' : 'Download', style: AppText.poppins(size: 10.5, weight: FontWeight.bold, color: Colors.white)),
+            GestureDetector(
+              onTap: () => openMedia(context, url, kind: isVideo ? MediaKind.video : MediaKind.document, fileName: name),
+              child: Text(isVideo ? 'Play' : 'Download', style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark)),
             ),
         ],
       ),
     );
   }
 
-  Widget _buildExpandedDetails(Map<String, dynamic> log, bool isFieldChange, bool isNote, bool isMediaUpload) {
-    final metadata = log['metadata'] ?? {};
+  /// "View Details", as on the web: the field's old and new value, the
+  /// note's type, text and files, or who and when a reminder is for.
+  Widget _buildExpandedDetails(Map<String, dynamic> log) {
+    final metadata = log['metadata'] is Map ? log['metadata'] as Map : const {};
+    const divider = Divider(height: 16, color: AppColors.line2);
 
-    if (isFieldChange) {
+    if (isLeadFieldChange(log)) {
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildDetailRow('Field', (metadata['field'] ?? '—').toString(), isHeader: true),
-          const Divider(height: 12),
-          _buildDetailRow('Old Value', (metadata['oldValue'] ?? '—').toString()),
-          const Divider(height: 12),
-          _buildDetailRow('Updated Value', (metadata['newValue'] ?? '—').toString()),
+          _buildDetailRow('Field', leadActivityValue(metadata['field'])),
+          divider,
+          _buildDetailRow('Old Value', leadActivityValue(metadata['oldValue'])),
+          divider,
+          _buildDetailRow('Updated Value', leadActivityValue(metadata['newValue'])),
         ],
       );
     }
 
-    if (isNote || isMediaUpload) {
+    if (isLeadNoteActivity(log)) {
       final noteType = (metadata['noteType'] ?? 'text').toString().toLowerCase();
+      final media = metadata['mediaData'] is List ? metadata['mediaData'] as List : const [];
+      final recordedAudio = noteType == 'audio' && metadata['audioSource'] == 'record';
+      final recordedUrl = (metadata['audioData'] is Map ? metadata['audioData']['fileUrl'] : metadata['audioData'])?.toString() ?? '';
+      final preview = (metadata['contentPreview'] ?? '').toString().trim();
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Text('Type: ', style: AppText.poppins(size: 12, weight: FontWeight.w600, color: AppColors.ink3)),
-              Text(noteType.toUpperCase(), style: AppText.poppins(size: 12, weight: FontWeight.bold, color: AppColors.ink)),
-            ],
-          ),
-          if (noteType == 'text' && metadata['contentPreview'] != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              (metadata['contentPreview'] ?? '').toString(),
-              style: AppText.poppins(size: 12.5, color: AppColors.ink),
-            ),
+          _buildDetailRow('Type', noteType.isEmpty ? '—' : noteType[0].toUpperCase() + noteType.substring(1)),
+          if (noteType == 'text' && preview.isNotEmpty) ...[
+            divider,
+            Text('Content', style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink3)),
+            const SizedBox(height: 2),
+            Text(preview, style: AppText.sans(size: 13, weight: FontWeight.w500, color: AppColors.ink)),
           ],
-          if (metadata['mediaData'] is List) ...[
+          if (recordedAudio && recordedUrl.isNotEmpty) ...[
             const SizedBox(height: 8),
-            for (final media in (metadata['mediaData'] as List)) ...[
-              _buildMediaItemRow(noteType, media),
-              const SizedBox(height: 6),
-            ],
+            _buildMediaItem('audio', {'url': recordedUrl, 'name': 'Recorded audio'}),
           ],
-          if (noteType == 'audio' && metadata['audioSource'] == 'record' && metadata['audioData'] != null) ...[
+          if (!recordedAudio && media.isNotEmpty) ...[
             const SizedBox(height: 8),
-            _buildMediaItemRow('audio', {
-              'url': metadata['audioData'] is Map ? metadata['audioData']['fileUrl'] : metadata['audioData'],
-              'name': 'Recorded Audio'
-            }),
+            if (noteType == 'image')
+              Wrap(spacing: 8, runSpacing: 8, children: [for (final m in media) _buildMediaItem('image', m)])
+            else
+              for (final m in media) ...[
+                _buildMediaItem(noteType, m),
+                const SizedBox(height: 6),
+              ],
+          ],
+        ],
+      );
+    }
+
+    if (isLeadReminderActivity(log)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildDetailRow('Reminder To', leadActivityValue(metadata['to'])),
+          divider,
+          _buildDetailRow('Reminder Date', leadActivityValue(metadata['dueDate'])),
+          if (leadActivityValue(metadata['notes']) != '—') ...[
+            divider,
+            _buildDetailRow('Notes', leadActivityValue(metadata['notes'])),
           ],
         ],
       );
@@ -2939,6 +2986,7 @@ class _ActivityLogsState extends State<_ActivityLogs> {
     final displayName = widget.lead.name.isEmpty ? (widget.lead.mobile.isEmpty ? 'Unknown' : widget.lead.mobile) : widget.lead.name;
     return sheetScaffold(
       context,
+      fullBleed: true,
       title: 'Activity logs · $displayName',
       icon: Icons.timeline_rounded,
       body: SizedBox(
@@ -2946,135 +2994,98 @@ class _ActivityLogsState extends State<_ActivityLogs> {
         child: _loading
             ? const SkeletonCards(count: 5, lines: 1, chips: false, padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8))
             : _logs.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.timeline_rounded, size: 40, color: AppColors.ink4),
-                        const SizedBox(height: 8),
-                        Text('No activity recorded', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4)),
-                      ],
-                    ),
-                  )
+                ? const ProtoEmptyState(icon: Icons.timeline_rounded, title: 'No activity recorded')
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                    itemCount: _logs.length,
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+                    itemCount: _logs.length + 1,
                     itemBuilder: (_, i) {
-                      final log = _logs[i];
-                      final logId = (log['id'] ?? log['_id'] ?? i.toString()).toString();
+                      if (i == 0) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Text(
+                            'Lead Activity History (${_logs.length})',
+                            style: AppText.sans(size: 14, weight: FontWeight.w700, color: AppColors.ink),
+                          ),
+                        );
+                      }
+                      final log = _logs[i - 1];
+                      final logId = (log['id'] ?? log['_id'] ?? '$i').toString();
                       final isExpanded = _expandedLogIds.contains(logId);
-                      final dateStr = _formatDateOnly(log['createdAt'] ?? log['date']);
-                      final isFieldChange = log['metadata'] != null &&
-                          log['metadata']['oldValue'] != null &&
-                          log['metadata']['newValue'] != null;
-                      final isNote = log['action'] != null &&
-                          log['action'].toString().contains('note') &&
-                          log['metadata'] != null &&
-                          (log['metadata']['contentPreview'] != null ||
-                              log['metadata']['noteType'] != null);
-                      final isMediaUpload = log['action'] != null &&
-                          log['action'].toString().contains('note_added') &&
-                          log['metadata'] != null &&
-                          log['metadata']['noteType'] != null &&
-                          ['image', 'video', 'audio', 'document'].contains(log['metadata']['noteType'].toString().toLowerCase());
+                      final dateStr = _formatLogTime(log['createdAt'] ?? log['date']);
+                      final hasDetails = isLeadFieldChange(log) || isLeadNoteActivity(log) || isLeadReminderActivity(log);
+                      final user = (log['user'] ?? 'System').toString();
+                      final (icon, pal) = _kindLook(leadActivityKind(log['action']));
 
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.line),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.surface2,
-                                    shape: BoxShape.circle,
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: AppCard(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: BoxDecoration(color: pal.$1, shape: BoxShape.circle),
+                                    child: Icon(icon, color: pal.$2, size: 16),
                                   ),
-                                  child: const Icon(Icons.person_outline_rounded, color: AppColors.ink3, size: 18),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        (log['description'] ?? '').toString(),
-                                        style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        (log['user'] ?? 'System').toString(),
-                                        style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink4),
-                                      ),
-                                    ],
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          (log['description'] ?? '').toString(),
+                                          style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink),
+                                        ),
+                                        const SizedBox(height: 1),
+                                        Text(
+                                          dateStr.isEmpty ? user : '$user · $dateStr',
+                                          style: ProtoText.t3(),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  dateStr,
-                                  style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink3),
-                                ),
-                              ],
-                            ),
-                            if (isFieldChange || isNote || isMediaUpload) ...[
-                              const SizedBox(height: 8),
-                              InkWell(
-                                onTap: () {
-                                  setState(() {
-                                    if (isExpanded) {
-                                      _expandedLogIds.remove(logId);
-                                    } else {
-                                      _expandedLogIds.add(logId);
-                                    }
-                                  });
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 4),
+                                ],
+                              ),
+                              if (hasDetails) ...[
+                                const SizedBox(height: 6),
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () {
+                                    setState(() {
+                                      if (isExpanded) {
+                                        _expandedLogIds.remove(logId);
+                                      } else {
+                                        _expandedLogIds.add(logId);
+                                      }
+                                    });
+                                  },
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(
-                                        isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                                        size: 16,
-                                        color: AppColors.evaGreenDeep,
-                                      ),
-                                      const SizedBox(width: 4),
+                                      Icon(isExpanded ? Icons.arrow_drop_up_rounded : Icons.arrow_drop_down_rounded, size: 18, color: AppColors.evaGreenDark),
                                       Text(
-                                        'View Details',
-                                        style: AppText.poppins(
-                                          size: 12,
-                                          weight: FontWeight.w700,
-                                          color: AppColors.evaGreenDeep,
-                                        ),
+                                        isExpanded ? 'Hide Details' : 'View Details',
+                                        style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark),
                                       ),
                                     ],
                                   ),
                                 ),
-                              ),
-                            ],
-                            if (isExpanded) ...[
-                              const SizedBox(height: 10),
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: AppColors.surface2,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: AppColors.line),
+                              ],
+                              if (hasDetails && isExpanded) ...[
+                                const SizedBox(height: 6),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(12)),
+                                  child: _buildExpandedDetails(log),
                                 ),
-                                child: _buildExpandedDetails(log, isFieldChange, isNote, isMediaUpload),
-                              ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       );
                     },
@@ -3134,7 +3145,7 @@ class _CallLogsState extends State<_CallLogs> {
   String _formatCallDateFriendly(dynamic raw) {
     if (raw == null) return '';
     try {
-      final dt = DateTime.parse(raw.toString());
+      final dt = DateTime.parse(raw.toString()).toLocal(); // UTC from the server
       final now = DateTime.now();
       final diff = now.difference(dt);
       if (diff.inDays == 0 && dt.day == now.day) {
@@ -3180,31 +3191,17 @@ class _CallLogsState extends State<_CallLogs> {
     final displayName = widget.lead.name.isEmpty ? (widget.lead.mobile.isEmpty ? 'Unknown' : widget.lead.mobile) : widget.lead.name;
     return sheetScaffold(
       context,
+      fullBleed: true,
       title: 'Call logs · $displayName',
       icon: Icons.call_made_rounded,
       body: SizedBox(
         height: MediaQuery.of(context).size.height * 0.55,
         child: _loading
-            ? const SkeletonList(itemCount: 7, avatarSize: 36, padding: EdgeInsets.symmetric(horizontal: 4, vertical: 8))
+            ? const SkeletonList(itemCount: 7, avatarSize: 36, padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8))
             : _calls.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          width: 64,
-                          height: 64,
-                          alignment: Alignment.center,
-                          decoration: const BoxDecoration(color: AppColors.surface2, shape: BoxShape.circle),
-                          child: const Icon(Icons.call_outlined, size: 28, color: AppColors.ink4),
-                        ),
-                        const SizedBox(height: 14),
-                        Text('No call logs found for this lead', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink2)),
-                      ],
-                    ),
-                  )
+                ? const ProtoEmptyState(icon: Icons.call_outlined, title: 'No call logs found for this lead')
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
                     itemCount: _calls.length,
                     itemBuilder: (_, i) {
                       final c = _calls[i];
@@ -3214,42 +3211,36 @@ class _CallLogsState extends State<_CallLogs> {
                       final recUrl = c['recordingUrl']?.toString() ?? c['fullCallData']?['RecordingUrl']?.toString() ?? '';
 
                       String title = 'Outgoing call';
-                      IconData icon = Icons.call_made_rounded;
-                      Color iconColor = AppColors.evaGreenDeep;
+                      IconData icon = Icons.call_outlined;
+                      Color iconColor = AppColors.evaGreen;
 
                       if (status == 'missed' || status == 'no-answer' || status == 'failed') {
                         title = 'Missed call';
                         icon = Icons.call_missed_rounded;
-                        iconColor = AppColors.danger;
+                        iconColor = const Color(0xFFDC2626);
                       } else if (direction == 'inbound' || direction == 'incoming') {
                         title = 'Incoming call';
                         icon = Icons.call_received_rounded;
-                        iconColor = Colors.blue;
+                        iconColor = const Color(0xFF2563EB);
                       }
 
-                      final subtitle = durationSec > 0 
+                      final subtitle = durationSec > 0
                           ? _formatCallDuration(durationSec)
                           : (c['callFrom'] ?? c['from'] ?? widget.lead.mobile).toString();
+                      final when = _formatCallDateFriendly(c['createdAt'] ?? c['date']);
 
+                      // `.li` with a hairline
                       return Container(
-                        margin: const EdgeInsets.only(bottom: 12),
+                        margin: const EdgeInsets.only(bottom: 14),
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.line),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: AppColors.line2),
                         ),
                         child: Row(
                           children: [
-                            Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: iconColor.withOpacity(0.1),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(icon, color: iconColor, size: 18),
-                            ),
+                            ProtoTile(icon, size: 38, pal: (AppColors.surface2, iconColor)),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(
@@ -3257,43 +3248,26 @@ class _CallLogsState extends State<_CallLogs> {
                                 children: [
                                   Text(
                                     title,
-                                    style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.ink),
+                                    style: AppText.sans(size: 14, weight: FontWeight.w700, color: iconColor),
                                   ),
-                                  const SizedBox(height: 3),
+                                  const SizedBox(height: 1),
                                   Text(
-                                    subtitle,
-                                    style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3),
+                                    when.isEmpty ? subtitle : '$subtitle · $when',
+                                    style: ProtoText.t3(),
                                   ),
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Text(
-                                  _formatCallDateFriendly(c['createdAt'] ?? c['date']),
-                                  style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: AppColors.ink3),
+                            if (recUrl.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              GestureDetector(
+                                onTap: () => _playRecording(recUrl),
+                                child: Text(
+                                  '▶ Recording',
+                                  style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: AppColors.evaGreenDark),
                                 ),
-                                if (recUrl.isNotEmpty) ...[
-                                  const SizedBox(height: 4),
-                                  InkWell(
-                                    onTap: () => _playRecording(recUrl),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Icon(Icons.play_circle_outline, size: 14, color: AppColors.evaGreenDeep),
-                                        const SizedBox(width: 2),
-                                        Text(
-                                          'Recording',
-                                          style: AppText.poppins(size: 10, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
+                              ),
+                            ],
                           ],
                         ),
                       );
@@ -3406,11 +3380,22 @@ class _CallScreenState extends State<_CallScreen> {
 // Import wizard (Upload -> Map -> Preview -> Import) + business-card scanner
 // ---------------------------------------------------------------------------
 
-Future<void> showImportWizard(BuildContext context, {VoidCallback? onDone}) => showAppSheet(context, _ImportWizard(onDone: onDone));
+/// Leads › Import, or with [asCustomers] the "Import Customers" of
+/// Companies and Customers: as on the web, every row is then saved as a
+/// customer (status Converted unless the file gives one, marked converted,
+/// converted today), so it shows under Companies and Customers.
+Future<void> showImportWizard(BuildContext context, {VoidCallback? onDone, bool asCustomers = false}) =>
+    showAppSheet(context, _ImportWizard(onDone: onDone, asCustomers: asCustomers));
+
+/// The import window's heading and its line under the file picker.
+(String, String) importWizardTitles({required bool asCustomers}) => asCustomers
+    ? ('Import Customers', 'Upload a CSV file to import your contacts as customers')
+    : ('Import Leads', 'Upload a CSV file to import your contacts as leads');
 
 class _ImportWizard extends StatefulWidget {
   final VoidCallback? onDone;
-  const _ImportWizard({this.onDone});
+  final bool asCustomers;
+  const _ImportWizard({this.onDone, this.asCustomers = false});
   @override
   State<_ImportWizard> createState() => _ImportWizardState();
 }
@@ -3708,9 +3693,11 @@ class _ImportWizardState extends State<_ImportWizard> {
         lead['countryCode'] = '91'; // Default to 91 matching web
       }
 
-      lead['status'] = (lead['status']?.toString().isNotEmpty == true) ? lead['status'] : 'New Lead';
+      final asCustomer = widget.asCustomers;
+      lead['status'] = (lead['status']?.toString().isNotEmpty == true) ? lead['status'] : (asCustomer ? 'Converted' : 'New Lead');
       lead['source'] = (lead['source']?.toString().isNotEmpty == true) ? lead['source'] : 'Import';
-      lead['isConverted'] = false;
+      lead['isConverted'] = asCustomer;
+      if (asCustomer) lead['conversionDate'] = DateTime.now().toUtc().toIso8601String();
       lead['tags'] = [];
       lead['description'] = lead['description']?.toString() ?? '';
       lead['notes'] = '';
@@ -3854,25 +3841,29 @@ class _ImportWizardState extends State<_ImportWizard> {
 
     return sheetScaffold(
       context,
-      title: 'Import Leads',
+      fullBleed: true,
+      title: importWizardTitles(asCustomers: widget.asCustomers).$1,
       icon: Icons.download_rounded,
       body: SizedBox(
         height: MediaQuery.of(context).size.height * 0.68,
         child: Column(children: [
+          // `.steps`: numbered circles joined by short lines
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 6, 20, 10),
-            child: Row(children: [
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               for (var i = 0; i < _steps.length; i++) ...[
                 Container(
-                  width: 24,
-                  height: 24,
+                  width: 30,
+                  height: 30,
                   alignment: Alignment.center,
-                  decoration: BoxDecoration(color: i <= _step ? AppColors.evaGreen : AppColors.surface2, shape: BoxShape.circle),
-                  child: i < _step
-                      ? const Icon(Icons.check_rounded, size: 14, color: Colors.white)
-                      : Text('${i + 1}', style: AppText.poppins(size: 11, weight: FontWeight.w800, color: i == _step ? Colors.white : AppColors.ink4)),
+                  decoration: BoxDecoration(
+                    color: i <= _step ? AppColors.evaGreen : Colors.white,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: i <= _step ? AppColors.evaGreen : AppColors.line, width: 2),
+                  ),
+                  child: Text('${i + 1}', style: AppText.sans(size: 12, weight: FontWeight.w800, color: i <= _step ? Colors.white : AppColors.ink3)),
                 ),
-                if (i != _steps.length - 1) Expanded(child: Container(height: 2, color: i < _step ? AppColors.evaGreen : AppColors.line)),
+                if (i != _steps.length - 1) Container(width: 34, height: 2, color: AppColors.line),
               ],
             ]),
           ),
@@ -3885,172 +3876,91 @@ class _ImportWizardState extends State<_ImportWizard> {
       ),
       footer: _step == 3
           ? const SizedBox.shrink()
-          : Row(
-              children: [
-                if (_step > 0 && _step < 3) ...[
+          : Padding(
+              padding: EdgeInsets.fromLTRB(20, 2, 20, 2 + MediaQuery.of(context).padding.bottom),
+              child: Row(
+                children: [
+                  if (_step > 0 && _step < 3) ...[
+                    Expanded(
+                      flex: 5,
+                      child: ProtoButton.soft('Back', onTap: () => setState(() => _step--)),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => setState(() => _step--),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        side: const BorderSide(color: AppColors.line),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      child: Text('Back', style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink)),
+                    flex: _step == 2 ? 7 : 5,
+                    child: ProtoButton(
+                      _step == 2 ? 'Import $toImportCount Contacts' : 'Continue',
+                      onTap: _next,
                     ),
                   ),
-                  const SizedBox(width: 12),
                 ],
-                Expanded(
-                  flex: 2,
-                  child: primaryButton(
-                    context,
-                    _step == 2 ? 'Import $toImportCount Contacts' : 'Continue',
-                    _next,
-                    icon: Icons.arrow_forward_rounded,
-                  ),
-                ),
-              ],
+              ),
             ),
     );
   }
 
   Widget _stepBody(({List<Map<String, dynamic>> unique, List<Map<String, dynamic>> duplicates}) categorized) {
+    final bold = AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink);
+    Widget toggleRow(String label, bool value, ValueChanged<bool>? onChanged) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(children: [
+            Expanded(child: Text(label, style: AppText.sans(size: 13.5, weight: FontWeight.w700, color: AppColors.ink))),
+            ProtoSwitch(value: value, onChanged: onChanged),
+          ]),
+        );
     switch (_step) {
       case 0:
-        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const SizedBox(height: 10),
-          Center(
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
             child: Column(
               children: [
-                Container(
-                  width: 56,
-                  height: 56,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF0FDF4),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Icon(Icons.description_rounded, size: 30, color: AppColors.evaGreen),
-                ),
-                const SizedBox(height: 12),
+                const ProtoTile(Icons.description_outlined, size: 56, radius: 18, pal: (AppColors.evaGreen50, AppColors.evaGreen)),
+                const SizedBox(height: 8),
+                Text(importWizardTitles(asCustomers: widget.asCustomers).$1, style: AppText.display(size: 18, weight: FontWeight.w700, color: AppColors.ink)),
+                const SizedBox(height: 8),
                 Text(
-                  'Import Leads',
-                  style: AppText.poppins(size: 16.5, weight: FontWeight.w800, color: AppColors.ink),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Upload a CSV file to import your contacts as leads',
+                  importWizardTitles(asCustomers: widget.asCustomers).$2,
                   textAlign: TextAlign.center,
-                  style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink4),
+                  style: ProtoText.t3(),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ProtoButton.outline(_fileChosen ? _fileName : 'Select File', icon: Icons.file_upload_outlined, onTap: _pickFile),
+                    // The web's Import Customers window offers the sample file
+                    // right beside Select File.
+                    if (widget.asCustomers)
+                      ProtoButton.outline('Sample CSV File', icon: Icons.file_download_outlined,
+                          onTap: () => downloadMedia(context, kSampleContactsCsvUrl, fileName: 'Samplecontact.csv')),
+                  ],
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 20),
-          GestureDetector(
-            onTap: _pickFile,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 24),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xFFD1FAE5)),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.file_upload_outlined, size: 18, color: AppColors.evaGreen),
-                  const SizedBox(width: 8),
-                  Text(
-                    _fileChosen ? _fileName : 'Select File',
-                    style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.evaGreenDeep),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.line),
-            ),
+          const SizedBox(height: 14),
+          AppCard(
+            padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Text(
-                    'Duplicate Detection Settings',
-                    style: AppText.poppins(size: 13.5, weight: FontWeight.w800, color: AppColors.ink),
-                  ),
-                ),
-                const Divider(height: 1, color: AppColors.line),
-                Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Check for duplicates based on:',
-                        style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Icon(Icons.check_box_rounded, color: AppColors.ink4.withValues(alpha: 0.5), size: 20),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Mobile Number (Required)',
-                            style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      GestureDetector(
-                        onTap: () => setState(() => _checkEmail = !_checkEmail),
-                        child: Row(
-                          children: [
-                            Icon(
-                              _checkEmail ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
-                              color: _checkEmail ? AppColors.evaGreen : AppColors.ink4,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Email Address',
-                              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      GestureDetector(
-                        onTap: () => setState(() => _checkName = !_checkName),
-                        child: Row(
-                          children: [
-                            Icon(
-                              _checkName ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
-                              color: _checkName ? AppColors.evaGreen : AppColors.ink4,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Name',
-                              style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                Text('Duplicate Detection Settings', style: bold),
+                const SizedBox(height: 10),
+                Text('Check for duplicates based on:', style: ProtoText.t3()),
+                const SizedBox(height: 10),
+                toggleRow('Mobile Number (Required)', true, null),
+                const SizedBox(height: 10),
+                toggleRow('Email Address', _checkEmail, (_) => setState(() => _checkEmail = !_checkEmail)),
+                const SizedBox(height: 10),
+                toggleRow('Name', _checkName, (_) => setState(() => _checkName = !_checkName)),
               ],
             ),
           ),
+          const SizedBox(height: 12),
         ]);
 
       case 1: // Map Fields step with mandatory column validation
@@ -4059,43 +3969,29 @@ class _ImportWizardState extends State<_ImportWizard> {
           children: [
             Text(
               'Map CSV columns to lead fields. Mandatory fields (*) must be mapped.',
-              style: AppText.poppins(size: 12.5, weight: FontWeight.w600, color: AppColors.ink3),
+              style: ProtoText.t2(),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             for (final header in _headers) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            header,
-                            style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Sample: ${_parsedRows.length > 1 && _headers.indexOf(header) < _parsedRows[1].length ? _parsedRows[1][_headers.indexOf(header)] : "-"}',
-                            style: AppText.poppins(size: 11, weight: FontWeight.w500, color: AppColors.ink4),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: AppCard(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(header, style: bold),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Sample: ${_parsedRows.length > 1 && _headers.indexOf(header) < _parsedRows[1].length ? _parsedRows[1][_headers.indexOf(header)] : "-"}',
+                        style: ProtoText.t3(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    SizedBox(
-                      width: 160,
-                      child: formSelect<String>(
+                      const SizedBox(height: 6),
+                      Text('Map to', style: AppText.sans(size: 12, weight: FontWeight.w700, color: AppColors.ink2)),
+                      const SizedBox(height: 6),
+                      formSelect<String>(
                         value: _fieldMapping[header] == '' ? null : _fieldMapping[header],
                         placeholder: 'Select field',
                         options: [
@@ -4112,8 +4008,8 @@ class _ImportWizardState extends State<_ImportWizard> {
                           });
                         },
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -4125,98 +4021,48 @@ class _ImportWizardState extends State<_ImportWizard> {
         final duplicateList = categorized.duplicates;
         final totalPages = (duplicateList.length / _pageSize).ceil();
         final pagedDuplicates = duplicateList.skip((_duplicatePage - 1) * _pageSize).take(_pageSize).toList();
+        final th = AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.ink3);
+        final td = AppText.sans(size: 12, weight: FontWeight.w500, color: AppColors.ink);
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Preview Data', style: AppText.poppins(size: 16, weight: FontWeight.w800, color: AppColors.ink)),
-            const SizedBox(height: 4),
+            Text('Preview Data', style: AppText.display(size: 18, weight: FontWeight.w700, color: AppColors.ink)),
+            const SizedBox(height: 14),
             Text(
               'Review the mapped data before importing. Duplicates have been detected and separated.',
-              style: AppText.poppins(size: 12.5, weight: FontWeight.w500, color: AppColors.ink4),
+              style: ProtoText.t3(),
             ),
             const SizedBox(height: 14),
 
-            // Tab bar: Unique Records (N) | Duplicates (M)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  GestureDetector(
-                    onTap: () => setState(() => _previewTab = 0),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: _previewTab == 0 ? const Color(0xFFE8FDF0) : Colors.transparent,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: _previewTab == 0 ? AppColors.evaGreen : AppColors.line),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.check_circle_outline_rounded, size: 15, color: _previewTab == 0 ? AppColors.evaGreenDeep : AppColors.ink3),
-                          const SizedBox(width: 5),
-                          Text('Unique Records (${uniqueList.length})', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: _previewTab == 0 ? AppColors.evaGreenDeep : AppColors.ink3)),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: () => setState(() => _previewTab = 1),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: _previewTab == 1 ? const Color(0xFFFEF3C7) : Colors.transparent,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: _previewTab == 1 ? const Color(0xFFF59E0B) : AppColors.line),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.warning_amber_rounded, size: 15, color: _previewTab == 1 ? const Color(0xFFB45309) : AppColors.ink3),
-                          const SizedBox(width: 5),
-                          Text('Duplicates (${duplicateList.length})', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: _previewTab == 1 ? const Color(0xFFB45309) : AppColors.ink3)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            // Tab chips: Unique Records (N) | Duplicates (M)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ProtoChip(label: '✓ Unique Records (${uniqueList.length})', selected: _previewTab == 0, onTap: () => setState(() => _previewTab = 0)),
+                ProtoChip(label: '⚠ Duplicates (${duplicateList.length})', selected: _previewTab == 1, onTap: () => setState(() => _previewTab = 1)),
+              ],
             ),
             const SizedBox(height: 14),
 
             if (_previewTab == 0) ...[
               // Unique Records Tab
               if (uniqueList.isEmpty) ...[
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 40),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.line),
-                  ),
-                  child: Column(
-                    children: [
-                      const Icon(Icons.inbox_outlined, size: 40, color: AppColors.ink4),
-                      const SizedBox(height: 8),
-                      Text('No data', style: AppText.poppins(size: 13, weight: FontWeight.w600, color: AppColors.ink4)),
-                    ],
-                  ),
-                ),
+                const ProtoEmptyState(icon: Icons.inbox_outlined, title: 'No data'),
               ] else ...[
                 for (final r in uniqueList.take(10))
                   Container(
-                    margin: const EdgeInsets.only(bottom: 8),
+                    margin: const EdgeInsets.only(bottom: 14),
                     padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(11), border: Border.all(color: AppColors.line)),
+                    decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(16)),
                     child: Row(children: [
-                      InitialsAvatar(initials: _initials(r['name'] ?? ''), color: avatarColorFor(r['name'] ?? ''), size: 34, radius: 10),
-                      const SizedBox(width: 10),
+                      InitialsAvatar(initials: _initials(r['name'] ?? ''), color: avatarColorFor(r['name'] ?? ''), size: 46, radius: 23),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(r['name'] ?? '', style: AppText.poppins(size: 13.5, weight: FontWeight.w700, color: AppColors.ink)),
-                          const SizedBox(height: 2),
-                          Text('+${r['countryCode']} ${r['mobile']} ${r['email'] != null ? "· ${r['email']}" : ""}', style: AppText.poppins(size: 11.5, color: AppColors.ink3)),
+                          Text(r['name'] ?? '', style: AppText.sans(size: 15, weight: FontWeight.w700, color: AppColors.ink)),
+                          Text('+${r['countryCode']} ${r['mobile']} ${r['email'] != null ? "· ${r['email']}" : ""}', style: ProtoText.t3()),
                         ]),
                       ),
                     ]),
@@ -4225,123 +4071,77 @@ class _ImportWizardState extends State<_ImportWizard> {
             ] else ...[
               // Duplicates Tab (Screenshot 2!)
               if (duplicateList.isEmpty) ...[
+                const ProtoEmptyState(icon: Icons.check_circle_outline_rounded, title: 'No duplicate records found!'),
+              ] else ...[
+                // Amber notice (`.autherr`)
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   decoration: BoxDecoration(
-                    color: AppColors.surface,
+                    color: const Color(0xFFFBF1D8),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.line),
                   ),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.check_circle_outline_rounded, size: 40, color: AppColors.evaGreen),
-                      const SizedBox(height: 8),
-                      Text('No duplicate records found!', style: AppText.poppins(size: 13, weight: FontWeight.w700, color: AppColors.evaGreenDeep)),
+                      Text('Found ${duplicateList.length} duplicate records', style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: const Color(0xFF7A5304))),
+                      Text('These records match existing leads based on the duplicate check criteria.', style: AppText.sans(size: 12.5, weight: FontWeight.w600, color: const Color(0xFF7A5304))),
                     ],
                   ),
-                ),
-              ] else ...[
-                // Yellow Notice Banner
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFEF3C7),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFFFCD34D)),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.error_outline_rounded, color: Color(0xFFD97706), size: 20),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Found ${duplicateList.length} duplicate records', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: const Color(0xFFB45309))),
-                            Text('These records match existing leads based on the duplicate check criteria.', style: AppText.poppins(size: 11.5, weight: FontWeight.w500, color: const Color(0xFF92400E))),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                // Duplicate Actions Section: Header Row + Full-Width Dropdown Select
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('Duplicate Action', style: AppText.poppins(size: 13, weight: FontWeight.w800, color: AppColors.ink)),
-                        OutlinedButton.icon(
-                          onPressed: () => _exportDuplicates(duplicateList),
-                          icon: const Icon(Icons.download_rounded, size: 14, color: AppColors.ink),
-                          label: Text('Export Duplicates', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink)),
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            side: const BorderSide(color: AppColors.line),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    formSelect<String>(
-                      value: _duplicateAction,
-                      placeholder: 'Select Action',
-                      options: const [
-                        ('skip', 'Skip Duplicates'),
-                        ('overwrite', 'Overwrite Existing'),
-                        ('include_all', 'Import All (Include Duplicates)'),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setState(() => _duplicateAction = v);
-                      },
-                    ),
-                  ],
                 ),
                 const SizedBox(height: 14),
 
-                // Table of duplicates
-                Container(
-                  decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.line)),
+                // Duplicate Actions Section: Header Row + Full-Width Dropdown Select
+                Row(
+                  children: [
+                    Expanded(child: Text('Duplicate Action', style: bold)),
+                    ProtoButton.outline('Export Duplicates', small: true, onTap: () => _exportDuplicates(duplicateList)),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                formSelect<String>(
+                  value: _duplicateAction,
+                  placeholder: 'Select Action',
+                  options: const [
+                    ('skip', 'Skip Duplicates'),
+                    ('overwrite', 'Overwrite Existing'),
+                    ('include_all', 'Import All (Include Duplicates)'),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _duplicateAction = v);
+                  },
+                ),
+                const SizedBox(height: 14),
+
+                // Table of duplicates (`.tbl` in a card)
+                AppCard(
+                  padding: EdgeInsets.zero,
                   child: Column(
                     children: [
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                        color: AppColors.surface2,
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
                         child: Row(
                           children: [
-                            SizedBox(width: 45, child: Text('Code', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3))),
-                            SizedBox(width: 95, child: Text('Mobile', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3))),
-                            Expanded(child: Text('Name', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3))),
-                            SizedBox(width: 75, child: Text('Status', style: AppText.poppins(size: 11, weight: FontWeight.w700, color: AppColors.ink3))),
+                            SizedBox(width: 45, child: Text('Code', style: th)),
+                            SizedBox(width: 95, child: Text('Mobile', style: th)),
+                            Expanded(child: Text('Name', style: th)),
+                            SizedBox(width: 82, child: Text('Status', style: th)),
                           ],
                         ),
                       ),
-                      const Divider(height: 1, color: AppColors.line),
                       for (final item in pagedDuplicates)
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line, width: 0.5))),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line2))),
                           child: Row(
                             children: [
-                              SizedBox(width: 45, child: Text('${item['countryCode']}', style: AppText.poppins(size: 11.5, color: AppColors.ink))),
-                              SizedBox(width: 95, child: Text('${item['mobile']}', style: AppText.poppins(size: 11.5, weight: FontWeight.w600, color: AppColors.ink))),
-                              Expanded(child: Text('${item['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: AppColors.ink))),
-                              SizedBox(
-                                width: 75,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                                  decoration: BoxDecoration(color: const Color(0xFFFEF3C7), borderRadius: BorderRadius.circular(4), border: Border.all(color: const Color(0xFFFCD34D))),
-                                  child: Text('Duplicate', textAlign: TextAlign.center, style: AppText.poppins(size: 10, weight: FontWeight.w800, color: const Color(0xFFB45309))),
-                                ),
+                              SizedBox(width: 45, child: Text('${item['countryCode']}', style: td)),
+                              SizedBox(width: 95, child: Text('${item['mobile']}', style: td)),
+                              Expanded(child: Text('${item['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: td)),
+                              const SizedBox(
+                                width: 82,
+                                child: Align(alignment: Alignment.centerLeft, child: ProtoPill('Duplicate', pal: ProtoPal.amber)),
                               ),
                             ],
                           ),
@@ -4363,12 +4163,15 @@ class _ImportWizardState extends State<_ImportWizard> {
                           onTap: () => setState(() => _duplicatePage = p),
                           child: Container(
                             margin: const EdgeInsets.symmetric(horizontal: 3),
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            constraints: const BoxConstraints(minWidth: 32),
+                            height: 32,
+                            alignment: Alignment.center,
                             decoration: BoxDecoration(
-                              color: _duplicatePage == p ? AppColors.evaGreen : Colors.transparent,
-                              borderRadius: BorderRadius.circular(4),
+                              color: _duplicatePage == p ? AppColors.ink : Colors.white,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: _duplicatePage == p ? AppColors.ink : AppColors.line),
                             ),
-                            child: Text('$p', style: AppText.poppins(size: 11.5, weight: FontWeight.w700, color: _duplicatePage == p ? Colors.white : AppColors.ink2)),
+                            child: Text('$p', style: AppText.sans(size: 12, weight: FontWeight.w700, color: _duplicatePage == p ? Colors.white : AppColors.ink)),
                           ),
                         ),
                       ],
@@ -4382,30 +4185,30 @@ class _ImportWizardState extends State<_ImportWizard> {
               ],
             ],
 
-            const SizedBox(height: 16),
-            // Send Alert Message checkbox
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(color: const Color(0xFFF0FDF4), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0xFFBBF7D0))),
-              child: GestureDetector(
-                onTap: () => setState(() => _sendAlertMessage = !_sendAlertMessage),
+            const SizedBox(height: 14),
+            // Send Alert Message checkbox (tinted card)
+            GestureDetector(
+              onTap: () => setState(() => _sendAlertMessage = !_sendAlertMessage),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(color: AppColors.evaGreen50, borderRadius: BorderRadius.circular(20), border: Border.all(color: AppColors.evaGreen200)),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Icon(
                       _sendAlertMessage ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
-                      color: _sendAlertMessage ? AppColors.evaGreen : AppColors.ink4,
+                      color: _sendAlertMessage ? AppColors.evaGreen : const Color(0xFFC9D2C6),
                       size: 20,
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Send new lead alert message for imported contacts', style: AppText.poppins(size: 12.5, weight: FontWeight.w700, color: AppColors.ink)),
+                          Text('Send new lead alert message for imported contacts', style: AppText.sans(size: 14, weight: FontWeight.w600, color: AppColors.ink)),
                           const SizedBox(height: 2),
-                          Text('This will trigger notifications for each successfully imported lead', style: AppText.poppins(size: 11, color: AppColors.ink3)),
+                          Text('This will trigger notifications for each successfully imported lead', style: ProtoText.t3()),
                         ],
                       ),
                     ),
@@ -4413,52 +4216,43 @@ class _ImportWizardState extends State<_ImportWizard> {
                 ),
               ),
             ),
+            const SizedBox(height: 12),
           ],
         );
 
       default: // Step 3: Import Complete (Screenshot 3!)
         return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 24),
+          padding: const EdgeInsets.only(top: 4, bottom: 24),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Import Complete', style: AppText.poppins(size: 18, weight: FontWeight.w800, color: AppColors.ink)),
-              const SizedBox(height: 24),
+              Text('Import Complete', textAlign: TextAlign.center, style: AppText.display(size: 19, weight: FontWeight.w700, color: AppColors.ink)),
+              const SizedBox(height: 14),
 
               // 4 Stat Metric Cards (Total | Success | Failed | Duplicates)
               Row(
                 children: [
-                  Expanded(
-                    child: _statCard('Total', '$_totalParsedCount', AppColors.ink),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _statCard('Success', '$_successCount', AppColors.evaGreenDeep),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _statCard('Failed', '$_failedCount', AppColors.danger),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _statCard('Duplicates', '$_duplicateCount', const Color(0xFFD97706)),
-                  ),
+                  Expanded(child: _statCard('Total', '$_totalParsedCount', ProtoPal.grey.$2, ProtoPal.grey.$1)),
+                  const SizedBox(width: 12),
+                  Expanded(child: _statCard('Success', '$_successCount', ProtoPal.green.$2, ProtoPal.green.$1)),
                 ],
               ),
-              const SizedBox(height: 32),
-              Center(
-                child: ElevatedButton(
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                    widget.onDone?.call();
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.evaGreen,
-                    padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    elevation: 0,
-                  ),
-                  child: Text('Close', style: AppText.poppins(size: 14, weight: FontWeight.w800, color: Colors.white)),
-                ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(child: _statCard('Failed', '$_failedCount', ProtoPal.red.$2, ProtoPal.red.$1)),
+                  const SizedBox(width: 12),
+                  Expanded(child: _statCard('Duplicates', '$_duplicateCount', ProtoPal.amber.$2, ProtoPal.amber.$1)),
+                ],
+              ),
+              const SizedBox(height: 14),
+              ProtoButton(
+                'Close',
+                block: true,
+                onTap: () {
+                  Navigator.of(context).pop();
+                  widget.onDone?.call();
+                },
               ),
             ],
           ),
@@ -4466,19 +4260,20 @@ class _ImportWizardState extends State<_ImportWizard> {
     }
   }
 
-  Widget _statCard(String label, String value, Color color) {
+  /// `.cstat` tinted with the stat's colour.
+  Widget _statCard(String label, String value, Color color, [Color? bg]) {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppColors.line),
+        color: bg ?? AppColors.surface2,
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: AppText.poppins(size: 11, weight: FontWeight.w600, color: AppColors.ink3)),
-          const SizedBox(height: 6),
-          Text(value, style: AppText.poppins(size: 20, weight: FontWeight.w800, color: color)),
+          Text(value, style: ProtoText.num(21, color: color)),
+          const SizedBox(height: 2),
+          Text(label, style: ProtoText.t3()),
         ],
       ),
     );
@@ -4580,6 +4375,7 @@ class _CardScannerState extends State<_CardScanner> {
   Widget build(BuildContext context) {
     return sheetScaffold(
       context,
+      fullBleed: true,
       title: 'Scan Business Card',
       icon: Icons.document_scanner_rounded,
       body: Padding(
@@ -4659,127 +4455,81 @@ class CustomDateRangePickerState extends State<CustomDateRangePicker> {
     final daysInMonth = DateTime(_currentMonth.year, _currentMonth.month + 1, 0).day;
     final startOffset = firstDay.weekday % 7; 
     final totalCells = startOffset + daysInMonth;
+    // `.drpill`: a start / end date pill; the one being picked is green.
+    Widget pill(String text, bool on) => Expanded(
+          child: Container(
+            height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: on ? const Color(0xFFF5FBEE) : Colors.white,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: on ? AppColors.evaGreen : AppColors.line, width: 1.5),
+            ),
+            child: Text(text, style: AppText.sans(size: 12.5, weight: FontWeight.w700, color: on ? AppColors.evaGreenDark : AppColors.ink2)),
+          ),
+        );
 
     return Container(
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      padding: EdgeInsets.fromLTRB(20, 10, 20, MediaQuery.of(context).padding.bottom + 10),
+      decoration: protoSheetDecoration,
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom + 20),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-          Center(
-            child: Container(
-              width: 38,
-              height: 4.5,
-              margin: const EdgeInsets.only(bottom: 16),
-              decoration: BoxDecoration(
-                color: AppColors.line,
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-          ),
+          const ProtoSheetHandle(),
+          ProtoSheetHeader('Select date range', onClose: () => Navigator.of(context).pop()),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
           Row(
             children: [
-              Expanded(
-                child: Text(
-                  'Select date range',
-                  style: AppText.poppins(size: 17.5, weight: FontWeight.w800, color: AppColors.ink),
-                ),
+              pill(_start == null ? 'Start date' : '${_start!.day}/${_start!.month}/${_start!.year}', _start != null && _end == null),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8),
+                child: Icon(Icons.chevron_right_rounded, size: 16, color: AppColors.ink3),
               ),
-              GestureDetector(
-                onTap: () => Navigator.of(context).pop(),
-                child: Container(
-                  padding: const EdgeInsets.all(5),
-                  decoration: const BoxDecoration(color: AppColors.surface2, shape: BoxShape.circle),
-                  child: const Icon(Icons.close_rounded, size: 18, color: AppColors.ink4),
-                ),
-              ),
+              pill(_end == null ? 'End date' : '${_end!.day}/${_end!.month}/${_end!.year}', false),
             ],
           ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-            decoration: BoxDecoration(
-              color: AppColors.evaGreen50,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.evaGreen200),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Center(
-                    child: Text(
-                      _start == null
-                          ? 'Start date'
-                          : '${_start!.day}/${_start!.month}/${_start!.year}',
-                      style: AppText.poppins(
-                        size: 14,
-                        weight: FontWeight.w700,
-                        color: _start == null ? AppColors.ink4 : AppColors.evaGreenDeep,
-                      ),
-                    ),
-                  ),
-                ),
-                const Icon(Icons.arrow_forward_rounded, size: 16, color: AppColors.evaGreenDeep),
-                Expanded(
-                  child: Center(
-                    child: Text(
-                      _end == null
-                          ? 'End date'
-                          : '${_end!.day}/${_end!.month}/${_end!.year}',
-                      style: AppText.poppins(
-                        size: 14,
-                        weight: FontWeight.w700,
-                        color: _end == null ? AppColors.ink4 : AppColors.evaGreenDeep,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              IconButton(
-                onPressed: () => setState(() => _currentMonth = DateTime(_currentMonth.year, _currentMonth.month - 1)),
-                icon: const Icon(Icons.chevron_left_rounded, color: AppColors.ink3),
+              ProtoIconButton(
+                Icons.arrow_back_rounded,
+                tooltip: 'Previous month',
+                onTap: () => setState(() => _currentMonth = DateTime(_currentMonth.year, _currentMonth.month - 1)),
               ),
               Text(
                 '${_monthName(_currentMonth.month)} ${_currentMonth.year}',
-                style: AppText.poppins(size: 15.5, weight: FontWeight.w800, color: AppColors.ink),
+                style: AppText.display(size: 16, weight: FontWeight.w700, color: AppColors.ink),
               ),
-              IconButton(
-                onPressed: () => setState(() => _currentMonth = DateTime(_currentMonth.year, _currentMonth.month + 1)),
-                icon: const Icon(Icons.chevron_right_rounded, color: AppColors.ink3),
+              ProtoIconButton(
+                Icons.chevron_right_rounded,
+                tooltip: 'Next month',
+                onTap: () => setState(() => _currentMonth = DateTime(_currentMonth.year, _currentMonth.month + 1)),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Row(
-            children: const [
-              Expanded(child: Center(child: Text('Su', style: TextStyle(fontFamily: 'Poppins', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.ink4)))),
-              Expanded(child: Center(child: Text('Mo', style: TextStyle(fontFamily: 'Poppins', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.ink4)))),
-              Expanded(child: Center(child: Text('Tu', style: TextStyle(fontFamily: 'Poppins', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.ink4)))),
-              Expanded(child: Center(child: Text('We', style: TextStyle(fontFamily: 'Poppins', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.ink4)))),
-              Expanded(child: Center(child: Text('Th', style: TextStyle(fontFamily: 'Poppins', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.ink4)))),
-              Expanded(child: Center(child: Text('Fr', style: TextStyle(fontFamily: 'Poppins', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.ink4)))),
-              Expanded(child: Center(child: Text('Sa', style: TextStyle(fontFamily: 'Poppins', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.ink4)))),
+            children: [
+              for (final w in const ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'])
+                Expanded(child: Center(child: Text(w, style: AppText.sans(size: 11, weight: FontWeight.w700, color: AppColors.ink3)))),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
           GridView.builder(
             shrinkWrap: true,
+            padding: EdgeInsets.zero,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: totalCells,
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 7,
-              childAspectRatio: 1.1,
+              mainAxisExtent: 44,
             ),
             itemBuilder: (ctx, i) {
               if (i < startOffset) return const SizedBox();
@@ -4798,63 +4548,48 @@ class CustomDateRangePickerState extends State<CustomDateRangePicker> {
                 textCol = Colors.white;
               } else if (isBetween) {
                 bg = AppColors.evaGreen50;
-                textCol = AppColors.evaGreenDeep;
               }
 
               return GestureDetector(
                 onTap: () => _onDayTapped(dayDate),
                 child: Center(
                   child: Container(
-                    width: 36,
-                    height: 36,
+                    width: 40,
+                    height: 40,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: bg,
                       shape: (isStart || isEnd) ? BoxShape.circle : BoxShape.rectangle,
-                      borderRadius: (isStart || isEnd) ? null : BorderRadius.circular(8),
+                      borderRadius: (isStart || isEnd) ? null : BorderRadius.circular(10),
                     ),
                     child: Text(
                       '$dayNum',
-                      style: TextStyle(
-                        fontFamily: 'Poppins',
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: textCol,
-                      ),
+                      style: AppText.sans(size: 13, weight: FontWeight.w600, color: textCol),
                     ),
                   ),
                 ),
               );
             },
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
-                child: GestureDetector(
+                child: ProtoButton.soft(
+                  'Clear',
                   onTap: () {
                     setState(() {
                       _start = null;
                       _end = null;
                     });
                   },
-                  child: Container(
-                    height: 48,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      'Clear',
-                      style: AppText.poppins(size: 14, weight: FontWeight.w700, color: AppColors.ink),
-                    ),
-                  ),
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
-                child: GestureDetector(
+                flex: 2,
+                child: ProtoButton(
+                  'Apply',
                   onTap: () {
                     if (_start != null && _end != null) {
                       Navigator.of(context).pop([_start!, _end!]);
@@ -4864,21 +4599,12 @@ class CustomDateRangePickerState extends State<CustomDateRangePicker> {
                       Navigator.of(context).pop();
                     }
                   },
-                  child: Container(
-                    height: 48,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: AppColors.evaGreen,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      'Apply',
-                      style: AppText.poppins(size: 14, weight: FontWeight.w700, color: Colors.white),
-                    ),
-                  ),
                 ),
               ),
             ],
+          ),
+              ],
+            ),
           ),
         ],
       ),

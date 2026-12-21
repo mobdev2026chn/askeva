@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../api/app_scope.dart';
 import '../shell/app_shell.dart';
+import '../theme/app_assets.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/eva_brand.dart';
@@ -108,13 +109,17 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
             return LayoutBuilder(builder: (context, box) {
               final w = box.maxWidth, h = box.maxHeight;
 
-              // Logo: pulse in place, then rise and settle a little smaller.
+              // Logo: pulse in place, then rise a little so the logo,
+              // tagline and chat sit together in the middle (`.splash`).
               final pop = t < 0.08 ? _seg(t, 0, 0.08) : 1 - _seg(t, 0.08, 0.16, Curves.easeInOut);
               final rise = _seg(t, 0.12, 0.34, Curves.easeInOutCubic);
-              final logoSize = _nativeLogo - 16 * rise;
-              final logoY = h / 2 + (h * 0.30 - h / 2) * rise;
-              final chatTop = logoY + logoSize / 2 + 36;
-              final chatWidth = math.min(w - 48, 330.0);
+              const logoSize = _nativeLogo;
+              final logoY = h / 2 - 84 * rise;
+              final taglineTop = logoY + logoSize / 2 + 14;
+              final chatTop = taglineTop + 16 + 34;
+              final chatWidth = math.min(w - 48, 300.0);
+              final mascotIn = _seg(t, 0.57, 0.85);
+              final bob = 0.5 - 0.5 * math.cos(loop * 2 * math.pi * 5);
 
               return Stack(
                 children: [
@@ -122,7 +127,7 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                   Positioned.fill(
                     child: Opacity(
                       opacity: _seg(t, 0, 0.18),
-                      child: const DecoratedBox(decoration: BoxDecoration(gradient: kEvaBackdrop)),
+                      child: const _SplashBackdrop(),
                     ),
                   ),
                   Positioned.fill(
@@ -130,8 +135,18 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                       painter: EvaAmbientPainter(
                         loop: _ambient,
                         strength: _reduceMotion ? 0 : _seg(t, 0, 0.18),
-                        ringCenter: Offset(w / 2, logoY),
-                        ringBase: logoSize * 0.55,
+                      ),
+                    ),
+                  ),
+                  // Eva herself, bottom-right, bobbing (`.spmascot`).
+                  Positioned(
+                    right: -6,
+                    bottom: 84 + padding.bottom,
+                    child: Opacity(
+                      opacity: mascotIn,
+                      child: Transform.translate(
+                        offset: Offset(0, 14 * (1 - mascotIn) - 6 * bob),
+                        child: Image.asset(AppAssets.mascot, width: 120, height: 120, cacheWidth: 360, fit: BoxFit.contain),
                       ),
                     ),
                   ),
@@ -140,7 +155,21 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                     top: logoY - logoSize / 2,
                     child: Transform.scale(
                       scale: 1 + 0.07 * pop,
-                      child: EvaLogo(height: logoSize, onGreen: true),
+                      child: const EvaLogo(height: logoSize, onGreen: true),
+                    ),
+                  ),
+                  Positioned(
+                    left: 24,
+                    right: 24,
+                    top: taglineTop,
+                    child: Opacity(
+                      opacity: _seg(t, 0.22, 0.42),
+                      child: Text(
+                        'WhatsApp Business, simplified',
+                        textAlign: TextAlign.center,
+                        style: _sans(12, w: 600, color: Colors.white.withValues(alpha: 0.85), shadows: _onGreen)
+                            .copyWith(letterSpacing: 0.2),
+                      ),
                     ),
                   ),
                   Positioned(
@@ -152,23 +181,19 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                   Positioned(
                     left: 24,
                     right: 24,
-                    bottom: padding.bottom + 28,
+                    bottom: padding.bottom + 30,
                     child: Opacity(
                       opacity: _seg(t, 0.35, 0.55),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Icons.verified_rounded, size: 15, color: Colors.white),
+                          const Icon(Icons.check_circle_outline_rounded, size: 16, color: Colors.white, shadows: _onGreen),
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
                               'Official WhatsApp Business Solution Provider',
                               textAlign: TextAlign.center,
-                              style: AppText.poppins(
-                                size: 11.5,
-                                weight: FontWeight.w600,
-                                color: Colors.white.withValues(alpha: 0.9),
-                              ),
+                              style: _sans(11.5, w: 600, color: Colors.white.withValues(alpha: 0.88), shadows: _onGreen),
                             ),
                           ),
                         ],
@@ -203,17 +228,14 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
               outgoing: true,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Text('Hi Eva 👋', style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink)),
+                  Text('Hi Eva 👋', style: _sans(14, w: 600)),
                   const SizedBox(width: 6),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 1),
-                    child: Icon(
-                      Icons.done_all_rounded,
-                      size: 15,
-                      color: read ? AppColors.waTickBlue : AppColors.ink4,
-                    ),
+                  Icon(
+                    Icons.done_all_rounded,
+                    size: 14,
+                    color: read ? AppColors.waTickBlue : AppColors.ink3,
                   ),
                 ],
               ),
@@ -228,7 +250,7 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              const EvaAvatar(),
+              const EvaAvatar(size: 34),
               const SizedBox(width: 8),
               Flexible(
                 child: _bubble(
@@ -243,15 +265,13 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                           ? Text(
                               greeting,
                               key: const ValueKey('reply'),
-                              style: AppText.poppins(size: 13.5, weight: FontWeight.w600, color: AppColors.ink, height: 1.35),
+                              style: _sans(13, color: AppColors.ink, height: 1.4),
                             )
                           : _TypingDots(key: const ValueKey('typing'), loop: loop),
                     ),
                   ),
                 ),
               ),
-              // Keeps Eva's bubble clear of the right edge, like a chat row.
-              const SizedBox(width: 36),
             ],
           ),
         ),
@@ -271,22 +291,21 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
     );
   }
 
+  /// `.sp-out` / `.sp-bub`: WhatsApp-green out, white in, the tail
+  /// corner at the bottom.
   Widget _bubble({required bool outgoing, required Widget child}) {
     const r = Radius.circular(16);
     const tail = Radius.circular(4);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: EdgeInsets.symmetric(horizontal: 12, vertical: outgoing ? 9 : 10),
       decoration: BoxDecoration(
         color: outgoing ? AppColors.waBubbleOut : AppColors.waBubbleIn,
         borderRadius: BorderRadius.only(
-          topLeft: outgoing ? r : tail,
-          topRight: outgoing ? tail : r,
-          bottomLeft: r,
-          bottomRight: r,
+          topLeft: r,
+          topRight: r,
+          bottomLeft: outgoing ? r : tail,
+          bottomRight: outgoing ? tail : r,
         ),
-        boxShadow: [
-          BoxShadow(color: Colors.black.withValues(alpha: 0.12), blurRadius: 14, offset: const Offset(0, 5)),
-        ],
       ),
       child: child,
     );
@@ -329,3 +348,52 @@ class _TypingDots extends StatelessWidget {
   }
 }
 
+/// Text in the app's text font at the prototype's CSS weight. (AppText.sans
+/// draws every weight one step lighter, so 700 is asked for as w800.)
+TextStyle _sans(double size, {int w = 400, Color color = AppColors.ink, double? height, List<Shadow>? shadows}) => AppText.sans(
+      size: size,
+      weight: w >= 700 ? FontWeight.w800 : (w == 600 ? FontWeight.w700 : (w == 500 ? FontWeight.w500 : FontWeight.w400)),
+      color: color,
+      height: height,
+    ).copyWith(shadows: shadows);
+
+/// The soft shadow under white text on green.
+const List<Shadow> _onGreen = [Shadow(color: Color(0x47235A0C), blurRadius: 2, offset: Offset(0, 1))];
+
+/// The new UI's green (--gradBar): green to lime, a lime glow top-right and a
+/// soft white one bottom-left.
+class _SplashBackdrop extends StatelessWidget {
+  const _SplashBackdrop();
+
+  @override
+  Widget build(BuildContext context) {
+    return const DecoratedBox(
+      decoration: BoxDecoration(gradient: AppColors.evaGradient),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(1, -1),
+                radius: 1.2,
+                colors: [Color(0x80D6FF78), Color(0x00D6FF78)],
+                stops: [0, 0.55],
+              ),
+            ),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(-1, 1),
+                radius: 1.2,
+                colors: [Color(0x1AFFFFFF), Color(0x00FFFFFF)],
+                stops: [0, 0.6],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

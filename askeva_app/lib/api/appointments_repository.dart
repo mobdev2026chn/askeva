@@ -112,6 +112,27 @@ class AppointmentsRepository {
     return (res is Map) ? res.cast<String, dynamic>() : <String, dynamic>{};
   }
 
+  /// GET /v1/booking-configuration/notifications/{cardType}?type=user|business
+  /// — one alert's saved setup, as the web reads it when its card opens.
+  /// Null when nothing is saved yet.
+  Future<Map<String, dynamic>?> fetchNotificationConfig(String cardType, String type) async {
+    final res = await client.get('/booking-configuration/notifications/${Uri.encodeComponent(cardType)}', query: {'type': type});
+    if (res is Map && res['data'] is Map) return (res['data'] as Map).cast<String, dynamic>();
+    return null;
+  }
+
+  /// POST /v1/booking-configuration/notifications — saves one alert's setup
+  /// with the web's body: { cardType, type, triggerType, enabled,
+  /// preliminaryMessage, followUp1, followUp2 }.
+  Future<void> saveNotificationConfig(Map<String, dynamic> body) async {
+    await client.post('/booking-configuration/notifications', body: body);
+  }
+
+  /// DELETE /v1/booking-configuration/notifications/{cardType}?type= — Reset.
+  Future<void> deleteNotificationConfig(String cardType, String type) async {
+    await client.delete('/booking-configuration/notifications/${Uri.encodeComponent(cardType)}', query: {'type': type});
+  }
+
   /// PUT /v1/booking-configuration/notifications/{cardType}/status
   Future<void> updateNotificationConfigStatus(String cardType, bool enabled, String type) async {
     await client.put('/booking-configuration/notifications/${Uri.encodeComponent(cardType)}/status', body: {
@@ -304,6 +325,8 @@ class AppointmentsRepository {
       for (final path in paths) {
         try {
           final res = await client.get(path, query: {'mobile': q});
+          // The web reads the counts straight off the reply.
+          if (res is Map && res.containsKey('totalVisits')) return res.cast<String, dynamic>();
           if (res is Map) {
             final data = res['data'] ?? res['stats'] ?? res['result'] ?? res['visitStats'] ?? res['summary'] ?? res;
             if (data is Map && data.isNotEmpty) {

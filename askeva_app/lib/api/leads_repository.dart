@@ -3,7 +3,6 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
-import 'business_alert_recipients.dart';
 import 'dto.dart';
 import 'record_scope.dart';
 import 'session.dart';
@@ -90,120 +89,21 @@ class LeadsRepository {
   }
 
   /// POST /v1/lead-configuration/leads
-  Future<void> createLead(Map<String, dynamic> body, {bool sendAlert = true}) async {
+  ///
+  /// As on the web, the server sends the lead's alerts. [sendAlert] is the
+  /// web form's "Send new lead alert message to this lead"; it is left out
+  /// when the caller has no such choice (the web's chat "Add to Leads"
+  /// sends none). The app no longer sends the alert templates itself as
+  /// well, which delivered every alert twice.
+  Future<void> createLead(Map<String, dynamic> body, {bool? sendAlert}) async {
     final rawMobile = (body['mobile'] ?? body['phone'] ?? body['mobileNumber'] ?? '').toString();
     final rawCc = (body['countryCode'] ?? body['country_code'] ?? '91').toString();
     final (cleanMob, cleanCc) = _cleanMobileAndCountryCode(rawMobile, rawCc);
     body['mobile'] = cleanMob;
     body['countryCode'] = cleanCc;
 
-    body['sendAlert'] = body['sendAlert'] ?? sendAlert;
-    body['send_alert'] = body['send_alert'] ?? sendAlert;
-    body['sendNewLeadAlert'] = body['sendNewLeadAlert'] ?? sendAlert;
-    body['isAlertEnabled'] = true;
-
-    final res = await client.post('/lead-configuration/leads', body: body);
-    if (sendAlert) {
-      final createdData = (res is Map && res['data'] is Map)
-          ? (res['data'] as Map).cast<String, dynamic>()
-          : body;
-      await triggerAlertsOnLeadCreation(createdData);
-    }
-  }
-
-  /// Triggers automated alerts (New Lead & Business Alert to agent) on lead creation
-  Future<void> triggerAlertsOnLeadCreation(Map<String, dynamic> leadData) async {
-    try {
-      var alerts = await fetchAlerts();
-      if (alerts.isEmpty) {
-        try {
-          final cfg = await client.get('/lead-configuration');
-          if (cfg is Map && cfg['data'] is Map && cfg['data']['alerts'] is Map) {
-            alerts = (cfg['data']['alerts'] as Map).cast<String, dynamic>();
-          }
-        } catch (_) {}
-      }
-
-      // 1. New Lead Creation Alert -> sends to lead's primary contact number
-      final newLeadAlert = alerts['newLeadCreationAlert'] as Map<String, dynamic>?;
-      if (newLeadAlert != null && (newLeadAlert['active'] == true || newLeadAlert['enabled'] == true)) {
-        final template = newLeadAlert['template'] as Map<String, dynamic>?;
-        final mappings = (newLeadAlert['formData']?['variableMappings'] ?? newLeadAlert['variableMappings']) as Map<String, dynamic>?;
-        final rawMobile = (leadData['mobile'] ?? leadData['phone'] ?? leadData['mobileNumber'] ?? '').toString();
-        final rawCc = (leadData['countryCode'] ?? leadData['country_code'] ?? '91').toString();
-        final (cleanMob, cleanCc) = _cleanMobileAndCountryCode(rawMobile, rawCc);
-        final recipient = cleanMob.isNotEmpty ? '+$cleanCc$cleanMob' : '';
-
-        if (template != null && recipient.length > 5) {
-          final variables = <String, dynamic>{};
-          if (mappings != null) {
-            mappings.forEach((varKey, fieldKey) {
-              if (fieldKey != null && fieldKey.toString().isNotEmpty) {
-                variables[varKey.toString()] = (leadData[fieldKey.toString()] ?? '').toString();
-              }
-            });
-          }
-          await sendTemplateMessage({
-            'templateName': template['name'] ?? template['id'],
-            'recipient': recipient,
-            'variables': variables,
-            'language': template['language'] ?? 'en',
-          });
-        }
-      }
-
-      // 2. Business Alert -> sends to assigned agent / business contact number
-      final businessAlert = alerts['businessAlert'] as Map<String, dynamic>?;
-      if (businessAlert != null && (businessAlert['active'] == true || businessAlert['enabled'] == true)) {
-        final template = businessAlert['template'] as Map<String, dynamic>?;
-        final mappings = (businessAlert['formData']?['variableMappings'] ?? businessAlert['variableMappings']) as Map<String, dynamic>?;
-
-        // Configured number plus the lead's assigned agent
-        final recipients = await resolveBusinessAlertRecipients(
-          client,
-          configured: (businessAlert['recipientNumber'] ?? businessAlert['formData']?['recipientNumber'] ?? '').toString(),
-          agentMobile: (leadData['agentMobile'] ??
-                  leadData['agentPhone'] ??
-                  leadData['agentNumber'] ??
-                  leadData['assignedAgentMobile'] ??
-                  leadData['assignedAgentPhone'] ??
-                  '')
-              .toString(),
-          assigned: (leadData['assignedTo'] ?? leadData['assigned'] ?? '').toString(),
-        );
-
-        if (template != null) {
-          final variables = <String, dynamic>{};
-          if (mappings != null) {
-            mappings.forEach((varKey, fieldKey) {
-              if (fieldKey != null && fieldKey.toString().isNotEmpty) {
-                variables[varKey.toString()] = (leadData[fieldKey.toString()] ?? '').toString();
-              }
-            });
-          }
-
-          for (final agentMobile in recipients) {
-            try {
-              await sendTemplateMessage({
-                'templateName': template['name'] ?? template['id'],
-                'recipient': agentMobile,
-                'variables': variables,
-                'language': template['language'] ?? 'en',
-              });
-              if (kDebugMode) {
-                debugPrint('[LeadsRepository] Business Alert template dispatched to agent $agentMobile');
-              }
-            } catch (e) {
-              if (kDebugMode) debugPrint('[LeadsRepository] Business Alert to $agentMobile failed: $e');
-            }
-          }
-        }
-      }
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('[LeadsRepository] triggerAlertsOnLeadCreation error: $e');
-      }
-    }
+    if (sendAlert != null) body['sendAlert'] = sendAlert;
+    await client.post('/lead-configuration/leads', body: body);
   }
 
   /// PUT /v1/lead-configuration/leads/{id}
@@ -290,21 +190,43 @@ class LeadsRepository {
 
   /// GET /v1/lead-configuration/quick-replies
   Future<List<Map<String, dynamic>>> fetchQuickReplies() async {
-    final res = await client.get('/lead-configuration/quick-replies');
+    // Quick replies go out with the web's headers only: with the app's
+    // extra room/user headers the server answered "Quick reply not found".
+    final res = await client.get('/lead-configuration/quick-replies', webHeaders: true);
     final list = (res is Map && res['data'] is List) ? res['data'] as List : (res is List ? res : const []);
     return list.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
   }
 
   Future<void> createQuickReply(String title, String message) async {
-    await client.post('/lead-configuration/quick-replies', body: {'title': title, 'message': message});
+    await client.post('/lead-configuration/quick-replies', body: {'title': title, 'message': message}, webHeaders: true);
   }
 
   Future<void> updateQuickReply(String id, String title, String message) async {
-    await client.put('/lead-configuration/quick-replies/$id', body: {'title': title, 'message': message});
+    Object? failure;
+    try {
+      final res = await client.put('/lead-configuration/quick-replies/${Uri.encodeComponent(id)}', body: {'title': title, 'message': message}, webHeaders: true);
+      // A 200 that says it failed must not show as "updated".
+      if (res is Map && (res['success'] == false || res['error'] != null)) {
+        final e = res['error'];
+        final msg = res['message'] ?? (e is Map ? (e['msg'] ?? e['message']) : e);
+        failure = Exception(msg is String && msg.isNotEmpty ? msg : 'Failed to update quick reply');
+      }
+    } catch (e) {
+      failure = e;
+    }
+    if (failure == null) return;
+    // The server saves the edit but still answers 404 "Quick reply not
+    // found" (seen live on both servers, 2026-12-19). Trust the list: if the
+    // reply now holds the new text, the edit went through.
+    try {
+      final now = (await fetchQuickReplies()).where((q) => '${q['_id'] ?? q['id']}' == id).firstOrNull;
+      if (now != null && '${now['title']}' == title && '${now['message']}' == message) return;
+    } catch (_) {}
+    throw failure;
   }
 
   Future<void> deleteQuickReply(String id) async {
-    await client.delete('/lead-configuration/quick-replies/$id');
+    await client.delete('/lead-configuration/quick-replies/${Uri.encodeComponent(id)}', webHeaders: true);
   }
 
   /// GET/PUT /v1/lead-configuration/webhook
@@ -329,23 +251,9 @@ class LeadsRepository {
 
   Future<void> saveAlert(String alertType, Map<String, dynamic> alertData) async {
     final cleanType = (alertType == 'reminderConfiguration') ? 'businessAlert' : alertType;
-    final payload = {
-      'alertType': cleanType,
-      'type': cleanType,
-      'alertData': alertData,
-      ...alertData,
-    };
-    try {
-      await client.put('/lead-configuration/alerts', body: payload);
-    } catch (_) {
-      try {
-        await client.post('/lead-configuration/alerts', body: payload);
-      } catch (_) {
-        try {
-          await client.put('/lead-configuration/alerts/$cleanType', body: payload);
-        } catch (_) {}
-      }
-    }
+    // Exactly the web's request; a failure reaches the caller, so the screen
+    // can say so.
+    await client.put('/lead-configuration/alerts', body: {'alertType': cleanType, 'alertData': alertData});
   }
 
   /// DELETE /v1/lead-configuration/alerts/{alertType}
@@ -365,6 +273,16 @@ class LeadsRepository {
   /// PUT /v1/lead-configuration/fields/{fieldKey} — update displayInTable, mandatory, options.
   Future<void> updateField(String fieldKey, Map<String, dynamic> updates) async {
     await client.put('/lead-configuration/fields/${Uri.encodeComponent(fieldKey)}', body: updates);
+  }
+
+  /// DELETE /v1/lead-configuration/options/status/{status}: the web's way to
+  /// remove a lead status. The server refuses it while a lead still uses that
+  /// status. Returns the remaining statuses when the server sends them.
+  Future<List<String>?> deleteStatusOption(String status) async {
+    final res = await client.delete('/lead-configuration/options/status/${Uri.encodeComponent(status)}');
+    final data = res is Map ? res['data'] : null;
+    final opts = data is Map ? data['options'] : null;
+    return opts is List ? opts.map((o) => o.toString()).toList() : null;
   }
 
   /// GET /v1/lead-configuration → { data: { leadFields: [...] } } — full raw config.
@@ -402,6 +320,13 @@ class LeadsRepository {
     return list.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
   }
 
+  /// GET /v1/lead-configuration/reminders/status → { data: { upcomingReminders,
+  /// overdueReminders, recentActivity } } — delivery status by reminderId.
+  Future<Map<String, dynamic>?> fetchRemindersStatus() async {
+    final res = await client.get('/lead-configuration/reminders/status');
+    return (res is Map && res['data'] is Map) ? (res['data'] as Map).cast<String, dynamic>() : null;
+  }
+
   /// POST /v1/lead-configuration/leads/{id}/reminders
   Future<void> addLeadReminder(String leadId, Map<String, dynamic> body) async {
     await client.post('/lead-configuration/leads/$leadId/reminders', body: body);
@@ -416,6 +341,14 @@ class LeadsRepository {
     var mobile = rawMobile.replaceAll(RegExp(r'[^\d]'), '').trim();
     var cc = rawCountryCode.replaceAll(RegExp(r'[^\d]'), '').trim();
     if (cc.isEmpty) cc = '91';
+
+    // Indian mobiles are 10 digits, and may themselves start with 91
+    // (9198765432): only a longer number carries the country code.
+    if (cc == '91') {
+      if (mobile.length == 10) return (mobile, cc);
+      if (mobile.length == 12 && mobile.startsWith('91')) return (mobile.substring(2), cc);
+      if (mobile.length == 14 && mobile.startsWith('9191')) return (mobile.substring(4), cc);
+    }
 
     if (cc == '91' && mobile.startsWith('9191') && mobile.length >= 12) {
       mobile = mobile.substring(4);
@@ -575,7 +508,7 @@ class LeadsRepository {
                 'status': 'New Lead',
                 'source': 'User Initiated - Whatsapp',
                 'description': 'Synced from WhatsApp contact: $name',
-              });
+              }, sendAlert: sendAlert);
               createdCount++;
             } catch (_) {
               skippedCount++;
